@@ -9,6 +9,7 @@ mod converter;
 mod dsp;
 mod hal;
 mod permissions;
+pub mod reader;
 mod writer;
 
 use std::collections::VecDeque;

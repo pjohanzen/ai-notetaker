@@ -1,3 +1,13 @@
 # ".nosync" stops iCloud Drive from uploading gigabytes of build output.
 [build]
 target-dir = "target.nosync"
+
+# whisper.cpp build settings. By default it compiles for the CPU of the machine doing the
+# build, and such an app crashes on older Macs. This baseline runs on every Apple silicon
+# Mac; the GPU does the heavy work either way.
+[env]
+GGML_NATIVE = "OFF"
+GGML_CPU_ARM_ARCH = "armv8.4-a+dotprod+fp16"
+MACOSX_DEPLOYMENT_TARGET = "14.2"
+CMAKE_OSX_DEPLOYMENT_TARGET = "14.2"
+LIBCLANG_PATH = "/Library/Developer/CommandLineTools/usr/lib"

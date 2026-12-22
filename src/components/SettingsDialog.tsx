@@ -121,6 +121,11 @@ const DEFAULT_SETTINGS: Settings = {
   llm_base_url: null,
   llm_model: "",
   audio_retention: "days_14",
+  privacy_mode: "cloud_fast",
+  whisper_model: "whisper_base",
+  embedding_provider: "none",
+  embedding_base_url: null,
+  embedding_model: "",
 };
 
 const RETENTION_OPTIONS: Array<{ value: AudioRetention; label: string }> = [
@@ -171,6 +176,7 @@ export function SettingsDialog() {
     try {
       const trimmedBaseUrl = llmBaseUrl.trim();
       const ok = await saveSettings({
+        ...initial,
         vault_path: vaultPath,
         stt_model: sttModel.trim() || "nova-3",
         llm_provider: llmProvider,

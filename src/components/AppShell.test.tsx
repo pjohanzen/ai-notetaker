@@ -48,10 +48,15 @@ describe("AppShell states", () => {
           llm_base_url: null,
           llm_model: "",
           audio_retention: "days_14",
+          privacy_mode: "cloud_fast",
+          whisper_model: "whisper_base",
+          embedding_provider: "none",
+          embedding_base_url: null,
+          embedding_model: "",
         };
       }
       if (cmd === "secrets_status") {
-        return { deepgram: false, anthropic: false, openai_compatible: false };
+        return { deepgram: false, anthropic: false, openai_compatible: false, embeddings: false };
       }
       if (cmd === "get_permissions") {
         return { microphone: "granted", system_audio: "granted" };
@@ -81,10 +86,15 @@ describe("AppShell states", () => {
           llm_base_url: null,
           llm_model: "",
           audio_retention: "days_14",
+          privacy_mode: "cloud_fast",
+          whisper_model: "whisper_base",
+          embedding_provider: "none",
+          embedding_base_url: null,
+          embedding_model: "",
         };
       }
       if (cmd === "secrets_status") {
-        return { deepgram: true, anthropic: true, openai_compatible: false };
+        return { deepgram: true, anthropic: true, openai_compatible: false, embeddings: false };
       }
       if (cmd === "get_permissions") {
         return { microphone: "denied", system_audio: "granted" };
@@ -123,10 +133,15 @@ describe("AppShell states", () => {
           llm_base_url: null,
           llm_model: "",
           audio_retention: "days_14",
+          privacy_mode: "cloud_fast",
+          whisper_model: "whisper_base",
+          embedding_provider: "none",
+          embedding_base_url: null,
+          embedding_model: "",
         };
       }
       if (cmd === "secrets_status") {
-        return { deepgram: true, anthropic: false, openai_compatible: false };
+        return { deepgram: true, anthropic: false, openai_compatible: false, embeddings: false };
       }
       if (cmd === "get_permissions") {
         return { microphone: "granted", system_audio: "granted" };
@@ -171,10 +186,15 @@ describe("AppShell states", () => {
           llm_base_url: null,
           llm_model: "",
           audio_retention: "days_14",
+          privacy_mode: "cloud_fast",
+          whisper_model: "whisper_base",
+          embedding_provider: "none",
+          embedding_base_url: null,
+          embedding_model: "",
         });
       }
       if (cmd === "secrets_status") {
-        return Promise.resolve({ deepgram: true, anthropic: false, openai_compatible: false });
+        return Promise.resolve({ deepgram: true, anthropic: false, openai_compatible: false, embeddings: false });
       }
       if (cmd === "get_permissions") {
         return Promise.resolve({ microphone: "granted", system_audio: "granted" });

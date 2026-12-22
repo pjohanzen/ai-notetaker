@@ -17,12 +17,24 @@ Labels: `COMPLETED`, `PLANNED`, `WAITING ON EXTERNAL PARTY`, `FUTURE / OPTIONAL`
 | Wave 2: integration and footprint audit | Lead | COMPLETED |
 | Live Deepgram / LLM / TCC / hardware audio smoke tests | Manual | WAITING ON EXTERNAL PARTY |
 
+## Phase 2
+
+| Item | Owner | Status |
+|---|---|---|
+| Wave 0: contracts, schema v2, helper process, wiring, build settings | Opus | COMPLETED |
+| Wave 1: `offline-stt` (whisper.cpp, model manager, privacy guard) | Helium worker | PLANNED |
+| Wave 1: `memory-index` (chunks, hybrid search, answers, commitments) | Helium worker | PLANNED |
+| Wave 1: `voiceprints` (speaker embedding, matching, naming) | Helium worker | PLANNED |
+| Wave 1: `calendar-briefs` (EventKit, attendee matching, briefs) | Helium worker | PLANNED |
+| Wave 2: review, merge, wiring | Lead | PLANNED |
+| Wave 2: `phase2-ui` | Helium worker | PLANNED |
+| Wave 2: integration and footprint audit | Lead | PLANNED |
+
 ## Later phases
 
 | Item | Status |
 |---|---|
-| Offline transcription (whisper.cpp) behind `SttProvider` | PLANNED (Phase 2) |
-| Persistent voiceprints | FUTURE / OPTIONAL |
-| Calendar sync and pre-meeting briefs | FUTURE / OPTIONAL |
 | Local MCP server | FUTURE / OPTIONAL |
+| CRM and webhook integrations | FUTURE / OPTIONAL |
+| Live co-pilot | FUTURE / OPTIONAL |
 | Mobile sync | FUTURE / OPTIONAL |

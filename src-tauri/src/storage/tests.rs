@@ -8,8 +8,8 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::contracts::{
-    AnchorDraft, AppError, AudioRetention, LlmProviderKind, MeetingStatus, SearchSource,
-    SegmentDraft, Settings, Track,
+    AnchorDraft, AppError, AudioRetention, EmbeddingProviderKind, LlmProviderKind, MeetingStatus,
+    ModelId, PrivacyMode, SearchSource, SegmentDraft, Settings, SpeakerMatchState, Track,
 };
 
 struct TestEnv {
@@ -87,7 +87,7 @@ fn migration_fresh_repeated_and_newer_version_rejected() {
         let store = Store::open_with_trasher(&db_path, &audio_dir, Box::new(|_| Ok(()))).unwrap();
         let conn = store.lock_conn();
         let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
         let journal: String = conn.pragma_query_one(None, "journal_mode").unwrap();
         assert_eq!(journal.to_ascii_lowercase(), "wal");
         let fk: i64 = conn.pragma_query_one(None, "foreign_keys").unwrap();
@@ -101,7 +101,7 @@ fn migration_fresh_repeated_and_newer_version_rejected() {
         let store = Store::open_with_trasher(&db_path, &audio_dir, Box::new(|_| Ok(()))).unwrap();
         let conn = store.lock_conn();
         let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
     }
 
     // Database newer than app version is rejected, never downgraded.
@@ -115,6 +115,100 @@ fn migration_fresh_repeated_and_newer_version_rejected() {
     };
     assert!(matches!(err, AppError::Storage(_)));
     assert!(err.to_string().contains("99"));
+}
+
+#[test]
+fn phase_1_database_upgrades_without_losing_anything() {
+    let root = TempDir::new().unwrap();
+    let db_path = root.path().join("db.sqlite3");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(include_str!("../../migrations/0001_init.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO meetings (id, title, created_at, duration_sec, status, vault_path)
+             VALUES ('m1', 'Kickoff', '2026-01-05T09:00:00Z', 60, 'ready', '/vault/m1.md');
+             INSERT INTO transcript_segments
+                 (id, meeting_id, track, speaker_label, start_ms, end_ms, text, is_final)
+             VALUES ('s1', 'm1', 'others', 'Speaker 1', 0, 900, 'Hello there', 1);
+             INSERT INTO settings (key, value) VALUES ('stt_model', 'nova-3-medical');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open_with_trasher(&db_path, root.path(), Box::new(|_| Ok(()))).unwrap();
+    assert_eq!(store.list_meetings().unwrap()[0].title, "Kickoff");
+    let settings = store.settings().unwrap();
+    assert_eq!(settings.stt_model, "nova-3-medical");
+    assert_eq!(settings.privacy_mode, PrivacyMode::CloudFast);
+    let conn = store.lock_conn();
+    let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
+    assert_eq!(version, 2);
+    assert_eq!(super::db::list_segments(&conn, "m1").unwrap().len(), 1);
+
+    // The new search index follows its table, and a meeting takes its rows with it.
+    let found = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'pricing'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    conn.execute(
+        "INSERT INTO meeting_chunks (id, meeting_id, source, ordinal, text, content_hash)
+         VALUES ('c1', 'm1', 'transcript', 0, 'We agreed the pricing', 'h')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(found(&conn), 1);
+    conn.execute("DELETE FROM meetings WHERE id = 'm1'", [])
+        .unwrap();
+    assert_eq!(found(&conn), 0);
+}
+
+#[test]
+fn people_are_read_back_and_written_to_the_note() {
+    let env = TestEnv::new();
+    let meeting = env
+        .store
+        .create_meeting(Some("Review"), MeetingStatus::Ready)
+        .unwrap();
+    env.store
+        .save_raw_notes(&meeting.id, "- mine", &[])
+        .unwrap();
+    {
+        let conn = env.store.lock_conn();
+        conn.execute_batch(&format!(
+            "INSERT INTO speakers (id, name, created_at) VALUES ('p1', 'Ana: Lee', '2026-01-05');
+             INSERT INTO meeting_speakers (meeting_id, label, speaker_id, match_state, score)
+             VALUES ('{id}', 'Speaker 1', 'p1', 'confirmed', NULL),
+                    ('{id}', 'Speaker 2', 'p1', 'suggested', 0.7);
+             INSERT INTO meeting_attendees (meeting_id, identity, name, email)
+             VALUES ('{id}', 'ana@example.com', 'Ana', 'ana@example.com');",
+            id = meeting.id
+        ))
+        .unwrap();
+    }
+    env.store.sync_people(&meeting.id).unwrap();
+
+    let detail = env.store.meeting(&meeting.id).unwrap();
+    assert_eq!(detail.raw_notes, "- mine");
+    assert_eq!(detail.speakers.len(), 2);
+    assert_eq!(detail.speakers[0].speaker_name.as_deref(), Some("Ana: Lee"));
+    assert_eq!(detail.speakers[1].state, SpeakerMatchState::Suggested);
+    assert_eq!(
+        detail.attendees[0].email.as_deref(),
+        Some("ana@example.com")
+    );
+
+    // Only a settled name is written to the file; a suggestion is not a fact yet.
+    let file = fs::read_to_string(&meeting.vault_path).unwrap();
+    assert!(file.contains("Speaker 1"), "{file}");
+    assert!(file.contains("Ana: Lee"), "{file}");
+    assert!(!file.contains("Speaker 2"), "{file}");
+    assert!(file.contains("- mine"), "{file}");
 }
 
 #[test]
@@ -156,10 +250,28 @@ fn settings_round_trip_defaults_and_unknown_keys() {
         llm_base_url: Some("http://127.0.0.1:8080/v1".into()),
         llm_model: "local-model".into(),
         audio_retention: AudioRetention::Days30,
+        privacy_mode: PrivacyMode::LocalOnly,
+        whisper_model: ModelId::WhisperTurbo,
+        embedding_provider: EmbeddingProviderKind::Ollama,
+        embedding_base_url: Some("http://127.0.0.1:11434".into()),
+        embedding_model: "nomic-embed-text".into(),
     };
     let saved = env.store.save_settings(&updated).unwrap();
     assert_eq!(saved, updated);
     assert_eq!(env.store.settings().unwrap(), updated);
+
+    // A damaged privacy setting must not open the cloud path.
+    env.store
+        .lock_conn()
+        .execute(
+            "UPDATE settings SET value = 'garbled' WHERE key = 'privacy_mode'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        env.store.settings().unwrap().privacy_mode,
+        PrivacyMode::LocalOnly
+    );
 
     // Changing vault folder affects new meetings only.
     let m1 = env

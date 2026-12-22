@@ -6,5 +6,7 @@
   <string>AI Notetaker records your microphone during a meeting so it can transcribe what you say. Recordings stay on this Mac and are deleted automatically.</string>
   <key>NSAudioCaptureUsageDescription</key>
   <string>AI Notetaker records the audio your Mac plays during a meeting so it can transcribe the other participants without joining the call.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>AI Notetaker reads your upcoming meetings so it can show what you discussed last time and what is still open. Your calendar stays on this Mac and is never changed.</string>
 </dict>
 </plist>

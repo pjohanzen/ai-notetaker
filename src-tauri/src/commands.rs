@@ -6,17 +6,19 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Mutex;
 
 use crate::{
+    agenda::Agenda,
     audio,
     contracts::{
         AnchorDraft, ApiKey, AppError, AppResult, AudioRetention, ImportProgress, ImportStage,
-        LlmProviderKind, LlmRequest, Meeting, MeetingDetail, MeetingStatus, PermissionReport,
+        Meeting, MeetingDetail, MeetingStatus, ModelId, ModelInfo, PermissionReport,
         PermissionState, PrivacyPane, RecordingState, SearchHit, SecretId, SecretsStatus, Settings,
         SttBatchRequest, event,
     },
-    llm, secrets,
-    session::Session,
+    helper::ModelHelper,
+    insights, llm, secrets,
+    session::{Session, SttEngine},
     storage::Store,
-    stt,
+    stt::{self, models::ModelStore},
 };
 
 const MAX_ENHANCED_TOKENS: u32 = 8_192;
@@ -26,6 +28,21 @@ pub struct AppState {
     pub store: Arc<Store>,
     pub audio_dir: PathBuf,
     pub session: Mutex<Option<Session>>,
+    pub models: Arc<ModelStore>,
+    pub whisper: Arc<ModelHelper>,
+    pub voice: Arc<ModelHelper>,
+    pub agenda: Agenda,
+    /// Held while speakers are analyzed and meetings indexed, one at a time.
+    pub insights: Mutex<()>,
+}
+
+/// Runs blocking work off the async threads.
+pub async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| AppError::Storage(format!("A background task stopped: {error}")))?
 }
 
 impl AppState {
@@ -50,8 +67,15 @@ pub fn get_settings(state: State<'_, AppState>) -> AppResult<Settings> {
     state.store.settings()
 }
 
-#[tauri::command(async)]
-pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> AppResult<Settings> {
+/// The privacy mode cannot change mid-recording: a live cloud stream would outlast it.
+#[tauri::command]
+pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> AppResult<Settings> {
+    let session = state.session.lock().await;
+    if session.is_some() && state.store.settings()?.privacy_mode != settings.privacy_mode {
+        return Err(AppError::Busy(
+            "Stop the recording before changing the privacy mode.".into(),
+        ));
+    }
     state.store.save_settings(&settings)
 }
 
@@ -146,7 +170,10 @@ pub async fn start_recording(
     app: AppHandle,
     state: State<'_, AppState>,
     title: Option<String>,
+    event_id: Option<String>,
 ) -> AppResult<Meeting> {
+    let event = event_id.map(|id| state.agenda.event(&id)).transpose()?;
+    let title = title.or_else(|| event.as_ref().map(|event| event.title.clone()));
     let mut session = state.session.lock().await;
     if session.is_some() {
         return Err(AppError::Busy("A recording is already running.".into()));
@@ -174,12 +201,18 @@ pub async fn start_recording(
     let meeting = state
         .store
         .create_meeting(title.as_deref(), MeetingStatus::Recording)?;
+    if let Some(event) = &event
+        && let Err(error) = state.store.link_event(&meeting.id, event)
+    {
+        // Recording matters more than the attendee list.
+        eprintln!("calendar: could not link the event: {error}");
+    }
     let started = Session::start(
         &app,
         state.store.clone(),
         &meeting,
         state.recording_path(&meeting.id),
-        settings.stt_model,
+        SttEngine::from_settings(&settings, &state),
     );
     match started {
         Ok(running) => {
@@ -210,8 +243,11 @@ pub async fn stop_recording(app: AppHandle, state: State<'_, AppState>) -> AppRe
     let _ = app.emit(event::RECORDING_STATE, RecordingState::default());
 
     let stopped = running.stop(state.store.clone()).await;
-    if stopped.is_err() {
-        let _ = state.store.set_status(&meeting_id, MeetingStatus::Failed);
+    match &stopped {
+        Ok(_) => insights::process_meeting(&app, meeting_id),
+        Err(_) => {
+            let _ = state.store.set_status(&meeting_id, MeetingStatus::Failed);
+        }
     }
     stopped
 }
@@ -236,11 +272,10 @@ pub async fn import_audio(
             "Only MP3, MP4, M4A and WAV files can be imported.".into(),
         ));
     }
-    let api_key = secrets::load(SecretId::Deepgram)?.ok_or_else(|| {
-        AppError::MissingApiKey("Add a Deepgram API key in Settings to import audio.".into())
-    })?;
-
     let settings = state.store.settings()?;
+    let engine = SttEngine::from_settings(&settings, &state);
+    let (provider, api_key, model) = engine.open()?;
+
     let title = source.file_stem().and_then(|stem| stem.to_str());
     let meeting = state
         .store
@@ -264,10 +299,10 @@ pub async fn import_audio(
             progress(ImportStage::Converting, None);
             let duration_ms = stt::convert_to_m4a(&source, &dest).await?;
             progress(ImportStage::Transcribing, None);
-            let segments = stt::provider()?
+            let segments = provider
                 .transcribe_file(SttBatchRequest {
                     api_key,
-                    model: settings.stt_model,
+                    model,
                     audio_path: dest.clone(),
                 })
                 .await?;
@@ -276,7 +311,10 @@ pub async fn import_audio(
             store.finish_meeting(&id, duration_sec, Some(&dest))
         };
         match work.await {
-            Ok(_) => progress(ImportStage::Done, None),
+            Ok(_) => {
+                progress(ImportStage::Done, None);
+                insights::process_meeting(&app, id.clone());
+            }
             Err(error) => {
                 let _ = std::fs::remove_file(&dest);
                 let _ = store.set_status(&id, MeetingStatus::Failed);
@@ -287,40 +325,61 @@ pub async fn import_audio(
     Ok(meeting)
 }
 
+// -------------------------------------------------------------- models
+
+#[tauri::command(async)]
+pub fn list_models(state: State<'_, AppState>) -> AppResult<Vec<ModelInfo>> {
+    state.models.list()
+}
+
+/// Resolves when the model is installed; `model-progress` events report the rest.
+#[tauri::command]
+pub async fn download_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: ModelId,
+) -> AppResult<Vec<ModelInfo>> {
+    let report = Box::new(move |progress| {
+        let _ = app.emit(event::MODEL_PROGRESS, progress);
+    });
+    state.models.download(id, report).await?;
+    state.models.list()
+}
+
+#[tauri::command(async)]
+pub fn cancel_model_download(state: State<'_, AppState>, id: ModelId) {
+    state.models.cancel(id);
+}
+
+#[tauri::command]
+pub async fn delete_model(state: State<'_, AppState>, id: ModelId) -> AppResult<Vec<ModelInfo>> {
+    if state.session.lock().await.is_some() {
+        return Err(AppError::Busy(
+            "Stop the recording before deleting a model.".into(),
+        ));
+    }
+    match id {
+        ModelId::VoiceEmbedding => state.voice.stop(),
+        _ => state.whisper.stop(),
+    }
+    state.models.delete(id)?;
+    state.models.list()
+}
+
 // ------------------------------------------------------------- enhancement
 
 #[tauri::command]
-pub async fn enhance_notes(state: State<'_, AppState>, id: String) -> AppResult<MeetingDetail> {
+pub async fn enhance_notes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    allow_cloud: bool,
+) -> AppResult<MeetingDetail> {
     state.ensure_not_recording(&id).await?;
     let settings = state.store.settings()?;
-    if settings.llm_model.trim().is_empty() {
-        return Err(AppError::InvalidInput(
-            "Choose a model for note enhancement in Settings.".into(),
-        ));
-    }
-    let api_key = match settings.llm_provider {
-        LlmProviderKind::Anthropic => {
-            Some(secrets::load(SecretId::Anthropic)?.ok_or_else(|| {
-                AppError::MissingApiKey("Add an Anthropic API key in Settings.".into())
-            })?)
-        }
-        // Local OpenAI-compatible servers often need no key; hosted ones reject the call.
-        LlmProviderKind::OpenaiCompatible => secrets::load(SecretId::OpenaiCompatible)?,
-        LlmProviderKind::Ollama => None,
-    };
-
-    let detail = state.store.meeting(&id)?;
+    let detail = insights::with_speaker_names(state.store.meeting(&id)?);
     let prompt = llm::build_prompt(&detail)?;
-    let response = llm::provider(settings.llm_provider)?
-        .complete(LlmRequest {
-            api_key,
-            base_url: settings.llm_base_url,
-            model: settings.llm_model,
-            system: prompt.system,
-            user: prompt.user,
-            max_output_tokens: MAX_ENHANCED_TOKENS,
-        })
-        .await?;
+    let response = insights::complete(&settings, prompt, MAX_ENHANCED_TOKENS, allow_cloud).await?;
     let enhanced = llm::validate_response(&response, &detail)?;
     state.store.save_enhanced_notes(&id, &enhanced)?;
     // Only recordings finished under AfterEnhancement have audio_expires_at == None;
@@ -329,7 +388,10 @@ pub async fn enhance_notes(state: State<'_, AppState>, id: String) -> AppResult<
         && detail.meeting.audio_path.is_some()
         && detail.meeting.audio_expires_at.is_none()
     {
+        // Speaker analysis may still be reading the recording.
+        let _running = state.insights.lock().await;
         state.store.purge_audio(&id)?;
     }
+    insights::follow_up_enhancement(&app, id.clone(), allow_cloud);
     state.store.meeting(&id)
 }

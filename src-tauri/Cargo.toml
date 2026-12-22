@@ -34,13 +34,16 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# offline-stt. SHA-256 comes from the crypto library rustls already links.
+whisper-rs = { version = "0.16.0", default-features = false, features = ["metal"] }
+aws-lc-rs = { version = "1.20.0", default-features = false }
 security-framework = { version = "3.7.0", default-features = false }
 ringbuf = "0.6.0"
 # --- macOS bindings, limited to the headers in use. The owning worker may extend the
 # --- feature list of these lines only, and must report each addition.
 objc2 = "0.6.5"
 block2 = "0.6.2"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSObject", "NSString", "NSURL", "NSUUID", "NSValue", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSDate", "NSEnumerator", "NSFileManager", "NSNotification", "NSObject", "NSOperation", "NSPredicate", "NSString", "NSURL", "NSUUID", "NSValue", "block2"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
 # macos-audio
 objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "HostTime", "block2", "dispatch2", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
@@ -48,6 +51,10 @@ objc2-core-audio-types = { version = "0.3.2", default-features = false, features
 objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "AudioConverter", "AudioFile", "ExtendedAudioFile", "bitflags", "objc2-core-audio", "objc2-core-audio-types", "objc2-core-foundation"] }
 # stt-import (AVAsset, AVAssetExportSession) and macos-audio (AVCaptureDevice permission)
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAsset", "AVAssetExportSession", "AVAssetTrack", "AVAsynchronousKeyValueLoading", "AVCaptureDevice", "AVMediaFormat", "block2", "objc2-core-media"] }
+# voiceprints
+objc2-core-ml = { version = "0.3.2", default-features = false, features = ["std", "MLDictionaryFeatureProvider", "MLFeatureProvider", "MLFeatureValue", "MLModel", "MLModelConfiguration", "MLMultiArray", "block2"] }
+# calendar-briefs
+objc2-event-kit = { version = "0.3.2", default-features = false, features = ["std", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKParticipant", "EKTypes", "bitflags", "block2"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime"] }
 
 [dev-dependencies]

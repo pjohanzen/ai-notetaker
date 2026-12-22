@@ -65,6 +65,9 @@ export interface MeetingDetail {
   enhanced_notes: string | null;
   segments: TranscriptSegment[];
   anchors: NoteAnchor[];
+  /** Who each speaker_label is, where known. The transcript keeps its own labels. */
+  speakers: MeetingSpeaker[];
+  attendees: Attendee[];
 }
 
 export interface SearchHit {
@@ -86,14 +89,23 @@ export interface Settings {
   llm_base_url: string | null;
   llm_model: string;
   audio_retention: AudioRetention;
+  privacy_mode: PrivacyMode;
+  whisper_model: Exclude<ModelId, "voice_embedding">;
+  embedding_provider: EmbeddingProviderKind;
+  embedding_base_url: string | null;
+  embedding_model: string;
 }
 
-export type SecretId = "deepgram" | "anthropic" | "openai_compatible";
+/** "local_only": nothing about a meeting leaves this Mac unless one request is overridden. */
+export type PrivacyMode = "cloud_fast" | "local_only";
+export type EmbeddingProviderKind = "none" | "openai_compatible" | "ollama";
+
+export type SecretId = "deepgram" | "anthropic" | "openai_compatible" | "embeddings";
 /** Whether each key is saved. The keys themselves never reach the UI. */
 export type SecretsStatus = Record<SecretId, boolean>;
 
 export type PermissionState = "granted" | "denied" | "not_determined" | "unknown";
-export type PrivacyPane = "microphone" | "system_audio";
+export type PrivacyPane = "microphone" | "system_audio" | "calendars";
 
 export interface PermissionReport {
   microphone: PermissionState;
@@ -130,6 +142,157 @@ export interface ImportProgress {
   message: string | null;
 }
 
+// ------------------------------------------------------------ local models
+
+export type ModelId = "whisper_base" | "whisper_small" | "whisper_turbo" | "voice_embedding";
+export type ModelState =
+  | { state: "not_installed" }
+  | { state: "downloading"; received_bytes: number }
+  | { state: "installed" };
+
+export interface ModelInfo {
+  id: ModelId;
+  name: string;
+  description: string;
+  size_bytes: number;
+  /** Credit the licence requires. Show it beside the model. */
+  attribution: string;
+  status: ModelState;
+}
+
+export interface ModelProgress {
+  id: ModelId;
+  received_bytes: number;
+  total_bytes: number;
+  status: ModelState;
+  message: string | null;
+}
+
+// ------------------------------------------------------------------ memory
+
+export type RetrievalMode = "hybrid" | "keyword_only";
+
+export interface MemoryStatus {
+  chunks: number;
+  embedded: number;
+  mode: RetrievalMode;
+  /** Why search is keyword-only, when it is. */
+  reason: string | null;
+}
+
+export interface ChatTurn {
+  question: string;
+  answer: string;
+}
+
+/** Shown as `[Meeting Title @ MM:SS]`. */
+export interface MemoryCitation {
+  meeting_id: string;
+  meeting_title: string;
+  created_at: string;
+  start_ms: number | null;
+  has_audio: boolean;
+}
+
+export interface MemoryAnswer {
+  /** Markdown. `[[n]]` marks where `citations[n]` belongs. */
+  text: string;
+  citations: MemoryCitation[];
+  /** False when nothing relevant was found; `text` then says so. */
+  grounded: boolean;
+  mode: RetrievalMode;
+}
+
+export type CommitmentStatus = "open" | "done";
+
+export interface CommitmentDraft {
+  owner: string | null;
+  text: string;
+  due_hint: string | null;
+  timestamp_ms: number | null;
+}
+
+export interface Commitment extends CommitmentDraft {
+  id: string;
+  meeting_id: string;
+  meeting_title: string;
+  status: CommitmentStatus;
+  created_at: string;
+}
+
+export interface CommitmentFilter {
+  meeting_id?: string;
+  status?: CommitmentStatus;
+}
+
+// ---------------------------------------------------------------- speakers
+
+/**
+ * "suggested" waits for a yes or no; "auto" was named automatically and can be undone;
+ * "confirmed" and "dismissed" were decided by a person.
+ */
+export type SpeakerMatchState = "unknown" | "suggested" | "auto" | "confirmed" | "dismissed";
+
+export interface MeetingSpeaker {
+  /** Matches `TranscriptSegment.speaker_label`. */
+  label: string;
+  speaker_id: string | null;
+  speaker_name: string | null;
+  state: SpeakerMatchState;
+  score: number | null;
+}
+
+export interface Speaker {
+  id: string;
+  name: string;
+  voiceprints: number;
+  meetings: number;
+}
+
+export type SpeakerTarget =
+  | { kind: "existing"; speaker_id: string }
+  | { kind: "new"; name: string };
+
+/** Speakers, commitments or the memory index of a meeting changed in the background. */
+export interface MeetingInsights {
+  meeting_id: string;
+  warning: string | null;
+}
+
+// ---------------------------------------------------------------- calendar
+
+export interface Attendee {
+  name: string | null;
+  email: string | null;
+}
+
+export interface CalendarEvent {
+  id: string;
+  series_id: string | null;
+  title: string;
+  starts_at: string;
+  ends_at: string;
+  calendar_name: string;
+  attendees: Attendee[];
+}
+
+export interface PastMeeting {
+  meeting_id: string;
+  title: string;
+  created_at: string;
+  reason: "same_series" | "shared_attendees" | "similar_title";
+  /** Quoted from that meeting's notes. Not generated. */
+  excerpt: string | null;
+}
+
+export interface MeetingBrief {
+  event: CalendarEvent;
+  past_meetings: PastMeeting[];
+  open_commitments: Commitment[];
+}
+
+// ------------------------------------------------------------------ errors
+
 export type AppErrorKind =
   | "not_implemented"
   | "not_found"
@@ -144,7 +307,12 @@ export type AppErrorKind =
   | "transcription"
   | "llm"
   | "network"
-  | "keychain";
+  | "keychain"
+  /** Local-Only mode stopped this. Offer to repeat the call once with allowCloud. */
+  | "cloud_blocked"
+  | "model_missing"
+  | "calendar_denied"
+  | "local_model";
 
 /** What a rejected `api` call throws. */
 export interface AppError {
@@ -184,12 +352,59 @@ export const api = {
   requestPermissions: () => invoke<PermissionReport>("request_permissions"),
   openPrivacySettings: (pane: PrivacyPane) => invoke<void>("open_privacy_settings", { pane }),
   recordingState: () => invoke<RecordingState>("recording_state"),
-  startRecording: (title: string | null = null) => invoke<Meeting>("start_recording", { title }),
+  /** With an event, the title and attendees come from the calendar. */
+  startRecording: (title: string | null = null, eventId: string | null = null) =>
+    invoke<Meeting>("start_recording", { title, eventId }),
   stopRecording: () => invoke<Meeting>("stop_recording"),
 
   /** Resolves once the meeting exists; `import-progress` events report the rest. */
   importAudio: (path: string) => invoke<Meeting>("import_audio", { path }),
-  enhanceNotes: (id: string) => invoke<MeetingDetail>("enhance_notes", { id }),
+  /** Rejects with "cloud_blocked" in Local-Only mode unless the model is local. */
+  enhanceNotes: (id: string, allowCloud = false) =>
+    invoke<MeetingDetail>("enhance_notes", { id, allowCloud }),
+
+  listModels: () => invoke<ModelInfo[]>("list_models"),
+  /** Resolves when installed; `model-progress` events report the rest. */
+  downloadModel: (id: ModelId) => invoke<ModelInfo[]>("download_model", { id }),
+  cancelModelDownload: (id: ModelId) => invoke<void>("cancel_model_download", { id }),
+  deleteModel: (id: ModelId) => invoke<ModelInfo[]>("delete_model", { id }),
+
+  /** Rejects with "cloud_blocked" like `enhanceNotes`. */
+  askMemory: (question: string, history: ChatTurn[], allowCloud = false) =>
+    invoke<MemoryAnswer>("ask_memory", { question, history, allowCloud }),
+  memoryStatus: () => invoke<MemoryStatus>("memory_status"),
+  /** Embeds anything waiting, for example after choosing an embedding model. */
+  updateMemory: () => invoke<MemoryStatus>("update_memory"),
+  listCommitments: (filter: CommitmentFilter = {}) =>
+    invoke<Commitment[]>("list_commitments", { filter }),
+  createCommitment: (meetingId: string, draft: CommitmentDraft) =>
+    invoke<Commitment>("create_commitment", { meetingId, draft }),
+  updateCommitment: (id: string, draft: CommitmentDraft) =>
+    invoke<Commitment>("update_commitment", { id, draft }),
+  setCommitmentStatus: (id: string, status: CommitmentStatus) =>
+    invoke<Commitment>("set_commitment_status", { id, status }),
+  deleteCommitment: (id: string) => invoke<void>("delete_commitment", { id }),
+
+  listSpeakers: () => invoke<Speaker[]>("list_speakers"),
+  /** The next three resolve to the meeting's speakers after the change. */
+  assignSpeaker: (meetingId: string, label: string, target: SpeakerTarget) =>
+    invoke<MeetingSpeaker[]>("assign_speaker", { meetingId, label, target }),
+  /** Undoes a name, automatic or not. */
+  clearSpeaker: (meetingId: string, label: string) =>
+    invoke<MeetingSpeaker[]>("clear_speaker", { meetingId, label }),
+  dismissSpeaker: (meetingId: string, label: string) =>
+    invoke<MeetingSpeaker[]>("dismiss_speaker", { meetingId, label }),
+  renameSpeaker: (id: string, name: string) => invoke<Speaker[]>("rename_speaker", { id, name }),
+  mergeSpeakers: (from: string, into: string) =>
+    invoke<Speaker[]>("merge_speakers", { from, into }),
+  deleteSpeaker: (id: string) => invoke<Speaker[]>("delete_speaker", { id }),
+  deleteVoiceprints: (id: string) => invoke<Speaker[]>("delete_voiceprints", { id }),
+
+  getCalendarPermission: () => invoke<PermissionState>("get_calendar_permission"),
+  requestCalendarPermission: () => invoke<PermissionState>("request_calendar_permission"),
+  /** The next 24 hours. Rejects with "calendar_denied" without access. */
+  upcomingEvents: () => invoke<CalendarEvent[]>("upcoming_events"),
+  eventBrief: (eventId: string) => invoke<MeetingBrief>("event_brief", { eventId }),
 };
 
 interface EventPayloads {
@@ -199,6 +414,12 @@ interface EventPayloads {
   "transcript-segment": TranscriptSegment;
   "stt-status": SttStatusEvent;
   "import-progress": ImportProgress;
+  "model-progress": ModelProgress;
+  "meeting-insights": MeetingInsights;
+  /** `upcomingEvents` has something new. */
+  "calendar-changed": null;
+  /** A meeting is about to start. */
+  "brief-ready": MeetingBrief;
 }
 
 export function on<Name extends keyof EventPayloads>(

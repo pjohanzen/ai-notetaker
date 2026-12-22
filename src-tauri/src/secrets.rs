@@ -11,6 +11,7 @@ fn account_name(id: SecretId) -> &'static str {
         SecretId::Deepgram => "deepgram",
         SecretId::Anthropic => "anthropic",
         SecretId::OpenaiCompatible => "openai_compatible",
+        SecretId::Embeddings => "embeddings",
     }
 }
 
@@ -112,6 +113,7 @@ fn status_from(service: &str) -> AppResult<SecretsStatus> {
         deepgram: load_from(service, SecretId::Deepgram)?.is_some(),
         anthropic: load_from(service, SecretId::Anthropic)?.is_some(),
         openai_compatible: load_from(service, SecretId::OpenaiCompatible)?.is_some(),
+        embeddings: load_from(service, SecretId::Embeddings)?.is_some(),
     })
 }
 

@@ -55,5 +55,13 @@ function humanizeAppError(kind: AppErrorKind, raw: string, context: string): str
       return detail || "Network request failed. Check your connection and try again.";
     case "keychain":
       return detail || "Could not access macOS Keychain. Try saving the key again.";
+    case "cloud_blocked":
+      return detail || "Local-Only mode is on, so nothing was sent.";
+    case "model_missing":
+      return detail || "This needs a local model. Download it in Settings.";
+    case "calendar_denied":
+      return detail || "Calendar access is off. Enable it in System Settings and try again.";
+    case "local_model":
+      return detail || "The local model stopped. Try again.";
   }
 }

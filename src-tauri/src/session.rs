@@ -7,23 +7,88 @@ use tokio::sync::mpsc;
 
 use crate::{
     audio::Capture,
+    commands::AppState,
     contracts::{
-        AppError, AppResult, CaptureConfig, CaptureOutputs, FRAME_CHANNEL_CAPACITY, Meeting,
-        RecordingState, STT_EVENT_CHANNEL_CAPACITY, SttConnection, SttEvent, SttStatusEvent,
-        SttStreamRequest, Track, TranscriptSegment, event,
+        ApiKey, AppError, AppResult, CaptureConfig, CaptureOutputs, FRAME_CHANNEL_CAPACITY,
+        Meeting, PrivacyMode, RecordingState, STT_EVENT_CHANNEL_CAPACITY, SecretId, Settings,
+        SttConnection, SttEvent, SttProvider, SttStatusEvent, SttStreamRequest, Track,
+        TranscriptSegment, event,
     },
+    helper::ModelHelper,
     secrets,
     storage::Store,
     stt,
 };
 
 /// How long stopping waits for the last words before giving up on them.
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(12);
+const CLOUD_FLUSH_TIMEOUT: Duration = Duration::from_secs(12);
+/// Local transcription may still have a queue to work through.
+const LOCAL_FLUSH_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Which transcription a recording or import uses, fixed when it starts.
+#[derive(Clone)]
+pub enum SttEngine {
+    Cloud {
+        model: String,
+    },
+    Local {
+        helper: Arc<ModelHelper>,
+        /// `None` when the chosen model is not downloaded. Never falls back to the cloud.
+        model_path: Option<PathBuf>,
+    },
+}
+
+impl SttEngine {
+    pub fn from_settings(settings: &Settings, state: &AppState) -> Self {
+        match settings.privacy_mode {
+            PrivacyMode::CloudFast => Self::Cloud {
+                model: settings.stt_model.clone(),
+            },
+            PrivacyMode::LocalOnly => Self::Local {
+                helper: Arc::clone(&state.whisper),
+                model_path: state.models.installed_path(settings.whisper_model),
+            },
+        }
+    }
+
+    /// The provider with its key and model name, or what the user has to set up first.
+    pub fn open(&self) -> AppResult<(Box<dyn SttProvider>, Option<ApiKey>, String)> {
+        match self {
+            Self::Cloud { model } => {
+                let key = secrets::load(SecretId::Deepgram)?.ok_or_else(|| {
+                    AppError::MissingApiKey(
+                        "Add a Deepgram API key in Settings to transcribe.".into(),
+                    )
+                })?;
+                let provider = stt::cloud_provider(PrivacyMode::CloudFast)?;
+                Ok((provider, Some(key), model.clone()))
+            }
+            Self::Local { helper, model_path } => {
+                let path = model_path.clone().ok_or_else(|| {
+                    AppError::ModelMissing(
+                        "Download a transcription model in Settings to transcribe on this Mac."
+                            .into(),
+                    )
+                })?;
+                let provider = stt::local_provider(Arc::clone(helper), path);
+                Ok((provider, None, String::new()))
+            }
+        }
+    }
+
+    fn flush_timeout(&self) -> Duration {
+        match self {
+            Self::Cloud { .. } => CLOUD_FLUSH_TIMEOUT,
+            Self::Local { .. } => LOCAL_FLUSH_TIMEOUT,
+        }
+    }
+}
 
 pub struct Session {
     pub meeting_id: String,
     capture: Capture,
     collector: JoinHandle<()>,
+    flush_timeout: Duration,
 }
 
 impl Session {
@@ -32,7 +97,7 @@ impl Session {
         store: Arc<Store>,
         meeting: &Meeting,
         recording_path: PathBuf,
-        stt_model: String,
+        engine: SttEngine,
     ) -> AppResult<Self> {
         let (mic_tx, mic_rx) = mpsc::channel(FRAME_CHANNEL_CAPACITY);
         let (system_tx, system_rx) = mpsc::channel(FRAME_CHANNEL_CAPACITY);
@@ -56,9 +121,9 @@ impl Session {
 
         for (track, frames) in [(Track::Me, mic_rx), (Track::Others, system_rx)] {
             let events = events_tx.clone();
-            let model = stt_model.clone();
+            let engine = engine.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = transcribe_track(track, model, frames, events.clone()).await {
+                if let Err(error) = transcribe_track(track, engine, frames, events.clone()).await {
                     let _ = events
                         .send(SttEvent::Status(SttStatusEvent {
                             track,
@@ -78,6 +143,7 @@ impl Session {
             meeting_id: meeting.id.clone(),
             capture,
             collector,
+            flush_timeout: engine.flush_timeout(),
         })
     }
 
@@ -95,12 +161,13 @@ impl Session {
             meeting_id,
             capture,
             mut collector,
+            flush_timeout,
         } = self;
         let summary = tauri::async_runtime::spawn_blocking(move || capture.stop())
             .await
             .map_err(|error| AppError::Audio(error.to_string()))??;
 
-        if tokio::time::timeout(FLUSH_TIMEOUT, &mut collector)
+        if tokio::time::timeout(flush_timeout, &mut collector)
             .await
             .is_err()
         {
@@ -112,23 +179,21 @@ impl Session {
     }
 }
 
-/// Without a key the recording carries on; the UI is told transcription is off.
+/// Without a key or a model the recording carries on; the UI is told transcription is off.
 async fn transcribe_track(
     track: Track,
-    model: String,
+    engine: SttEngine,
     frames: mpsc::Receiver<crate::contracts::AudioFrame>,
     events: mpsc::Sender<SttEvent>,
 ) -> AppResult<()> {
-    let api_key = secrets::load(crate::contracts::SecretId::Deepgram)?.ok_or_else(|| {
-        AppError::MissingApiKey("Add a Deepgram API key in Settings to transcribe.".into())
-    })?;
+    let (provider, api_key, model) = engine.open()?;
     let request = SttStreamRequest {
         api_key,
         model,
         track,
         diarize: track == Track::Others,
     };
-    stt::provider()?.stream(request, frames, events).await
+    provider.stream(request, frames, events).await
 }
 
 /// Stores final segments and forwards everything to the UI.

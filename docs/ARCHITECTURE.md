@@ -1,6 +1,7 @@
 # Architecture
 
-A local-first macOS desktop app: one Tauri v2 process, no server, no sidecar binaries.
+A local-first macOS desktop app built with Tauri v2: no server, no sidecar binaries. Local
+models run in a short-lived second copy of the app itself.
 
 ```
  mic ─────► HAL input ──┐                                ┌─► stereo AAC .m4a (L = me, R = others)
@@ -19,7 +20,10 @@ A local-first macOS desktop app: one Tauri v2 process, no server, no sidecar bin
 |---|---|
 | `src-tauri/src/contracts.rs` | Shared types, traits, event names, limits |
 | `src-tauri/src/{commands,session,lib,main}.rs` | IPC commands, live session, startup |
-| `src-tauri/migrations/0001_init.sql` | SQLite schema |
+| `src-tauri/src/{insights,agenda}.rs` | Phase 2 commands and background work |
+| `src-tauri/src/helper.rs`, `audio/reader.rs`, `storage/people.rs` | Shared by several Phase 2 tracks |
+| `src-tauri/migrations/` | SQLite schema, one file per version, never edited after release |
+| `src-tauri/build.rs`, `.cargo/config.toml`, `scripts/env.sh` | Native build settings |
 | `src-tauri/Cargo.toml` | Crates and features (exception: see its macOS bindings block) |
 | `src-tauri/tauri.conf.json`, `capabilities/`, `entitlements.plist` | App, CSP, permissions |
 | `src/types/ipc.ts` | Typed commands and events for the UI |
@@ -49,7 +53,44 @@ can touch the other section.
 drops frames and reports it; it never grows.
 
 **Keys go in, never out.** The UI can save, replace or remove a key and see whether one is
-set. No command returns one.
+set. No command returns one. The embeddings key has its own Keychain slot, so a language
+model key is never sent to a different host.
+
+## Phase 2 decisions
+
+**Local models live in a helper process.** Measured on whisper.cpp: after a model is dropped
+in-process, 60 MB or more stays resident and grows with every load. So the app starts its
+own executable with `--model-helper whisper|voice`, talks to it over pipes, and ends it after
+5 idle minutes. The operating system then takes all of the memory back. It also means a
+crash in native model code cannot take a live recording down. Nothing extra is bundled.
+
+**whisper.cpp through `whisper-rs` 0.16 with Metal.** It adds about 2 MB. It needs `cmake` and
+the Xcode command line tools at build time, not at run time. `GGML_NATIVE=OFF` with a fixed
+CPU baseline matters: the default compiles for the machine doing the build, and that app
+would crash on an older Mac.
+
+**Voiceprints use Core ML**, which macOS already has, so no inference runtime is added. The
+model is WeSpeaker ResNet34 (CC-BY-4.0, credited in the UI). Clips shorter than its 10 s
+window must be repeated to fill it. Padding with silence gave wrong-person matches at 0.93.
+
+**Vectors are `f32` BLOBs compared in plain Rust.** `sqlite-vec` was rejected: it has to be
+compiled against and registered with a private SQLite build, and this app uses the one in
+macOS. A year of meetings is a few tens of thousands of short vectors, which a linear scan
+covers in milliseconds. Vectors from different models are never compared.
+
+**Search always works.** Without an embedding model, or when it fails, memory uses keyword
+ranking (FTS5 BM25) and says so. No vector is ever made up.
+
+**Privacy is checked where data leaves, not in the UI.** `privacy.rs` decides, and every
+network path asks it. Local-Only never falls back to the cloud: with no local model
+downloaded, a meeting records without a transcript and the UI says why. A provider name is
+not proof of locality, since Ollama can use a remote address or a cloud-hosted model.
+
+**Voiceprints are biometric data.** One is stored only when a person names a speaker. It
+never leaves the Mac, and deleting the speaker deletes it.
+
+**Calendar access is read-only in practice and local.** EventKit reads what Calendar.app
+already has, so there is no OAuth. Briefs quote stored notes; no model writes them.
 
 ## Vault file format
 
@@ -81,13 +122,16 @@ The comment markers delimit the sections, so notes may contain any heading. The 
 section is absent until notes are enhanced. Text a person adds outside the markers, and
 unknown frontmatter keys, survive every save.
 
-## Verified against official docs (2026-12-23)
+## Verified against official docs and installed sources (2026-12-23)
 
 - Deepgram closes an idle `/v1/listen` socket after about 12 s without a frame (`NET-0001`).
   It asks for a KeepAlive **text** frame every 3 to 5 s.
 - `keywords` is not available on Nova-3; `keyterm` replaces it.
 - `diarize=true` is deprecated. Use `diarize_model=latest`. `v2` is rejected on streaming.
 - macOS process taps need 14.2 or later. The system SQLite includes FTS5.
+- Reading events needs `NSCalendarsFullAccessUsageDescription` and, under the hardened
+  runtime, the `com.apple.security.personal-information.calendars` entitlement.
+- Every occurrence of a repeating event has the same `eventIdentifier`.
 
 ## Footprint (Phase 1 complete, 2026-12-23)
 

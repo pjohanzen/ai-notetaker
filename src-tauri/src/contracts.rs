@@ -58,6 +58,17 @@ pub enum AppError {
     Network(String),
     #[error("{0}")]
     Keychain(String),
+    /// Local-Only mode stopped content from leaving this Mac. The UI may offer to send it
+    /// once, by repeating the call with `allow_cloud`.
+    #[error("{0}")]
+    CloudBlocked(String),
+    /// A local model has to be downloaded first.
+    #[error("{0}")]
+    ModelMissing(String),
+    #[error("{0}")]
+    CalendarDenied(String),
+    #[error("{0}")]
+    LocalModel(String),
 }
 
 /// An API key. `Debug` is redacted so a key cannot reach a log by accident.
@@ -145,7 +156,7 @@ pub struct AnchorDraft {
     pub timestamp_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MeetingDetail {
     pub meeting: Meeting,
     pub raw_notes: String,
@@ -154,6 +165,9 @@ pub struct MeetingDetail {
     pub segments: Vec<TranscriptSegment>,
     /// Ordered by `line_index`.
     pub anchors: Vec<NoteAnchor>,
+    /// Who each `speaker_label` is, where known. The transcript keeps its own labels.
+    pub speakers: Vec<MeetingSpeaker>,
+    pub attendees: Vec<Attendee>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +200,25 @@ pub enum LlmProviderKind {
     Ollama,
 }
 
+/// Where meeting content may go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyMode {
+    /// Deepgram transcribes; the configured LLM and embedding providers are used.
+    CloudFast,
+    /// Nothing about a meeting leaves this Mac unless the user overrides one request.
+    LocalOnly,
+}
+
+/// Embeddings are optional. Without them, memory search uses keywords only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbeddingProviderKind {
+    None,
+    OpenaiCompatible,
+    Ollama,
+}
+
 /// Applies to recordings finished after the change; it never shortens the life of
 /// existing ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +244,12 @@ pub struct Settings {
     /// Empty until the user picks one; enhancement then asks for it.
     pub llm_model: String,
     pub audio_retention: AudioRetention,
+    pub privacy_mode: PrivacyMode,
+    /// Which installed model Local-Only mode transcribes with.
+    pub whisper_model: ModelId,
+    pub embedding_provider: EmbeddingProviderKind,
+    pub embedding_base_url: Option<String>,
+    pub embedding_model: String,
 }
 
 impl Default for Settings {
@@ -222,6 +261,11 @@ impl Default for Settings {
             llm_base_url: None,
             llm_model: String::new(),
             audio_retention: AudioRetention::Days14,
+            privacy_mode: PrivacyMode::CloudFast,
+            whisper_model: ModelId::WhisperBase,
+            embedding_provider: EmbeddingProviderKind::None,
+            embedding_base_url: None,
+            embedding_model: String::new(),
         }
     }
 }
@@ -233,6 +277,8 @@ pub enum SecretId {
     Deepgram,
     Anthropic,
     OpenaiCompatible,
+    /// Separate from the LLM key, which must never reach a different host.
+    Embeddings,
 }
 
 /// Whether each key is saved. Never carries the key itself.
@@ -241,6 +287,7 @@ pub struct SecretsStatus {
     pub deepgram: bool,
     pub anthropic: bool,
     pub openai_compatible: bool,
+    pub embeddings: bool,
 }
 
 // ------------------------------------------------------------- permissions
@@ -266,6 +313,7 @@ pub struct PermissionReport {
 pub enum PrivacyPane {
     Microphone,
     SystemAudio,
+    Calendars,
 }
 
 // ------------------------------------------------------------------- audio
@@ -322,7 +370,8 @@ pub enum SttEvent {
 
 #[derive(Debug, Clone)]
 pub struct SttStreamRequest {
-    pub api_key: ApiKey,
+    /// `None` for a provider that runs on this Mac.
+    pub api_key: Option<ApiKey>,
     pub model: String,
     pub track: Track,
     /// Separate the voices on this track. On for `Others`, off for `Me`.
@@ -331,14 +380,13 @@ pub struct SttStreamRequest {
 
 #[derive(Debug, Clone)]
 pub struct SttBatchRequest {
-    pub api_key: ApiKey,
+    /// `None` for a provider that runs on this Mac.
+    pub api_key: Option<ApiKey>,
     pub model: String,
     pub audio_path: PathBuf,
 }
 
-/// Speech-to-text, whoever provides it. Deepgram is the only Phase 1 implementation.
-///
-/// PLANNED (Phase 2): an offline whisper.cpp provider implements this same trait.
+/// Speech-to-text, whoever provides it: Deepgram, or whisper.cpp on this Mac.
 pub trait SttProvider: Send + Sync {
     /// Transcribe one live track until `frames` closes, then flush and return once the
     /// last final segment has been delivered. Timestamps are in meeting time.
@@ -375,7 +423,267 @@ pub trait LlmProvider: Send + Sync {
     fn complete<'a>(&'a self, request: LlmRequest) -> BoxFuture<'a, AppResult<String>>;
 }
 
+// ------------------------------------------------------------ local models
+
+/// Models are downloaded on request, never bundled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelId {
+    WhisperBase,
+    WhisperSmall,
+    WhisperTurbo,
+    /// Speaker embeddings, run by Core ML.
+    VoiceEmbedding,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ModelState {
+    NotInstalled,
+    Downloading { received_bytes: u64 },
+    Installed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelInfo {
+    pub id: ModelId,
+    pub name: String,
+    /// One plain sentence to help someone choose.
+    pub description: String,
+    pub size_bytes: u64,
+    /// Credit the licence requires, shown beside the model.
+    pub attribution: String,
+    pub status: ModelState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelProgress {
+    pub id: ModelId,
+    pub received_bytes: u64,
+    pub total_bytes: u64,
+    pub status: ModelState,
+    /// Set when the download failed or was cancelled.
+    pub message: Option<String>,
+}
+
+// ------------------------------------------------------------------ memory
+
+/// Reciprocal Rank Fusion constant.
+pub const RRF_K: f64 = 60.0;
+
+#[derive(Debug, Clone)]
+pub struct EmbeddingRequest {
+    pub api_key: Option<ApiKey>,
+    pub base_url: Option<String>,
+    pub model: String,
+    pub inputs: Vec<String>,
+}
+
+pub trait EmbeddingProvider: Send + Sync {
+    /// One unit-length vector per input, in order. A count or dimension mismatch is an
+    /// error.
+    fn embed<'a>(&'a self, request: EmbeddingRequest) -> BoxFuture<'a, AppResult<Vec<Vec<f32>>>>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetrievalMode {
+    Hybrid,
+    /// No embeddings were usable; keyword ranking only. The UI says so.
+    KeywordOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MemoryStatus {
+    pub chunks: u32,
+    /// Chunks embedded with the model currently configured.
+    pub embedded: u32,
+    pub mode: RetrievalMode,
+    /// Why search is keyword-only, when it is.
+    pub reason: Option<String>,
+}
+
+/// One earlier turn of the conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatTurn {
+    pub question: String,
+    pub answer: String,
+}
+
+/// Shown as `[Meeting Title @ MM:SS]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MemoryCitation {
+    pub meeting_id: String,
+    pub meeting_title: String,
+    pub created_at: String,
+    /// `None` when the source is a note with no known time.
+    pub start_ms: Option<i64>,
+    pub has_audio: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MemoryAnswer {
+    /// Markdown. `[[n]]` marks where `citations[n]` belongs. The backend emits a marker only
+    /// for a source it really retrieved, so titles can repeat or contain brackets safely.
+    pub text: String,
+    pub citations: Vec<MemoryCitation>,
+    /// False when nothing relevant was found. `text` then says so and no LLM was called.
+    pub grounded: bool,
+    pub mode: RetrievalMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitmentStatus {
+    Open,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Commitment {
+    pub id: String,
+    pub meeting_id: String,
+    pub meeting_title: String,
+    pub owner: Option<String>,
+    pub text: String,
+    pub status: CommitmentStatus,
+    /// As spoken, for example "by Friday". Never turned into a date.
+    pub due_hint: Option<String>,
+    pub timestamp_ms: Option<i64>,
+    pub created_at: String,
+}
+
+/// What a person can write, or what enhancement extracts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitmentDraft {
+    pub owner: Option<String>,
+    pub text: String,
+    pub due_hint: Option<String>,
+    pub timestamp_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct CommitmentFilter {
+    pub meeting_id: Option<String>,
+    pub status: Option<CommitmentStatus>,
+}
+
+// ---------------------------------------------------------------- speakers
+
+/// Measured with the pinned Core ML model on clean synthetic voices: the same voice scored
+/// 0.71 to 0.94, different voices at most 0.59. Real calls are noisier, so naming someone
+/// without asking needs a clear score and a clear lead over the runner-up.
+pub const VOICE_AUTO_THRESHOLD: f32 = 0.78;
+pub const VOICE_SUGGEST_THRESHOLD: f32 = 0.65;
+pub const VOICE_MIN_LEAD: f32 = 0.10;
+/// Less speech than this is never compared with a stored voiceprint.
+pub const VOICE_MIN_MATCH_MS: i64 = 4_000;
+/// Less speech than this never becomes a stored voiceprint.
+pub const VOICE_MIN_ENROLL_MS: i64 = 8_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeakerMatchState {
+    Unknown,
+    /// Probably this person; waiting for a yes or no.
+    Suggested,
+    /// Named automatically; one click undoes it.
+    Auto,
+    /// A person said so.
+    Confirmed,
+    /// A person said no to the suggestion. Never suggested again for this meeting.
+    Dismissed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MeetingSpeaker {
+    /// Matches `TranscriptSegment::speaker_label`.
+    pub label: String,
+    pub speaker_id: Option<String>,
+    pub speaker_name: Option<String>,
+    pub state: SpeakerMatchState,
+    pub score: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Speaker {
+    pub id: String,
+    pub name: String,
+    pub voiceprints: u32,
+    pub meetings: u32,
+}
+
+/// Who a voice should be: someone already known, or a new person.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SpeakerTarget {
+    Existing { speaker_id: String },
+    New { name: String },
+}
+
+// ---------------------------------------------------------------- calendar
+
+/// How long before a meeting its brief appears.
+pub const BRIEF_LEAD_MINUTES: i64 = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attendee {
+    pub name: Option<String>,
+    /// Lowercased.
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CalendarEvent {
+    /// Identifies one occurrence, stable across refreshes.
+    pub id: String,
+    /// Shared by every occurrence of a recurring event.
+    pub series_id: Option<String>,
+    pub title: String,
+    pub starts_at: String,
+    pub ends_at: String,
+    pub calendar_name: String,
+    /// Everyone invited except the user.
+    pub attendees: Vec<Attendee>,
+}
+
+/// Built only from stored meetings; no LLM is involved, so nothing in it is generated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MeetingBrief {
+    pub event: CalendarEvent,
+    /// Most recent first. Empty when there is no history with these people.
+    pub past_meetings: Vec<PastMeeting>,
+    pub open_commitments: Vec<Commitment>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchReason {
+    SameSeries,
+    SharedAttendees,
+    SimilarTitle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PastMeeting {
+    pub meeting_id: String,
+    pub title: String,
+    pub created_at: String,
+    pub reason: MatchReason,
+    /// Opening lines of that meeting's own notes, quoted.
+    pub excerpt: Option<String>,
+}
+
 // ------------------------------------------------------------------ events
+
+/// Speakers, commitments or the memory index of a meeting were updated in the background.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MeetingInsights {
+    pub meeting_id: String,
+    /// A step that could not run, in words the user can act on.
+    pub warning: Option<String>,
+}
 
 pub mod event {
     pub const AUDIO_LEVEL: &str = "audio-level";
@@ -384,6 +692,12 @@ pub mod event {
     pub const TRANSCRIPT_SEGMENT: &str = "transcript-segment";
     pub const STT_STATUS: &str = "stt-status";
     pub const IMPORT_PROGRESS: &str = "import-progress";
+    pub const MODEL_PROGRESS: &str = "model-progress";
+    /// Payload: [`super::MeetingInsights`].
+    pub const MEETING_INSIGHTS: &str = "meeting-insights";
+    pub const CALENDAR_CHANGED: &str = "calendar-changed";
+    /// Payload: a [`super::MeetingBrief`] for a meeting that is about to start.
+    pub const BRIEF_READY: &str = "brief-ready";
 }
 
 /// Peaks are linear, 0.0 to 1.0, over the interval since the previous event.

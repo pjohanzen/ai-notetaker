@@ -29,6 +29,11 @@ export function FirstRunVault() {
         llm_base_url: null,
         llm_model: "",
         audio_retention: "days_14" as const,
+        privacy_mode: "cloud_fast" as const,
+        whisper_model: "whisper_base" as const,
+        embedding_provider: "none" as const,
+        embedding_base_url: null,
+        embedding_model: "",
       };
       await saveSettings({ ...baseSettings, vault_path: selected });
     } catch (err) {

@@ -1,19 +1,29 @@
 //! Speech-to-text and audio file import. Owned by `stt-import`.
-//!
-//! PLANNED (Phase 2): an offline whisper.cpp provider behind the same `SttProvider`
-//! trait. It is deliberately absent rather than stubbed.
 
 mod clock;
 mod deepgram;
 mod import;
+pub mod models;
+pub(crate) mod whisper;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::contracts::{AppResult, BoxFuture, SttProvider};
+use crate::{
+    contracts::{AppResult, BoxFuture, PrivacyMode, SttProvider},
+    helper::ModelHelper,
+    privacy,
+};
 
-/// The provider the app transcribes with.
-pub fn provider() -> AppResult<Box<dyn SttProvider>> {
+/// Deepgram. Refuses to exist in Local-Only mode, so no caller can reach it by mistake.
+pub fn cloud_provider(mode: PrivacyMode) -> AppResult<Box<dyn SttProvider>> {
+    privacy::check_cloud_stt(mode)?;
     Ok(Box::new(deepgram::DeepgramProvider::new()?))
+}
+
+/// whisper.cpp on this Mac. Holds no network client.
+pub fn local_provider(helper: Arc<ModelHelper>, model_path: PathBuf) -> Box<dyn SttProvider> {
+    Box::new(whisper::WhisperLocalProvider::new(helper, model_path))
 }
 
 /// Converts the audio of an MP3, MP4, M4A or WAV file to AAC `.m4a` at `dest` using

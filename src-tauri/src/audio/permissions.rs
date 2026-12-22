@@ -201,6 +201,9 @@ pub fn open_privacy_settings(pane: PrivacyPane) -> AppResult<()> {
         PrivacyPane::SystemAudio => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         }
+        PrivacyPane::Calendars => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
+        }
     };
     let status = Command::new("/usr/bin/open")
         .arg(url)

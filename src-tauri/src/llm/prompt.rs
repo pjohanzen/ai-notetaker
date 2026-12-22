@@ -157,6 +157,8 @@ mod tests {
             enhanced_notes: None,
             segments: vec![],
             anchors: vec![],
+            speakers: Vec::new(),
+            attendees: Vec::new(),
         };
         assert!(matches!(
             build_prompt(&empty),
@@ -208,6 +210,8 @@ mod tests {
                     timestamp_ms: 4_530_000,
                 },
             ],
+            speakers: Vec::new(),
+            attendees: Vec::new(),
         };
 
         let prompt = build_prompt(&detail).unwrap();
@@ -245,6 +249,8 @@ mod tests {
             enhanced_notes: None,
             segments: vec![seg("1", "Me", 0, 5_000, "Kickoff done.", true)],
             anchors: vec![],
+            speakers: Vec::new(),
+            attendees: Vec::new(),
         };
 
         let prompt = build_prompt(&detail).unwrap();

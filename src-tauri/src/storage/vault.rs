@@ -191,6 +191,36 @@ pub(crate) fn read_doc(path: &Path) -> AppResult<VaultDoc> {
 
 /// Updates only the known frontmatter keys, leaving the body byte-for-byte intact.
 pub(crate) fn sync_frontmatter_file(path: &Path, meeting: &Meeting) -> AppResult<()> {
+    edit_frontmatter(path, |frontmatter| apply_metadata(frontmatter, meeting))
+}
+
+/// Records who took part: `attendees` as a list, `speakers` as label to name. A key is
+/// removed when it has nothing to say.
+pub(crate) fn sync_people_file(
+    path: &Path,
+    speakers: &[(String, String)],
+    attendees: &[String],
+) -> AppResult<()> {
+    edit_frontmatter(path, |frontmatter| {
+        let mut named = Mapping::new();
+        for (label, name) in speakers {
+            set_key(&mut named, label, Value::String(name.clone()));
+        }
+        let invited = attendees.iter().cloned().map(Value::String).collect();
+        for (key, value, empty) in [
+            ("attendees", Value::Sequence(invited), attendees.is_empty()),
+            ("speakers", Value::Mapping(named), speakers.is_empty()),
+        ] {
+            if empty {
+                frontmatter.shift_remove(Value::String(key.into()));
+            } else {
+                set_key(frontmatter, key, value);
+            }
+        }
+    })
+}
+
+fn edit_frontmatter(path: &Path, edit: impl FnOnce(&mut Mapping)) -> AppResult<()> {
     let raw = match fs::read_to_string(path) {
         Ok(content) => content,
         Err(err) if err.kind() == ErrorKind::NotFound => {
@@ -208,7 +238,7 @@ pub(crate) fn sync_frontmatter_file(path: &Path, meeting: &Meeting) -> AppResult
     };
     let normalized = raw.replace("\r\n", "\n");
     let (mut frontmatter, body_part) = split_frontmatter(&normalized, path)?;
-    apply_metadata(&mut frontmatter, meeting);
+    edit(&mut frontmatter);
     let rendered = format!("{}{}", render_frontmatter(&frontmatter)?, body_part);
     write_atomic(path, rendered.as_bytes())
 }

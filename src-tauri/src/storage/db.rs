@@ -6,12 +6,17 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::contracts::{
-    AnchorDraft, AppError, AppResult, AudioRetention, LlmProviderKind, Meeting, MeetingStatus,
-    NoteAnchor, SegmentDraft, Settings, Track, TranscriptSegment,
+    AnchorDraft, AppError, AppResult, AudioRetention, EmbeddingProviderKind, LlmProviderKind,
+    Meeting, MeetingStatus, ModelId, NoteAnchor, PrivacyMode, SegmentDraft, Settings, Track,
+    TranscriptSegment,
 };
 
-const SCHEMA_VERSION: i64 = 1;
-const MIGRATION_0001: &str = include_str!("../../migrations/0001_init.sql");
+/// Applied in order; the database's `user_version` is how many it has.
+const MIGRATIONS: [&str; 2] = [
+    include_str!("../../migrations/0001_init.sql"),
+    include_str!("../../migrations/0002_phase2_memory_calendar.sql"),
+];
+const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Negative value sets the page cache in KiB (~2 MiB).
 const CACHE_SIZE_KIB: i64 = -2048;
@@ -22,6 +27,11 @@ const KEY_LLM_PROVIDER: &str = "llm_provider";
 const KEY_LLM_BASE_URL: &str = "llm_base_url";
 const KEY_LLM_MODEL: &str = "llm_model";
 const KEY_AUDIO_RETENTION: &str = "audio_retention";
+const KEY_PRIVACY_MODE: &str = "privacy_mode";
+const KEY_WHISPER_MODEL: &str = "whisper_model";
+const KEY_EMBEDDING_PROVIDER: &str = "embedding_provider";
+const KEY_EMBEDDING_BASE_URL: &str = "embedding_base_url";
+const KEY_EMBEDDING_MODEL: &str = "embedding_model";
 
 pub(crate) fn storage_err(err: impl std::fmt::Display) -> AppError {
     AppError::Storage(err.to_string())
@@ -62,8 +72,11 @@ pub(crate) fn open_and_migrate(db_path: &Path) -> AppResult<Connection> {
             "Database schema version {version} is newer than this app supports ({SCHEMA_VERSION})."
         )));
     }
-    if version < 1 {
-        tx.execute_batch(MIGRATION_0001).map_err(storage_err)?;
+    let applied = usize::try_from(version).map_err(storage_err)?;
+    if applied < MIGRATIONS.len() {
+        for migration in &MIGRATIONS[applied..] {
+            tx.execute_batch(migration).map_err(storage_err)?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(storage_err)?;
     }
@@ -148,6 +161,18 @@ fn retention_from_str(value: &str) -> Option<AudioRetention> {
     }
 }
 
+/// Stores an enum setting under the same name it has over IPC.
+fn setting_name(value: impl serde::Serialize) -> AppResult<String> {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => Ok(name),
+        _ => Err(AppError::Storage("A setting could not be stored.".into())),
+    }
+}
+
+fn setting_from_name<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
+    serde_json::from_value(serde_json::Value::String(name.trim().to_owned())).ok()
+}
+
 // ---------------------------------------------------------------- settings
 
 pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
@@ -190,6 +215,26 @@ pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
                     settings.audio_retention = retention;
                 }
             }
+            KEY_PRIVACY_MODE => {
+                // An unreadable value must not quietly allow cloud calls.
+                settings.privacy_mode = setting_from_name(&value).unwrap_or(PrivacyMode::LocalOnly);
+            }
+            KEY_WHISPER_MODEL => {
+                if let Some(model) = setting_from_name(&value) {
+                    settings.whisper_model = model;
+                }
+            }
+            KEY_EMBEDDING_PROVIDER => {
+                if let Some(provider) = setting_from_name(&value) {
+                    settings.embedding_provider = provider;
+                }
+            }
+            KEY_EMBEDDING_BASE_URL => {
+                if !value.trim().is_empty() {
+                    settings.embedding_base_url = Some(value);
+                }
+            }
+            KEY_EMBEDDING_MODEL => settings.embedding_model = value,
             // Unknown keys are ignored so older/newer versions stay compatible.
             _ => {}
         }
@@ -229,12 +274,25 @@ pub(crate) fn normalize_and_validate_settings(settings: &Settings) -> AppResult<
         }
     };
 
-    let llm_base_url = settings
-        .llm_base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+    let trimmed_url = |url: &Option<String>| {
+        url.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+    let llm_base_url = trimmed_url(&settings.llm_base_url);
+
+    if settings.whisper_model == ModelId::VoiceEmbedding {
+        return Err(AppError::InvalidInput(
+            "The voice model cannot transcribe. Choose a transcription model.".into(),
+        ));
+    }
+    let embedding_model = settings.embedding_model.trim().to_string();
+    if settings.embedding_provider != EmbeddingProviderKind::None && embedding_model.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Enter an embedding model, or turn semantic search off.".into(),
+        ));
+    }
 
     let llm_model = settings.llm_model.trim().to_string();
 
@@ -245,6 +303,11 @@ pub(crate) fn normalize_and_validate_settings(settings: &Settings) -> AppResult<
         llm_base_url,
         llm_model,
         audio_retention: settings.audio_retention,
+        privacy_mode: settings.privacy_mode,
+        whisper_model: settings.whisper_model,
+        embedding_provider: settings.embedding_provider,
+        embedding_base_url: trimmed_url(&settings.embedding_base_url),
+        embedding_model,
     })
 }
 
@@ -263,6 +326,22 @@ pub(crate) fn write_settings(conn: &mut Connection, settings: &Settings) -> AppR
         &tx,
         KEY_AUDIO_RETENTION,
         Some(retention_to_str(settings.audio_retention)),
+    )?;
+    for (key, value) in [
+        (KEY_PRIVACY_MODE, setting_name(settings.privacy_mode)?),
+        (KEY_WHISPER_MODEL, setting_name(settings.whisper_model)?),
+        (
+            KEY_EMBEDDING_PROVIDER,
+            setting_name(settings.embedding_provider)?,
+        ),
+        (KEY_EMBEDDING_MODEL, settings.embedding_model.clone()),
+    ] {
+        set_or_delete(&tx, key, Some(&value))?;
+    }
+    set_or_delete(
+        &tx,
+        KEY_EMBEDDING_BASE_URL,
+        settings.embedding_base_url.as_deref(),
     )?;
     tx.commit().map_err(storage_err)?;
     Ok(())

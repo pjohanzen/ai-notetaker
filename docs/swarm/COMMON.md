@@ -23,7 +23,14 @@ change in your report.
 - Check an API in the installed source before using it. Crate source is under
   `$CARGO_HOME/registry/src/`, npm source under `node_modules/`. Do not write signatures
   from memory.
-- Phase 1 only. No calendar, voiceprints, MCP server, sync or offline transcription.
+- Phase 2 only. No MCP server, webhooks or CRM links, live co-pilot, sync, OAuth, cloud
+  backend or cloud voice API.
+- Local models run only in the helper process (`src-tauri/src/helper.rs`), never in the
+  app process. Model weights are never committed or bundled.
+- `Store`'s lock is not reentrant. Inside `with_conn`, use the connection only; calling
+  another `Store` method there deadlocks.
+- Never invent a score, match, event, vector or answer to fill a gap. "Nothing found" is a
+  correct result and has its own state.
 - Comments explain why, briefly. No `unwrap`/`expect` on anything that can fail at runtime;
   the release build aborts on panic.
 
@@ -43,7 +50,7 @@ Reading the main checkout is fine. Never write to it.
 **Finish.** Run every check listed for your track in your worktree and fix what fails.
 Commit your work on the current branch with a plain message. Do not push, merge, rebase or
 switch branches. Then report:
-1. Files changed, and any file outside your scope (there should be none).
+1. The commit hash, files changed, and any file outside your scope (there should be none).
 2. Each check you ran, with its real output summary, including failures.
 3. What you did not or could not verify, stated plainly.
 4. Crate features added, and why.

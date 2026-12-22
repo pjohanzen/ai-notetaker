@@ -3,6 +3,8 @@
 //! The public signatures below are the contract.
 
 mod db;
+mod memory_repo;
+mod people;
 mod retention;
 mod search;
 mod vault;
@@ -15,7 +17,7 @@ use rusqlite::Connection;
 
 use crate::contracts::{
     AnchorDraft, AppError, AppResult, Meeting, MeetingDetail, MeetingStatus, SearchHit,
-    SegmentDraft, Settings, TranscriptSegment,
+    SegmentDraft, Settings, SpeakerMatchState, TranscriptSegment,
 };
 
 use retention::TrashFn;
@@ -49,6 +51,40 @@ impl Store {
         self.conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Runs `work` on the database connection. For modules that own their own queries.
+    /// The lock is not reentrant: `work` must not call other `Store` methods.
+    pub(crate) fn with_conn<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> AppResult<T>,
+    ) -> AppResult<T> {
+        work(&mut self.lock_conn())
+    }
+
+    /// Copies named speakers and attendees into the meeting's frontmatter. Call after
+    /// changing either.
+    pub fn sync_people(&self, meeting_id: &str) -> AppResult<()> {
+        let conn = self.lock_conn();
+        let meeting = db::get_meeting(&conn, meeting_id)?;
+        let speakers: Vec<(String, String)> = people::list_meeting_speakers(&conn, meeting_id)?
+            .into_iter()
+            .filter(|speaker| {
+                matches!(
+                    speaker.state,
+                    SpeakerMatchState::Auto | SpeakerMatchState::Confirmed
+                )
+            })
+            .filter_map(|speaker| Some((speaker.label, speaker.speaker_name?)))
+            .collect();
+        let attendees: Vec<String> = people::list_attendees(&conn, meeting_id)?
+            .into_iter()
+            .filter_map(|attendee| match (attendee.name, attendee.email) {
+                (Some(name), Some(email)) => Some(format!("{name} <{email}>")),
+                (name, email) => name.or(email),
+            })
+            .collect();
+        vault::sync_people_file(Path::new(&meeting.vault_path), &speakers, &attendees)
     }
 
     pub fn settings(&self) -> AppResult<Settings> {
@@ -141,6 +177,8 @@ impl Store {
 
         let segments = db::list_segments(&conn, &meeting.id)?;
         let anchors = db::list_anchors(&conn, &meeting.id)?;
+        let speakers = people::list_meeting_speakers(&conn, &meeting.id)?;
+        let attendees = people::list_attendees(&conn, &meeting.id)?;
 
         Ok(MeetingDetail {
             meeting,
@@ -148,6 +186,8 @@ impl Store {
             enhanced_notes: doc.enhanced_notes,
             segments,
             anchors,
+            speakers,
+            attendees,
         })
     }
 

@@ -32,6 +32,8 @@ function detail(id: string, rawNotes: string, enhancedNotes: string | null = nul
     enhanced_notes: enhancedNotes,
     segments: [],
     anchors: [],
+    speakers: [],
+    attendees: [],
   };
 }
 

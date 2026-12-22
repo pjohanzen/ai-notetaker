@@ -268,6 +268,8 @@ mod tests {
                 is_final: true,
             }],
             anchors: vec![],
+            speakers: Vec::new(),
+            attendees: Vec::new(),
         }
     }
 

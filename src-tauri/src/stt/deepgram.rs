@@ -125,7 +125,10 @@ fn build_batch_url(base: &str, model: &str) -> String {
     )
 }
 
-fn auth_header_value(api_key: &ApiKey) -> AppResult<HeaderValue> {
+fn auth_header_value(api_key: Option<&ApiKey>) -> AppResult<HeaderValue> {
+    let api_key = api_key.ok_or_else(|| {
+        AppError::MissingApiKey("Add a Deepgram API key in Settings to transcribe.".into())
+    })?;
     let raw = format!("Token {}", api_key.expose());
     HeaderValue::from_str(&raw).map_err(|_| {
         AppError::InvalidInput(
@@ -214,7 +217,7 @@ async fn run_stream(
     mut frames: mpsc::Receiver<AudioFrame>,
     events: mpsc::Sender<SttEvent>,
 ) -> AppResult<()> {
-    let auth = auth_header_value(&request.api_key)?;
+    let auth = auth_header_value(request.api_key.as_ref())?;
     let url = build_live_url(&config.ws_url, &request.model, request.diarize);
     let mut clock = StreamClock::default();
     let mut attempt: u32 = 0;
@@ -705,7 +708,7 @@ async fn run_batch(
     http_url: &str,
     request: SttBatchRequest,
 ) -> AppResult<Vec<SegmentDraft>> {
-    let auth = auth_header_value(&request.api_key)?;
+    let auth = auth_header_value(request.api_key.as_ref())?;
     let file = tokio::fs::File::open(&request.audio_path)
         .await
         .map_err(|error| match error.kind() {
@@ -900,7 +903,7 @@ mod tests {
         provider
             .stream(
                 SttStreamRequest {
-                    api_key: ApiKey::new("test-token-123"),
+                    api_key: Some(ApiKey::new("test-token-123")),
                     model: "nova-3".into(),
                     track: Track::Others,
                     diarize: true,
@@ -989,7 +992,7 @@ mod tests {
             provider
                 .stream(
                     SttStreamRequest {
-                        api_key: ApiKey::new("k"),
+                        api_key: Some(ApiKey::new("k")),
                         model: "nova-3".into(),
                         track: Track::Me,
                         diarize: false,
@@ -1090,7 +1093,7 @@ mod tests {
         provider
             .stream(
                 SttStreamRequest {
-                    api_key: ApiKey::new("k"),
+                    api_key: Some(ApiKey::new("k")),
                     model: "nova-3".into(),
                     track: Track::Others,
                     diarize: true,
@@ -1192,7 +1195,7 @@ mod tests {
         provider
             .stream(
                 SttStreamRequest {
-                    api_key: ApiKey::new("k"),
+                    api_key: Some(ApiKey::new("k")),
                     model: "nova-3".into(),
                     track: Track::Me,
                     diarize: false,
@@ -1275,7 +1278,7 @@ mod tests {
             let err = provider
                 .stream(
                     SttStreamRequest {
-                        api_key: ApiKey::new("secret-should-not-leak"),
+                        api_key: Some(ApiKey::new("secret-should-not-leak")),
                         model: "nova-3".into(),
                         track: Track::Me,
                         diarize: false,
@@ -1354,7 +1357,7 @@ mod tests {
         .unwrap();
         let segments = provider
             .transcribe_file(SttBatchRequest {
-                api_key: ApiKey::new("batch-key-999"),
+                api_key: Some(ApiKey::new("batch-key-999")),
                 model: "nova-3".into(),
                 audio_path,
             })

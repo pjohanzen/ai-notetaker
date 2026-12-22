@@ -18,6 +18,10 @@ const PANE_LABELS: Record<PrivacyPane, { name: string; action: string }> = {
     name: "System audio",
     action: "Open System audio settings",
   },
+  calendars: {
+    name: "Calendar",
+    action: "Open Calendar settings",
+  },
 };
 
 export function PermissionDialog({
