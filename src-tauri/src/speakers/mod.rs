@@ -3,6 +3,7 @@
 //! The public signatures below are the contract.
 
 mod analyze;
+mod grouping;
 mod model;
 mod store;
 

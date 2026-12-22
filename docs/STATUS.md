@@ -22,11 +22,11 @@ Labels: `COMPLETED`, `PLANNED`, `WAITING ON EXTERNAL PARTY`, `FUTURE / OPTIONAL`
 | Item | Owner | Status |
 |---|---|---|
 | Wave 0: contracts, schema v2, helper process, wiring, build settings | Opus | COMPLETED |
-| Wave 1: `offline-stt` (whisper.cpp, model manager, privacy guard) | Helium worker | PLANNED |
-| Wave 1: `memory-index` (chunks, hybrid search, answers, commitments) | Helium worker | PLANNED |
-| Wave 1: `voiceprints` (speaker embedding, matching, naming) | Helium worker | PLANNED |
-| Wave 1: `calendar-briefs` (EventKit, attendee matching, briefs) | Helium worker | PLANNED |
-| Wave 2: review, merge, wiring | Lead | PLANNED |
+| Wave 1: `offline-stt` (whisper.cpp, model manager, privacy guard) | Helium worker | COMPLETED (`12d6925`) |
+| Wave 1: `memory-index` (chunks, hybrid search, answers, commitments) | Helium worker | COMPLETED (`31c3079`) |
+| Wave 1: `voiceprints` (speaker embedding, matching, naming) | Helium worker | COMPLETED (`6896924`) |
+| Wave 1: `calendar-briefs` (EventKit, attendee matching, briefs) | Helium worker | COMPLETED (`a1e33b9`) |
+| Wave 2: review, merge, wiring | Lead | COMPLETED |
 | Wave 2: `phase2-ui` | Helium worker | PLANNED |
 | Wave 2: integration and footprint audit | Lead | PLANNED |
 

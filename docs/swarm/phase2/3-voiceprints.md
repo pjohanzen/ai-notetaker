@@ -1,5 +1,9 @@
 # Phase 2, worker 3: voiceprints
 
+> Changed in review: pairwise comparison and average linkage rejected most real speakers, and
+> cutting out time when `me` talks was not needed. See "Voices are compared as groups" in
+> `docs/ARCHITECTURE.md`.
+
 **You own:** `src-tauri/src/speakers/`. Nothing else. Split it into files as you like.
 
 A wrong name on someone's words is worse than no name. When in doubt, leave it unknown.

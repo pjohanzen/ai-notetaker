@@ -1,6 +1,7 @@
-//! Speaker embedding extraction, clustering of undiarized transcripts, and voiceprint matching.
+//! Listens to a finished recording, tells its voices apart, and compares them with stored
+//! voiceprints.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
@@ -11,35 +12,29 @@ use crate::{
         AppError, AppResult, SpeakerMatchState, Track, VOICE_AUTO_THRESHOLD, VOICE_MIN_LEAD,
         VOICE_MIN_MATCH_MS, VOICE_SUGGEST_THRESHOLD,
     },
-    helper::{MAX_SAMPLES, ModelHelper},
+    helper::ModelHelper,
     storage::Store,
 };
 
 use super::{
-    EMBEDDING_DIM, VoiceRequest, average_and_normalize, cosine, decode_embedding, encode_embedding,
+    EMBEDDING_DIM, VoiceRequest, cosine, decode_embedding, encode_embedding,
+    grouping::{Clip, single_voice, split_voices},
     normalize,
 };
 
-/// Segments shorter than this are skipped (or treated as too short to judge when clustering).
-const MIN_SEGMENT_MS: i64 = 1_000;
-/// Maximum clear speech embedded per diarized label.
+/// Too short to judge a voice by.
+const MIN_CLIP_MS: i64 = 1_000;
+/// More of one segment adds time but little certainty.
+const MAX_CLIP_MS: i64 = 20_000;
+/// The clearest minute of a diarized label is enough to know the voice.
 const MAX_LABEL_SPEECH_MS: i64 = 60_000;
-/// Maximum distinct segments embedded per diarized label to bound Core ML work.
-const MAX_SEGMENTS_PER_LABEL: usize = 12;
-/// Minimum pairwise cosine required between segments of the same diarized label.
-/// Below this, Deepgram likely reused a speaker number after a reconnect.
-pub(crate) const COHERENCE_THRESHOLD: f32 = 0.55;
-/// Average-linkage cosine merge threshold when splitting `Others` into `Speaker N`.
-/// Clean synthetic same-voice clips scored 0.71–0.94; different voices scored at most 0.59.
-pub(crate) const CLUSTER_MERGE_THRESHOLD: f32 = 0.62;
-/// Caps the number of segments fed into average-linkage HAC so clustering stays bounded.
-pub(crate) const MAX_CLUSTER_SEGMENTS: usize = 120;
-/// A short segment only joins a neighbouring cluster within this gap.
+const MAX_CLIPS_PER_LABEL: usize = 12;
+/// A segment too short to judge only joins a neighbour within this gap.
 const MAX_NEIGHBOR_GAP_MS: i64 = 10_000;
-/// When between two different clusters, the closer one must lead by at least this much.
+/// Between two different voices, the closer one must be closer by at least this much.
 const CLEAR_GAP_MARGIN_MS: i64 = 1_000;
-/// Max audio duration passed to one embed call (matches `helper::MAX_SAMPLES`).
-const MAX_CALL_MS: i64 = (MAX_SAMPLES as i64 * 1_000) / 16_000;
+/// The model is not going to recover after this many failures in a row.
+const MAX_FAILURES: u32 = 3;
 
 pub(crate) trait Embedder {
     fn embed(&mut self, samples: &[f32]) -> AppResult<Vec<f32>>;
@@ -102,20 +97,60 @@ pub(crate) struct LabelDecision {
     pub speech_ms: i64,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct ClusterSegment {
-    pub id: String,
-    pub start_ms: i64,
-    pub end_ms: i64,
-    pub clear_intervals: Vec<(i64, i64)>,
+/// Reads clips of the recording and turns them into embeddings.
+struct Listener<'a> {
+    reader: RecordingReader,
+    channel: Channel,
+    embedder: &'a mut dyn Embedder,
+    heard: bool,
+    failures: u32,
+    error: Option<AppError>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct ClusteringResult {
-    /// Segment id -> new label (`"Speaker 1"`, `"Speaker 2"`, ...). Only assigned segments appear.
-    pub relabels: Vec<(String, String)>,
-    /// One observation per created `"Speaker N"` label.
-    pub labels: Vec<LabelObservation>,
+impl Listener<'_> {
+    /// `None` when there is too little audio, or when the model failed on this clip.
+    fn clip(&mut self, start_ms: i64, end_ms: i64) -> Option<Clip> {
+        let ms = (end_ms - start_ms).min(MAX_CLIP_MS);
+        if ms < MIN_CLIP_MS || self.failures >= MAX_FAILURES {
+            return None;
+        }
+        let result = self
+            .reader
+            .read(start_ms, ms, self.channel)
+            .and_then(|samples| {
+                // A transcript can run past the end of the audio.
+                let ms = ms.min(samples.len() as i64 / 16);
+                if ms < MIN_CLIP_MS {
+                    return Ok(None);
+                }
+                let mut embedding = self.embedder.embed(&samples)?;
+                normalize(&mut embedding)?;
+                Ok(Some(Clip { embedding, ms }))
+            });
+        match result {
+            Ok(clip) => {
+                if clip.is_some() {
+                    self.heard = true;
+                    self.failures = 0;
+                }
+                clip
+            }
+            Err(error) => {
+                self.failures += 1;
+                self.error = Some(error);
+                None
+            }
+        }
+    }
+
+    /// One bad clip does not matter. A model that does not work must be reported, or every
+    /// voice would look unknown for no visible reason.
+    fn check(self) -> AppResult<()> {
+        match self.error {
+            Some(error) if !self.heard || self.failures >= MAX_FAILURES => Err(error),
+            _ => Ok(()),
+        }
+    }
 }
 
 fn state_from_str(s: &str) -> SpeakerMatchState {
@@ -248,17 +283,13 @@ pub(crate) fn analyze_meeting_with_embedder(
         return Ok(());
     }
 
-    let me_raw: Vec<(i64, i64)> = segments
-        .iter()
-        .filter(|s| s.track == Track::Me)
-        .map(|s| (s.start_ms, s.end_ms))
-        .collect();
-    let channel = if me_raw.is_empty() {
-        Channel::Mix
-    } else {
+    // The `others` track never contains the microphone, so nothing has to be cut out of it. An
+    // import has one track, and no `me` segments.
+    let channel = if segments.iter().any(|s| s.track == Track::Me) {
         Channel::Others
+    } else {
+        Channel::Mix
     };
-    let me_intervals = merge_intervals(&me_raw);
 
     let others_segments: Vec<&SegmentRow> = segments
         .iter()
@@ -280,33 +311,23 @@ pub(crate) fn analyze_meeting_with_embedder(
         return Ok(());
     }
 
-    let mut reader = RecordingReader::open(audio_file)?;
-
-    let (relabels, observations) = if is_undiarized {
-        let cluster_segs: Vec<ClusterSegment> = others_segments
-            .iter()
-            .map(|seg| ClusterSegment {
-                id: seg.id.clone(),
-                start_ms: seg.start_ms,
-                end_ms: seg.end_ms,
-                clear_intervals: subtract_intervals(seg.start_ms, seg.end_ms, &me_intervals),
-            })
-            .collect();
-        let clustered = cluster_undiarized(&cluster_segs, |start_ms, end_ms| {
-            read_and_embed(&mut reader, channel, embedder, start_ms, end_ms)
-        })?;
-        (clustered.relabels, clustered.labels)
-    } else {
-        let obs = extract_diarized_observations(
-            &others_segments,
-            &me_intervals,
-            &existing,
-            &mut reader,
-            channel,
-            embedder,
-        )?;
-        (Vec::new(), obs)
+    let mut listener = Listener {
+        reader: RecordingReader::open(audio_file)?,
+        channel,
+        embedder,
+        heard: false,
+        failures: 0,
+        error: None,
     };
+    let (relabels, observations) = if is_undiarized {
+        split_undiarized(&others_segments, &mut listener)
+    } else {
+        (
+            Vec::new(),
+            observe_labels(&others_segments, &existing, &mut listener),
+        )
+    };
+    listener.check()?;
 
     if relabels.is_empty() && observations.is_empty() {
         return Ok(());
@@ -327,6 +348,18 @@ pub(crate) fn analyze_meeting_with_embedder(
     store.with_conn(|conn| {
         let tx = conn.transaction().map_err(storage_err)?;
         if !relabels.is_empty() {
+            // Listening takes a while. Someone may have named "Others" in the meantime.
+            let decided: bool = tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM meeting_speakers
+                     WHERE meeting_id = ?1 AND match_state IN ('confirmed', 'dismissed'))",
+                    params![meeting_id],
+                    |row| row.get(0),
+                )
+                .map_err(storage_err)?;
+            if decided {
+                return Ok(());
+            }
             let mut stmt = tx
                 .prepare_cached("UPDATE transcript_segments SET speaker_label = ?2 WHERE id = ?1")
                 .map_err(storage_err)?;
@@ -398,383 +431,120 @@ pub(crate) fn analyze_meeting_with_embedder(
     store.sync_people(meeting_id)
 }
 
-fn read_and_embed(
-    reader: &mut RecordingReader,
-    channel: Channel,
-    embedder: &mut dyn Embedder,
-    start_ms: i64,
-    end_ms: i64,
-) -> AppResult<Vec<f32>> {
-    let duration_ms = (end_ms - start_ms).clamp(0, MAX_CALL_MS);
-    let samples = reader.read(start_ms, duration_ms, channel)?;
-    if samples.is_empty() {
-        return Err(AppError::LocalModel("Audio segment had no samples.".into()));
-    }
-    let mut emb = embedder.embed(&samples)?;
-    normalize(&mut emb)?;
-    Ok(emb)
-}
-
-fn extract_diarized_observations(
-    others_segments: &[&SegmentRow],
-    me_intervals: &[(i64, i64)],
+/// One observation per diarized label that a person has not decided on.
+fn observe_labels(
+    segments: &[&SegmentRow],
     existing: &HashMap<String, ExistingSpeaker>,
-    reader: &mut RecordingReader,
-    channel: Channel,
-    embedder: &mut dyn Embedder,
-) -> AppResult<Vec<LabelObservation>> {
-    let mut by_label: HashMap<&str, Vec<(i64, i64)>> = HashMap::new();
-    for seg in others_segments {
-        if seg.speaker_label == "Others" {
-            continue;
-        }
-        let clear = subtract_intervals(seg.start_ms, seg.end_ms, me_intervals);
-        let entry = by_label.entry(seg.speaker_label.as_str()).or_default();
-        for (s, e) in clear {
-            if e - s >= MIN_SEGMENT_MS {
-                entry.push((s, e));
-            }
-        }
-    }
-
-    let mut labels: Vec<&str> = by_label.keys().copied().collect();
-    labels.sort_unstable();
-
-    let mut observations = Vec::with_capacity(labels.len());
-    for label in labels {
-        if let Some(prev) = existing.get(label)
-            && matches!(
-                prev.state,
+    listener: &mut Listener<'_>,
+) -> Vec<LabelObservation> {
+    let mut by_label: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
+    for segment in segments {
+        let decided = existing.get(&segment.speaker_label).is_some_and(|row| {
+            matches!(
+                row.state,
                 SpeakerMatchState::Confirmed | SpeakerMatchState::Dismissed
             )
-        {
-            continue;
-        }
-
-        let mut intervals = by_label.remove(label).unwrap_or_default();
-        // Longest clear pieces first, tie-break by start time for determinism.
-        intervals.sort_by(|a, b| (b.1 - b.0).cmp(&(a.1 - a.0)).then_with(|| a.0.cmp(&b.0)));
-
-        let mut selected = Vec::new();
-        let mut budget = MAX_LABEL_SPEECH_MS;
-        for (s, e) in intervals {
-            if selected.len() >= MAX_SEGMENTS_PER_LABEL || budget < MIN_SEGMENT_MS {
-                break;
-            }
-            let dur = (e - s).min(budget).min(MAX_CALL_MS);
-            if dur >= MIN_SEGMENT_MS {
-                selected.push((s, s + dur));
-                budget -= dur;
-            }
-        }
-
-        if selected.is_empty() {
-            observations.push(LabelObservation {
-                label: label.to_owned(),
-                embedding: None,
-                speech_ms: 0,
-            });
-            continue;
-        }
-
-        let mut pieces = Vec::with_capacity(selected.len());
-        let mut speech_ms = 0_i64;
-        for (s, e) in selected {
-            match read_and_embed(reader, channel, embedder, s, e) {
-                Ok(emb) => {
-                    let dur = e - s;
-                    speech_ms += dur;
-                    pieces.push((emb, dur as f64));
-                }
-                Err(_) => continue,
-            }
-        }
-
-        if pieces.is_empty() {
-            observations.push(LabelObservation {
-                label: label.to_owned(),
-                embedding: None,
-                speech_ms: 0,
-            });
-            continue;
-        }
-
-        if !are_pieces_coherent(&pieces) {
-            observations.push(LabelObservation {
-                label: label.to_owned(),
-                embedding: None,
-                speech_ms,
-            });
-            continue;
-        }
-
-        let embedding = average_and_normalize(&pieces)?;
-        observations.push(LabelObservation {
-            label: label.to_owned(),
-            embedding: Some(embedding),
-            speech_ms,
         });
-    }
-
-    Ok(observations)
-}
-
-/// Checks whether all embedded segments for one diarized label sound like the same person.
-pub(crate) fn are_pieces_coherent(pieces: &[(Vec<f32>, f64)]) -> bool {
-    if pieces.len() <= 1 {
-        return true;
-    }
-    for i in 0..pieces.len() {
-        for j in (i + 1)..pieces.len() {
-            if cosine(&pieces[i].0, &pieces[j].0) < COHERENCE_THRESHOLD {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// Groups undiarized `Others` segments by voice using bounded average-linkage clustering on cosine.
-pub(crate) fn cluster_undiarized(
-    segments: &[ClusterSegment],
-    mut embed_interval: impl FnMut(i64, i64) -> AppResult<Vec<f32>>,
-) -> AppResult<ClusteringResult> {
-    if segments.is_empty() {
-        return Ok(ClusteringResult {
-            relabels: Vec::new(),
-            labels: Vec::new(),
-        });
-    }
-
-    // For each segment, pick its longest clear interval >= MIN_SEGMENT_MS.
-    let mut judgeable: Vec<(usize, i64, i64, i64)> = Vec::new();
-    for (idx, seg) in segments.iter().enumerate() {
-        let best = seg
-            .clear_intervals
-            .iter()
-            .copied()
-            .filter(|&(s, e)| e - s >= MIN_SEGMENT_MS)
-            .max_by(|a, b| (a.1 - a.0).cmp(&(b.1 - b.0)).then_with(|| b.0.cmp(&a.0)));
-        if let Some((s, e)) = best {
-            let dur = (e - s).min(MAX_CALL_MS);
-            judgeable.push((idx, s, s + dur, dur));
+        if segment.speaker_label != "Others" && !decided {
+            by_label
+                .entry(&segment.speaker_label)
+                .or_default()
+                .push((segment.start_ms, segment.end_ms));
         }
     }
 
-    if judgeable.is_empty() {
-        return Ok(ClusteringResult {
-            relabels: Vec::new(),
-            labels: Vec::new(),
-        });
-    }
-
-    // Bound clustering work on long meetings: pick at most MAX_CLUSTER_SEGMENTS longest segments.
-    if judgeable.len() > MAX_CLUSTER_SEGMENTS {
-        judgeable.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.1.cmp(&b.1)));
-        judgeable.truncate(MAX_CLUSTER_SEGMENTS);
-        judgeable.sort_by_key(|item| item.0);
-    }
-
-    let mut embedded: Vec<(usize, Vec<f32>, i64)> = Vec::with_capacity(judgeable.len());
-    for (seg_idx, s, e, dur) in judgeable {
-        if let Ok(emb) = embed_interval(s, e) {
-            embedded.push((seg_idx, emb, dur));
-        }
-    }
-
-    if embedded.is_empty() {
-        return Ok(ClusteringResult {
-            relabels: Vec::new(),
-            labels: Vec::new(),
-        });
-    }
-
-    let cluster_members = average_linkage_cluster(
-        &embedded
-            .iter()
-            .map(|(_, e, _)| e.as_slice())
-            .collect::<Vec<_>>(),
-        CLUSTER_MERGE_THRESHOLD,
-    );
-
-    // Order clusters by first appearance (`start_ms`, then segment index).
-    let mut ordered_clusters: Vec<(i64, usize, Vec<usize>)> = cluster_members
+    by_label
         .into_iter()
-        .map(|members| {
-            let first = members
-                .iter()
-                .map(|&m| {
-                    let seg_idx = embedded[m].0;
-                    (segments[seg_idx].start_ms, seg_idx)
-                })
-                .min()
-                .unwrap_or((i64::MAX, usize::MAX));
-            (first.0, first.1, members)
+        .map(|(label, mut spans)| {
+            spans.sort_by_key(|&(start, end)| (start - end, start));
+            let mut clips = Vec::new();
+            let mut budget = MAX_LABEL_SPEECH_MS;
+            for (start, end) in spans.into_iter().take(MAX_CLIPS_PER_LABEL) {
+                if let Some(clip) = listener.clip(start, end.min(start + budget)) {
+                    budget -= clip.ms;
+                    clips.push(clip);
+                }
+            }
+            let voice = single_voice(&clips);
+            LabelObservation {
+                label: label.to_owned(),
+                speech_ms: voice
+                    .as_ref()
+                    .map_or_else(|| clips.iter().map(|clip| clip.ms).sum(), |voice| voice.ms),
+                embedding: voice.map(|voice| voice.embedding),
+            }
+        })
+        .collect()
+}
+
+/// Splits a transcript without speakers into "Speaker 1", "Speaker 2" and so on. Returns the
+/// new label of each segment that gets one, and one observation per speaker.
+fn split_undiarized(
+    segments: &[&SegmentRow],
+    listener: &mut Listener<'_>,
+) -> (Vec<(String, String)>, Vec<LabelObservation>) {
+    let clips: Vec<Option<Clip>> = segments
+        .iter()
+        .map(|segment| listener.clip(segment.start_ms, segment.end_ms))
+        .collect();
+    let (voices, mut assigned) = split_voices(&clips);
+
+    let judged: Vec<(i64, i64, Option<usize>)> = segments
+        .iter()
+        .zip(&clips)
+        .zip(&assigned)
+        .filter(|((_, clip), _)| clip.is_some())
+        .map(|((segment, _), voice)| (segment.start_ms, segment.end_ms, *voice))
+        .collect();
+    for (index, segment) in segments.iter().enumerate() {
+        if clips[index].is_none() {
+            assigned[index] = neighbor_voice(&judged, segment.start_ms, segment.end_ms);
+        }
+    }
+
+    let label = |voice: usize| format!("Speaker {}", voice + 1);
+    let relabels = segments
+        .iter()
+        .zip(assigned)
+        .filter_map(|(segment, voice)| Some((segment.id.clone(), label(voice?))))
+        .collect();
+    let observations = voices
+        .into_iter()
+        .enumerate()
+        .map(|(index, voice)| LabelObservation {
+            label: label(index),
+            embedding: Some(voice.embedding),
+            speech_ms: voice.ms,
         })
         .collect();
-    ordered_clusters.sort_by_key(|(start_ms, seg_idx, _)| (*start_ms, *seg_idx));
-
-    let mut assigned: Vec<Option<usize>> = vec![None; segments.len()];
-    let mut observations = Vec::with_capacity(ordered_clusters.len());
-    for (cluster_idx, (_, _, members)) in ordered_clusters.into_iter().enumerate() {
-        let label = format!("Speaker {}", cluster_idx + 1);
-        let mut weighted = Vec::with_capacity(members.len());
-        let mut speech_ms = 0_i64;
-        for m in members {
-            let (seg_idx, ref emb, dur) = embedded[m];
-            assigned[seg_idx] = Some(cluster_idx);
-            speech_ms += dur;
-            weighted.push((emb.clone(), dur as f64));
-        }
-        let embedding = average_and_normalize(&weighted)?;
-        observations.push(LabelObservation {
-            label,
-            embedding: Some(embedding),
-            speech_ms,
-        });
-    }
-
-    // Assign unjudged (short / overflow) segments to their closest timed neighbour only when clear.
-    let judged_indices: Vec<usize> = assigned
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, c)| c.map(|_| idx))
-        .collect();
-
-    for seg_idx in 0..segments.len() {
-        if assigned[seg_idx].is_some() {
-            continue;
-        }
-        let seg = &segments[seg_idx];
-        let mut best_prev: Option<(i64, usize)> = None;
-        let mut best_next: Option<(i64, usize)> = None;
-        for &j in &judged_indices {
-            let Some(cluster_idx) = assigned[j] else {
-                continue;
-            };
-            let other = &segments[j];
-            if other.start_ms <= seg.start_ms {
-                let gap = (seg.start_ms - other.end_ms).max(0);
-                if best_prev.is_none_or(|(d, _)| gap < d) {
-                    best_prev = Some((gap, cluster_idx));
-                }
-            }
-            if other.start_ms >= seg.start_ms {
-                let gap = (other.start_ms - seg.end_ms).max(0);
-                if best_next.is_none_or(|(d, _)| gap < d) {
-                    best_next = Some((gap, cluster_idx));
-                }
-            }
-        }
-
-        let picked = match (best_prev, best_next) {
-            (Some((dp, cp)), Some((dn, cn))) if cp == cn => {
-                (dp.min(dn) <= MAX_NEIGHBOR_GAP_MS).then_some(cp)
-            }
-            (Some((dp, cp)), Some((dn, cn))) => {
-                if dp <= MAX_NEIGHBOR_GAP_MS
-                    && (dn >= dp + CLEAR_GAP_MARGIN_MS || (dp == 0 && dn > 0))
-                {
-                    Some(cp)
-                } else if dn <= MAX_NEIGHBOR_GAP_MS
-                    && (dp >= dn + CLEAR_GAP_MARGIN_MS || (dn == 0 && dp > 0))
-                {
-                    Some(cn)
-                } else {
-                    None
-                }
-            }
-            (Some((dp, cp)), None) => (dp <= MAX_NEIGHBOR_GAP_MS).then_some(cp),
-            (None, Some((dn, cn))) => (dn <= MAX_NEIGHBOR_GAP_MS).then_some(cn),
-            (None, None) => None,
-        };
-        assigned[seg_idx] = picked;
-    }
-
-    let mut relabels = Vec::new();
-    for (seg_idx, cluster_opt) in assigned.into_iter().enumerate() {
-        if let Some(cluster_idx) = cluster_opt {
-            relabels.push((
-                segments[seg_idx].id.clone(),
-                format!("Speaker {}", cluster_idx + 1),
-            ));
-        }
-    }
-
-    Ok(ClusteringResult {
-        relabels,
-        labels: observations,
-    })
+    (relabels, observations)
 }
 
-/// Lance-Williams average-linkage HAC (UPGMA) on cosine similarity.
-/// Callers bound `vectors.len() <= MAX_CLUSTER_SEGMENTS`.
-pub(crate) fn average_linkage_cluster(vectors: &[&[f32]], threshold: f32) -> Vec<Vec<usize>> {
-    let n = vectors.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    if n == 1 {
-        return vec![vec![0]];
-    }
-
-    let mut sim = vec![0.0_f32; n * n];
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let c = cosine(vectors[i], vectors[j]);
-            sim[i * n + j] = c;
-            sim[j * n + i] = c;
-        }
-    }
-
-    let mut active = vec![true; n];
-    let mut members: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
-
-    loop {
-        let mut best: Option<(f32, usize, usize)> = None;
-        for i in 0..n {
-            if !active[i] {
-                continue;
-            }
-            for j in (i + 1)..n {
-                if !active[j] {
-                    continue;
-                }
-                let s = sim[i * n + j];
-                if best.is_none_or(|(bs, _, _)| s > bs) {
-                    best = Some((s, i, j));
-                }
-            }
-        }
-        let Some((best_sim, a, b)) = best else {
-            break;
-        };
-        if best_sim < threshold {
-            break;
-        }
-
-        let na = members[a].len() as f32;
-        let nb = members[b].len() as f32;
-        let total = na + nb;
-        for k in 0..n {
-            if !active[k] || k == a || k == b {
-                continue;
-            }
-            let updated = (sim[a * n + k] * na + sim[b * n + k] * nb) / total;
-            sim[a * n + k] = updated;
-            sim[k * n + a] = updated;
-        }
-        let merged_b = std::mem::take(&mut members[b]);
-        members[a].extend(merged_b);
-        active[b] = false;
-    }
-
-    active
-        .into_iter()
-        .enumerate()
-        .filter(|&(_, is_active)| is_active)
-        .map(|(i, _)| std::mem::take(&mut members[i]))
-        .collect()
+/// Who a segment too short to judge belongs to, going by the judged segments around it.
+/// `None` when that is not clear, or when the closest voice is itself unknown.
+pub(crate) fn neighbor_voice(
+    judged: &[(i64, i64, Option<usize>)],
+    start_ms: i64,
+    end_ms: i64,
+) -> Option<usize> {
+    let before = judged
+        .iter()
+        .filter(|(start, _, _)| *start <= start_ms)
+        .map(|&(_, end, voice)| ((start_ms - end).max(0), voice))
+        .min_by_key(|&(gap, _)| gap);
+    let after = judged
+        .iter()
+        .filter(|(start, _, _)| *start > start_ms)
+        .map(|&(start, _, voice)| ((start - end_ms).max(0), voice))
+        .min_by_key(|&(gap, _)| gap);
+    let (gap, voice) = match (before, after) {
+        (Some(b), Some(a)) if a.1 == b.1 => (a.0.min(b.0), a.1),
+        (Some(b), Some(a)) if a.0 >= b.0 + CLEAR_GAP_MARGIN_MS => b,
+        (Some(b), Some(a)) if b.0 >= a.0 + CLEAR_GAP_MARGIN_MS => a,
+        (Some(only), None) | (None, Some(only)) => only,
+        _ => return None,
+    };
+    voice.filter(|_| gap <= MAX_NEIGHBOR_GAP_MS)
 }
 
 /// Applies matching thresholds, runner-up lead rule, and one-person-one-auto deduplication.
@@ -918,48 +688,4 @@ pub(crate) fn classify_labels(
     }
 
     decisions
-}
-
-pub(crate) fn merge_intervals(raw: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    let mut intervals: Vec<(i64, i64)> = raw.iter().copied().filter(|&(s, e)| e > s).collect();
-    intervals.sort_unstable();
-    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(intervals.len());
-    for (s, e) in intervals {
-        if let Some(last) = merged.last_mut()
-            && s <= last.1
-        {
-            last.1 = last.1.max(e);
-        } else {
-            merged.push((s, e));
-        }
-    }
-    merged
-}
-
-/// Returns the sub-intervals of `[start, end)` that do not overlap any merged interval in `busy`.
-pub(crate) fn subtract_intervals(start: i64, end: i64, busy: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    if end <= start {
-        return Vec::new();
-    }
-    let mut cursor = start;
-    let mut out = Vec::new();
-    for &(bs, be) in busy {
-        if be <= cursor {
-            continue;
-        }
-        if bs >= end {
-            break;
-        }
-        if bs > cursor {
-            out.push((cursor, bs));
-        }
-        cursor = cursor.max(be);
-        if cursor >= end {
-            break;
-        }
-    }
-    if cursor < end {
-        out.push((cursor, end));
-    }
-    out
 }

@@ -86,6 +86,13 @@ network path asks it. Local-Only never falls back to the cloud: with no local mo
 downloaded, a meeting records without a transcript and the UI says why. A provider name is
 not proof of locality, since Ollama can use a remote address or a cloud-hosted model.
 
+**Voices are compared as groups, never clip against clip.** With 8 synthetic voices, 55% of
+1 s clips from the *same* person scored under 0.55 against each other, while different people
+reached 0.65. `speakers/grouping.rs` therefore starts from clips of 2 s or more, joins groups by
+the average of their clips, and only then places the shorter ones. Someone with under 4 s of
+speech in a transcript without speakers stays "Others". Every threshold here comes from
+synthetic voices, so real calls may need them adjusted.
+
 **Voiceprints are biometric data.** One is stored only when a person names a speaker. It
 never leaves the Mac, and deleting the speaker deletes it.
 

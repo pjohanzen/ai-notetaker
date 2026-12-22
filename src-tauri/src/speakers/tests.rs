@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -6,10 +6,10 @@ use rusqlite::params;
 use tempfile::TempDir;
 
 use super::analyze::{
-    CLUSTER_MERGE_THRESHOLD, ClusterSegment, Embedder, LabelObservation, Voiceprint,
-    analyze_meeting_with_embedder, are_pieces_coherent, average_linkage_cluster, classify_labels,
-    cluster_undiarized, merge_intervals, subtract_intervals,
+    Embedder, LabelObservation, Voiceprint, analyze_meeting_with_embedder, classify_labels,
+    neighbor_voice,
 };
+use super::grouping::{Clip, MAX_SEEDS, single_voice, split_voices};
 use super::model::{
     ScalarType, Window, decode_row0, f16_to_f32, fill_mask_row0, fill_window_into, plan_windows,
 };
@@ -73,22 +73,30 @@ impl TestEnv {
         duration_sec: u32,
         markers: &[(f64, f64, f32)],
     ) -> PathBuf {
+        let samples: Vec<f32> = (0..16_000 * duration_sec)
+            .map(|i| {
+                let t = f64::from(i) / 16_000.0;
+                let mut hz = 440.0_f64;
+                for &(s, e, tag_hz) in markers {
+                    if t >= s && t < e {
+                        hz = f64::from(tag_hz);
+                        break;
+                    }
+                }
+                (0.4 * (2.0 * std::f64::consts::PI * hz * t).sin()) as f32
+            })
+            .collect();
+        self.write_recording(name, &samples)
+    }
+
+    /// Writes the same samples to both tracks.
+    fn write_recording(&self, name: &str, samples: &[f32]) -> PathBuf {
         let path = self.audio_dir.join(name);
         let rate: u32 = 16_000;
         let channels: u16 = 2;
-        let total = (rate * duration_sec) as usize;
-        let mut pcm = Vec::with_capacity(total * channels as usize * 2);
-        for i in 0..total {
-            let t = i as f64 / f64::from(rate);
-            let mut hz = 440.0_f64;
-            for &(s, e, tag_hz) in markers {
-                if t >= s && t < e {
-                    hz = f64::from(tag_hz);
-                    break;
-                }
-            }
-            let sample = ((0.4 * (2.0 * std::f64::consts::PI * hz * t).sin()) * 32_767.0) as i16;
-            let bytes = sample.to_le_bytes();
+        let mut pcm = Vec::with_capacity(samples.len() * 4);
+        for sample in samples {
+            let bytes = ((sample * 32_767.0) as i16).to_le_bytes();
             pcm.extend_from_slice(&bytes);
             pcm.extend_from_slice(&bytes);
         }
@@ -409,168 +417,127 @@ fn too_little_speech_is_never_compared() {
     assert_eq!(d[1].state, SpeakerMatchState::Auto);
 }
 
-#[test]
-fn coherence_rejects_mixed_voices() {
-    assert!(are_pieces_coherent(&[(basis(0), 2000.0)]));
-    assert!(are_pieces_coherent(&[
-        (basis(0), 2000.0),
-        (vec_at_cosine(0.75, 1), 2000.0),
-    ]));
-    assert!(!are_pieces_coherent(&[
-        (basis(0), 2000.0),
-        (basis(1), 2000.0),
-    ]));
-    // One intruder among several consistent pieces is caught.
-    assert!(!are_pieces_coherent(&[
-        (basis(0), 3000.0),
-        (vec_at_cosine(0.85, 1), 3000.0),
-        (vec_at_cosine(0.20, 2), 3000.0),
-    ]));
+// ---------------------------------------------------------------- telling voices apart
+
+/// A clip of voice `voice` that scores `likeness` against it, and differs from every other
+/// clip in its own way.
+fn clip(voice: usize, likeness: f32, own: usize, ms: i64) -> Clip {
+    let mut embedding = vec![0.0_f32; EMBEDDING_DIM];
+    embedding[voice] = likeness;
+    embedding[100 + own] = (1.0 - likeness * likeness).sqrt();
+    Clip { embedding, ms }
 }
 
-// ---------------------------------------------------------------- clustering
+#[test]
+fn a_speaker_with_many_short_turns_is_still_one_voice() {
+    // Real scores: long clips agree well, short ones from the same person hardly at all.
+    let mut clips: Vec<Clip> = (0..4).map(|n| clip(0, 0.88, n, 3_000)).collect();
+    clips.extend((4..12).map(|n| clip(0, 0.70, n, 1_000)));
+    assert!(cosine(&clips[5].embedding, &clips[6].embedding) < 0.55);
+
+    let voice = single_voice(&clips).expect("one person");
+    assert_eq!(voice.ms, 20_000);
+    assert!(cosine(&voice.embedding, &basis(0)) > 0.95);
+}
 
 #[test]
-fn interval_merge_and_subtract_exclude_me_crosstalk() {
-    let merged = merge_intervals(&[(1000, 3000), (2500, 4000), (6000, 7000)]);
-    assert_eq!(merged, vec![(1000, 4000), (6000, 7000)]);
+fn a_label_shared_by_two_people_has_no_voice() {
+    let two = [
+        clip(0, 0.9, 0, 4_000),
+        clip(0, 0.9, 1, 4_000),
+        clip(1, 0.9, 2, 3_000),
+        clip(1, 0.9, 3, 3_000),
+    ];
+    assert_eq!(single_voice(&two), None);
+    // The second person counts even when they only say short things.
+    let mut short = vec![clip(0, 0.9, 0, 4_000), clip(0, 0.9, 1, 4_000)];
+    short.extend((2..6).map(|n| clip(1, 0.8, n, 1_000)));
+    assert_eq!(single_voice(&short), None);
+    assert_eq!(single_voice(&[]), None);
+
+    // One stray clip is left out of the voice instead of spoiling it.
+    let stray = [
+        clip(0, 0.9, 0, 5_000),
+        clip(0, 0.9, 1, 5_000),
+        clip(1, 0.9, 2, 1_500),
+    ];
+    let voice = single_voice(&stray).expect("mostly one person");
+    assert_eq!(voice.ms, 10_000);
+    assert!(voice.embedding[1].abs() < 1e-6);
+}
+
+#[test]
+fn voices_are_split_in_order_of_appearance() {
+    let clips = vec![
+        Some(clip(1, 0.70, 0, 1_000)), // short, but clearly the second voice below
+        None,
+        Some(clip(0, 0.9, 1, 3_000)),
+        Some(clip(1, 0.9, 2, 3_000)),
+        Some(clip(0, 0.9, 3, 3_000)),
+        Some(clip(1, 0.9, 4, 3_000)),
+        Some(clip(2, 0.9, 5, 2_500)), // said too little to be a separate speaker
+    ];
+    let (voices, assigned) = split_voices(&clips);
+    assert_eq!(voices.len(), 2);
     assert_eq!(
-        subtract_intervals(0, 8000, &merged),
-        vec![(0, 1000), (4000, 6000), (7000, 8000)]
+        assigned,
+        [Some(0), None, Some(1), Some(0), Some(1), Some(0), None]
     );
-    assert!(subtract_intervals(1500, 3500, &merged).is_empty());
+    assert_eq!((voices[0].ms, voices[1].ms), (7_000, 6_000));
+
+    let nobody = split_voices(&[None, Some(clip(0, 0.9, 0, 1_500))]);
+    assert_eq!(nobody, (Vec::new(), vec![None, None]));
 }
 
 #[test]
-fn average_linkage_clusters_by_threshold() {
-    let v0 = basis(0);
-    let v1 = vec_at_cosine(0.85, 1);
-    let v2 = basis(2);
-    // Construct v2b close to v2.
-    let mut v2b = basis(2);
-    v2b[3] = 0.25;
-    normalize(&mut v2b).unwrap();
-    assert!(cosine(&v2, &v2b) >= CLUSTER_MERGE_THRESHOLD);
-    assert!(cosine(&v0, &v2) < CLUSTER_MERGE_THRESHOLD);
-
-    let groups = average_linkage_cluster(&[&v0, &v2, &v1, &v2b], CLUSTER_MERGE_THRESHOLD);
-    assert_eq!(groups.len(), 2);
-}
-
-#[test]
-fn cluster_undiarized_groups_voices_and_handles_short_segments() {
-    let segs = vec![
-        // Voice A at 0–3 s
-        ClusterSegment {
-            id: "a1".into(),
-            start_ms: 0,
-            end_ms: 3_000,
-            clear_intervals: vec![(0, 3_000)],
-        },
-        // Short segment clearly closest to A (200 ms gap vs 5000 ms to B)
-        ClusterSegment {
-            id: "short_clear".into(),
-            start_ms: 3_200,
-            end_ms: 3_800,
-            clear_intervals: vec![(3_200, 3_800)],
-        },
-        // Voice B at 8.8–12 s
-        ClusterSegment {
-            id: "b1".into(),
-            start_ms: 8_800,
-            end_ms: 12_000,
-            clear_intervals: vec![(8_800, 12_000)],
-        },
-        // Ambiguous short segment between B (gap 400 ms) and A (gap 500 ms)
-        ClusterSegment {
-            id: "short_ambig".into(),
-            start_ms: 12_400,
-            end_ms: 12_900,
-            clear_intervals: vec![(12_400, 12_900)],
-        },
-        // Voice A again at 13.4–16.4 s
-        ClusterSegment {
-            id: "a2".into(),
-            start_ms: 13_400,
-            end_ms: 16_400,
-            clear_intervals: vec![(13_400, 16_400)],
-        },
-        // Isolated short segment far from everyone (> 10 s gap)
-        ClusterSegment {
-            id: "short_far".into(),
-            start_ms: 40_000,
-            end_ms: 40_500,
-            clear_intervals: vec![(40_000, 40_500)],
-        },
+fn a_clip_between_two_voices_joins_neither() {
+    let mut between = vec![0.0_f32; EMBEDDING_DIM];
+    (between[0], between[1]) = (0.71, 0.70);
+    normalize(&mut between).unwrap();
+    let clips = [
+        Some(clip(0, 0.95, 0, 5_000)),
+        Some(clip(1, 0.95, 1, 5_000)),
+        Some(Clip {
+            embedding: between,
+            ms: 1_500,
+        }),
     ];
-
-    let result = cluster_undiarized(&segs, |s, _e| {
-        if !(5_000..13_000).contains(&s) {
-            Ok(basis(0))
-        } else {
-            Ok(basis(1))
-        }
-    })
-    .unwrap();
-
-    let by_id: HashMap<&str, &str> = result
-        .relabels
-        .iter()
-        .map(|(id, l)| (id.as_str(), l.as_str()))
-        .collect();
-    assert_eq!(by_id.get("a1"), Some(&"Speaker 1"));
-    assert_eq!(by_id.get("a2"), Some(&"Speaker 1"));
-    assert_eq!(by_id.get("b1"), Some(&"Speaker 2"));
-    assert_eq!(by_id.get("short_clear"), Some(&"Speaker 1"));
-    assert!(!by_id.contains_key("short_ambig"));
-    assert!(!by_id.contains_key("short_far"));
-    assert_eq!(result.labels.len(), 2);
+    assert_eq!(split_voices(&clips).1, [Some(0), Some(1), None]);
 }
 
 #[test]
-fn cluster_undiarized_single_voice_and_long_meeting_bound() {
-    let single = vec![
-        ClusterSegment {
-            id: "s1".into(),
-            start_ms: 0,
-            end_ms: 2_000,
-            clear_intervals: vec![(0, 2_000)],
-        },
-        ClusterSegment {
-            id: "s2".into(),
-            start_ms: 3_000,
-            end_ms: 5_000,
-            clear_intervals: vec![(3_000, 5_000)],
-        },
-    ];
-    let res = cluster_undiarized(&single, |_, _| Ok(basis(0))).unwrap();
-    assert_eq!(res.labels.len(), 1);
-    assert_eq!(res.labels[0].label, "Speaker 1");
-
-    // 250 segments must embed at most MAX_CLUSTER_SEGMENTS (120).
-    let many: Vec<ClusterSegment> = (0..250)
-        .map(|i| {
-            let start = i * 3_000;
-            ClusterSegment {
-                id: format!("m{i}"),
-                start_ms: start,
-                end_ms: start + 2_000,
-                clear_intervals: vec![(start, start + 2_000)],
-            }
-        })
+fn a_long_meeting_is_labelled_completely_with_bounded_grouping() {
+    let clips: Vec<Option<Clip>> = (0..1_500)
+        .map(|n| Some(clip(n % 3, 0.85, n % 150, 2_000 + (n as i64 % 7) * 500)))
         .collect();
-    let mut embed_calls = 0;
-    let res = cluster_undiarized(&many, |s, _| {
-        embed_calls += 1;
-        Ok(if (s / 3_000) % 2 == 0 {
-            basis(0)
-        } else {
-            basis(1)
-        })
-    })
-    .unwrap();
-    assert!(embed_calls <= super::analyze::MAX_CLUSTER_SEGMENTS);
-    assert_eq!(res.labels.len(), 2);
+    let (voices, assigned) = split_voices(&clips);
+    assert!(clips.len() > MAX_SEEDS);
+    assert_eq!(voices.len(), 3);
+    assert!(
+        assigned
+            .iter()
+            .enumerate()
+            .all(|(n, voice)| *voice == Some(n % 3))
+    );
+}
+
+#[test]
+fn short_segments_follow_a_neighbour_only_when_it_is_clear() {
+    let judged = [
+        (0, 3_000, Some(0)),
+        (8_800, 12_000, Some(1)),
+        (13_400, 16_400, Some(0)),
+        (60_000, 64_000, None),
+    ];
+    assert_eq!(neighbor_voice(&judged, 3_200, 3_800), Some(0));
+    assert_eq!(neighbor_voice(&judged, 8_000, 8_600), Some(1));
+    // 400 ms after one voice and 500 ms before another.
+    assert_eq!(neighbor_voice(&judged, 12_400, 12_900), None);
+    // Nobody within 10 s.
+    assert_eq!(neighbor_voice(&judged, 40_000, 40_500), None);
+    // The closest voice is unknown, so this one is as well.
+    assert_eq!(neighbor_voice(&judged, 64_200, 64_800), None);
+    assert_eq!(neighbor_voice(&[], 0, 500), None);
 }
 
 // ---------------------------------------------------------------- analyze_meeting integration
@@ -751,27 +718,39 @@ fn analyze_meeting_undiarized_splits_and_preserves_text_and_times() {
     let env = TestEnv::new();
     let audio = env.create_tagged_audio(
         "import.wav",
-        12,
-        &[(0.0, 4.0, 300.0), (4.0, 8.0, 700.0), (8.0, 12.0, 300.0)],
+        18,
+        &[
+            (0.0, 5.0, 300.0),
+            (5.0, 10.0, 700.0),
+            (10.0, 15.0, 300.0),
+            (15.0, 18.0, 900.0),
+        ],
     );
     let meeting = env.create_meeting("Imported");
     env.store
-        .finish_meeting(&meeting.id, 12, Some(&audio))
+        .finish_meeting(&meeting.id, 18, Some(&audio))
         .unwrap();
     let inserted = env
         .store
         .insert_segments(
             &meeting.id,
             &[
-                seg(Track::Others, "Others", 200, 3_500, "First line"),
-                seg(Track::Others, "Others", 4_200, 7_500, "Second line"),
-                seg(Track::Others, "Others", 8_200, 11_500, "Third line"),
+                seg(Track::Others, "Others", 200, 4_800, "First line"),
+                seg(Track::Others, "Others", 5_200, 9_800, "Second line"),
+                seg(Track::Others, "Others", 10_200, 14_800, "Third line"),
+                seg(
+                    Track::Others,
+                    "Others",
+                    15_200,
+                    17_400,
+                    "Too little to go on",
+                ),
             ],
         )
         .unwrap();
 
     let mut embedder = ToneEmbedder {
-        map: vec![(300.0, basis(0)), (700.0, basis(1))],
+        map: vec![(300.0, basis(0)), (700.0, basis(1)), (900.0, basis(2))],
         calls: 0,
     };
     analyze_meeting_with_embedder(
@@ -785,6 +764,7 @@ fn analyze_meeting_undiarized_splits_and_preserves_text_and_times() {
     assert_eq!(segs[0].speaker_label, "Speaker 1");
     assert_eq!(segs[1].speaker_label, "Speaker 2");
     assert_eq!(segs[2].speaker_label, "Speaker 1");
+    assert_eq!(segs[3].speaker_label, "Others");
     for (before, after) in inserted.iter().zip(segs.iter()) {
         assert_eq!(before.text, after.text);
         assert_eq!(before.start_ms, after.start_ms);
@@ -793,7 +773,7 @@ fn analyze_meeting_undiarized_splits_and_preserves_text_and_times() {
 
     // Undiarized meeting where a person already named a label is left alone.
     let m2 = env.create_meeting("Already named");
-    env.store.finish_meeting(&m2.id, 12, Some(&audio)).unwrap();
+    env.store.finish_meeting(&m2.id, 18, Some(&audio)).unwrap();
     env.store
         .insert_segments(
             &m2.id,
@@ -818,6 +798,81 @@ fn analyze_meeting_undiarized_splits_and_preserves_text_and_times() {
     assert_eq!(embedder.calls, calls_before);
     let m2_segs = env.store.meeting(&m2.id).unwrap().segments;
     assert!(m2_segs.iter().all(|s| s.speaker_label == "Others"));
+}
+
+/// Stands in for someone naming a voice while the recording is still being analyzed.
+struct NamingEmbedder<'a> {
+    store: &'a Store,
+    meeting_id: &'a str,
+    named: bool,
+}
+
+impl Embedder for NamingEmbedder<'_> {
+    fn embed(&mut self, _samples: &[f32]) -> AppResult<Vec<f32>> {
+        if !self.named {
+            self.named = true;
+            let name = "Dana".to_owned();
+            self.store
+                .assign_speaker(self.meeting_id, "Others", &SpeakerTarget::New { name })?;
+        }
+        Ok(basis(0))
+    }
+}
+
+struct BrokenEmbedder(usize);
+
+impl Embedder for BrokenEmbedder {
+    fn embed(&mut self, _samples: &[f32]) -> AppResult<Vec<f32>> {
+        self.0 += 1;
+        Err(AppError::LocalModel("The model is broken.".into()))
+    }
+}
+
+fn imported_meeting(env: &TestEnv, segments: i64) -> Meeting {
+    let audio = env.create_tagged_audio("clip.wav", (segments * 3) as u32, &[]);
+    let meeting = env.create_meeting("Imported");
+    env.store
+        .finish_meeting(&meeting.id, (segments * 3) as u32, Some(&audio))
+        .unwrap();
+    let drafts: Vec<SegmentDraft> = (0..segments)
+        .map(|n| seg(Track::Others, "Others", n * 3_000, n * 3_000 + 2_900, "Hi"))
+        .collect();
+    env.store.insert_segments(&meeting.id, &drafts).unwrap();
+    meeting
+}
+
+#[test]
+fn a_broken_model_is_reported_and_not_called_forever() {
+    let env = TestEnv::new();
+    let meeting = imported_meeting(&env, 8);
+    let mut broken = BrokenEmbedder(0);
+    let result =
+        analyze_meeting_with_embedder(&env.store, &mut broken, VOICE_EMBEDDING_MODEL, &meeting.id);
+    assert!(matches!(result, Err(AppError::LocalModel(_))));
+    assert_eq!(broken.0, 3);
+    assert!(env.store.meeting(&meeting.id).unwrap().speakers.is_empty());
+}
+
+#[test]
+fn a_name_given_while_listening_is_kept() {
+    let env = TestEnv::new();
+    let meeting = imported_meeting(&env, 4);
+    let mut embedder = NamingEmbedder {
+        store: &env.store,
+        meeting_id: &meeting.id,
+        named: false,
+    };
+    analyze_meeting_with_embedder(
+        &env.store,
+        &mut embedder,
+        VOICE_EMBEDDING_MODEL,
+        &meeting.id,
+    )
+    .unwrap();
+    let detail = env.store.meeting(&meeting.id).unwrap();
+    assert!(detail.segments.iter().all(|s| s.speaker_label == "Others"));
+    assert_eq!(detail.speakers.len(), 1);
+    assert_eq!(detail.speakers[0].speaker_name.as_deref(), Some("Dana"));
 }
 
 // ---------------------------------------------------------------- store methods
@@ -1224,4 +1279,148 @@ fn real_coreml_model_separates_same_and_different_voices() {
         same_min > diff_max,
         "expected same voice min ({same_min:.3}) > different voice max ({diff_max:.3})"
     );
+}
+
+struct RealEmbedder {
+    handler: Handler,
+    request: Vec<u8>,
+}
+
+impl Embedder for RealEmbedder {
+    fn embed(&mut self, samples: &[f32]) -> AppResult<Vec<f32>> {
+        let bytes = (self.handler)(&self.request, samples)?;
+        decode_embedding(&bytes).ok_or_else(|| AppError::LocalModel("Bad embedding.".into()))
+    }
+}
+
+/// People take turns of 1 to 4 s until they have said everything in their recordings.
+/// Returns the meeting, and who really speaks in each segment.
+fn real_conversation(
+    env: &TestEnv,
+    title: &str,
+    recordings: &[(&str, Vec<PathBuf>)],
+) -> (Meeting, Vec<String>) {
+    use crate::audio::reader::{Channel, RecordingReader};
+
+    let turns_ms = [3_000, 1_200, 4_000, 1_000, 2_500, 2_000];
+    let mut turns: Vec<(usize, usize, Vec<f32>)> = Vec::new();
+    for (person, (_, files)) in recordings.iter().enumerate() {
+        let mut round = 0;
+        for file in files {
+            let mut reader = RecordingReader::open(file).unwrap();
+            let (mut at, end) = (0, reader.duration_ms());
+            while end - at >= 1_000 {
+                let ms = turns_ms[(round + person) % turns_ms.len()].min(end - at);
+                turns.push((round, person, reader.read(at, ms, Channel::Mix).unwrap()));
+                (at, round) = (at + ms, round + 1);
+            }
+        }
+    }
+    turns.sort_by_key(|&(round, person, _)| (round, person));
+
+    let (mut audio, mut drafts, mut truth) = (Vec::new(), Vec::new(), Vec::new());
+    for (_, person, samples) in turns {
+        let start = audio.len() as i64 / 16;
+        audio.extend(samples);
+        let end = audio.len() as i64 / 16;
+        drafts.push(seg(Track::Others, "Others", start, end, "words"));
+        truth.push(recordings[person].0.to_owned());
+        audio.extend(std::iter::repeat_n(0.0, 4_800));
+    }
+    let path = env.write_recording(&format!("{title}.wav"), &audio);
+    let meeting = env.create_meeting(title);
+    env.store
+        .finish_meeting(&meeting.id, (audio.len() / 16_000) as u32, Some(&path))
+        .unwrap();
+    env.store.insert_segments(&meeting.id, &drafts).unwrap();
+    (meeting, truth)
+}
+
+/// Needs `NOTETAKER_TEST_VOICES` to hold `<Person>-A.wav`, `-B.wav` and `-C.wav`.
+#[test]
+#[ignore]
+fn real_voices_named_in_one_meeting_are_recognized_in_the_next() {
+    let model_path = std::env::var("NOTETAKER_TEST_VOICE_MODEL").expect("model folder");
+    let dir = PathBuf::from(std::env::var("NOTETAKER_TEST_VOICES").expect("voices folder"));
+    let people: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            Some(name.strip_suffix("-A.wav")?.to_owned())
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let file = |person: &str, take: &str| dir.join(format!("{person}-{take}.wav"));
+    let mut embedder = RealEmbedder {
+        handler: helper_handler(),
+        request: serde_json::to_vec(&VoiceRequest { model_path }).unwrap(),
+    };
+
+    let (mut recognized, mut possible) = (0, 0);
+    for first in 0..people.len() {
+        // Three people to name, and two strangers who only join the second meeting.
+        let at = |offset: usize| people[(first + offset) % people.len()].as_str();
+        let known = [at(0), at(2), at(4)];
+        let env = TestEnv::new();
+
+        let recordings = known.map(|p| (p, vec![file(p, "A"), file(p, "C")]));
+        let (meeting, truth) = real_conversation(&env, "first", &recordings);
+        let labels = analyzed(&env, &mut embedder, &meeting, &truth);
+        assert_eq!(labels.len(), known.len(), "{known:?} became {labels:?}");
+        for (label, person) in &labels {
+            let target = SpeakerTarget::New {
+                name: person.clone(),
+            };
+            env.store
+                .assign_speaker(&meeting.id, label, &target)
+                .unwrap();
+        }
+
+        let everyone = [known[0], at(1), known[1], at(3), known[2]];
+        let recordings = everyone.map(|p| (p, vec![file(p, "B")]));
+        let (meeting, truth) = real_conversation(&env, "second", &recordings);
+        let labels = analyzed(&env, &mut embedder, &meeting, &truth);
+        assert_eq!(
+            labels.len(),
+            everyone.len(),
+            "{everyone:?} became {labels:?}"
+        );
+        possible += known.len();
+        for speaker in env.store.meeting(&meeting.id).unwrap().speakers {
+            let person = &labels[&speaker.label];
+            println!(
+                "{person}: {:?} {:?} {:?}",
+                speaker.state, speaker.speaker_name, speaker.score
+            );
+            if speaker.state == SpeakerMatchState::Auto {
+                assert_eq!(speaker.speaker_name.as_ref(), Some(person));
+            }
+            recognized += usize::from(speaker.speaker_name.as_ref() == Some(person));
+        }
+    }
+    println!("recognized {recognized} of {possible}");
+    assert!(recognized * 10 >= possible * 9);
+}
+
+/// Analyzes a meeting and returns who each label is. Fails if a label mixes people.
+fn analyzed(
+    env: &TestEnv,
+    embedder: &mut RealEmbedder,
+    meeting: &Meeting,
+    truth: &[String],
+) -> BTreeMap<String, String> {
+    analyze_meeting_with_embedder(&env.store, embedder, VOICE_EMBEDDING_MODEL, &meeting.id)
+        .unwrap();
+    let segments = env.store.meeting(&meeting.id).unwrap().segments;
+    let mut labels = BTreeMap::new();
+    for (segment, person) in segments.iter().zip(truth) {
+        if segment.speaker_label != "Others" {
+            let owner = labels
+                .entry(segment.speaker_label.clone())
+                .or_insert_with(|| person.clone());
+            assert_eq!(owner, person, "{} mixes people", segment.speaker_label);
+        }
+    }
+    labels
 }
