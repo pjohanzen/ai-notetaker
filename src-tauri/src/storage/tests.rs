@@ -203,6 +203,11 @@ fn people_are_read_back_and_written_to_the_note() {
         Some("ana@example.com")
     );
 
+    assert_eq!(
+        env.store.meetings_with_speaker("p1").unwrap(),
+        [meeting.id.as_str()]
+    );
+
     // Only a settled name is written to the file; a suggestion is not a fact yet.
     let file = fs::read_to_string(&meeting.vault_path).unwrap();
     assert!(file.contains("Speaker 1"), "{file}");

@@ -134,6 +134,26 @@ async fn reindex(state: &AppState, meeting_id: &str) -> AppResult<()> {
     blocking(move || memory::index_meeting(&store, &id)).await
 }
 
+/// Names are part of what memory searches, so a changed or forgotten name has to reach the
+/// index as well.
+fn refresh_names(app: &AppHandle, meeting_ids: Vec<String>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let _running = state.insights.lock().await;
+        for id in &meeting_ids {
+            let warning = reindex(&state, id)
+                .await
+                .err()
+                .map(|error| format!("Memory still has the old name: {error}"));
+            announce(&app, id, warning);
+        }
+        if let Some(warning) = embed_waiting(&state).await {
+            eprintln!("memory: {warning}");
+        }
+    });
+}
+
 /// After enhancement: extracts commitments and indexes the new notes. The notes are already
 /// saved, so a failure here is only a warning.
 pub fn follow_up_enhancement(app: &AppHandle, meeting_id: String, allow_cloud: bool) {
@@ -323,22 +343,26 @@ pub fn list_speakers(state: State<'_, AppState>) -> AppResult<Vec<Speaker>> {
 
 #[tauri::command(async)]
 pub fn assign_speaker(
+    app: AppHandle,
     state: State<'_, AppState>,
     meeting_id: String,
     label: String,
     target: SpeakerTarget,
 ) -> AppResult<Vec<MeetingSpeaker>> {
     state.store.assign_speaker(&meeting_id, &label, &target)?;
+    refresh_names(&app, vec![meeting_id.clone()]);
     Ok(state.store.meeting(&meeting_id)?.speakers)
 }
 
 #[tauri::command(async)]
 pub fn clear_speaker(
+    app: AppHandle,
     state: State<'_, AppState>,
     meeting_id: String,
     label: String,
 ) -> AppResult<Vec<MeetingSpeaker>> {
     state.store.clear_speaker(&meeting_id, &label)?;
+    refresh_names(&app, vec![meeting_id.clone()]);
     Ok(state.store.meeting(&meeting_id)?.speakers)
 }
 
@@ -354,27 +378,38 @@ pub fn dismiss_speaker(
 
 #[tauri::command(async)]
 pub fn rename_speaker(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     name: String,
 ) -> AppResult<Vec<Speaker>> {
     state.store.rename_speaker(&id, &name)?;
+    refresh_names(&app, state.store.meetings_with_speaker(&id)?);
     state.store.list_speakers()
 }
 
 #[tauri::command(async)]
 pub fn merge_speakers(
+    app: AppHandle,
     state: State<'_, AppState>,
     from: String,
     into: String,
 ) -> AppResult<Vec<Speaker>> {
+    let affected = state.store.meetings_with_speaker(&from)?;
     state.store.merge_speakers(&from, &into)?;
+    refresh_names(&app, affected);
     state.store.list_speakers()
 }
 
 #[tauri::command(async)]
-pub fn delete_speaker(state: State<'_, AppState>, id: String) -> AppResult<Vec<Speaker>> {
+pub fn delete_speaker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<Vec<Speaker>> {
+    let affected = state.store.meetings_with_speaker(&id)?;
     state.store.delete_speaker(&id)?;
+    refresh_names(&app, affected);
     state.store.list_speakers()
 }
 

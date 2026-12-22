@@ -4,7 +4,23 @@ use rusqlite::{Connection, params};
 
 use crate::contracts::{AppResult, Attendee, MeetingSpeaker, SpeakerMatchState};
 
-use super::db::storage_err;
+use super::{Store, db::storage_err};
+
+impl Store {
+    /// Meetings where this person has a voice, whatever its state.
+    pub fn meetings_with_speaker(&self, speaker_id: &str) -> AppResult<Vec<String>> {
+        let conn = self.lock_conn();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT DISTINCT meeting_id FROM meeting_speakers WHERE speaker_id = ?1",
+            )
+            .map_err(storage_err)?;
+        let rows = stmt
+            .query_map(params![speaker_id], |row| row.get(0))
+            .map_err(storage_err)?;
+        rows.collect::<Result<_, _>>().map_err(storage_err)
+    }
+}
 
 pub(crate) fn list_meeting_speakers(
     conn: &Connection,
