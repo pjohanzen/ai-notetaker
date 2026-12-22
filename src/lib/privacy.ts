@@ -51,8 +51,15 @@ export function buildCloudBlockedBody(
   settings: Settings | null,
 ): string {
   const target = describeLlmTarget(settings);
-  const destination = target.model
-    ? `${target.providerLabel} (${target.host}, model ${target.model})`
-    : `${target.providerLabel} (${target.host})`;
-  return `Local-Only mode is on. Allowing this once will send ${whatWillBeSent} to ${destination}. This permission applies to this request only and is not saved.`;
+  const where = target.model ? `${target.host}, model ${target.model}` : target.host;
+  // A server on this Mac is only blocked when its model runs elsewhere.
+  const onThisMac = /^(localhost|127\.|\[::1\])/.test(target.host);
+  const destination = `${target.providerLabel} (${where})${
+    onThisMac ? ", which passes it on to a cloud service" : ""
+  }`;
+  const reason =
+    settings?.privacy_mode === "local_only"
+      ? "Local-Only mode is on."
+      : "This involves a meeting recorded in Local-Only mode.";
+  return `${reason} Allowing this once will send ${whatWillBeSent} to ${destination}. This permission applies to this request only and is not saved.`;
 }

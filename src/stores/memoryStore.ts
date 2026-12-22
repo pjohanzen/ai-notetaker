@@ -20,6 +20,11 @@ export interface MemoryMessage {
   answer: MemoryAnswer | null;
   error: string | null;
   pending: boolean;
+  /**
+   * Asked in Local-Only mode, or with a one-time permission. A later question to a cloud
+   * model must not carry this answer along as conversation history.
+   */
+  keepLocal: boolean;
 }
 
 interface MemoryStoreState {
@@ -37,8 +42,6 @@ interface MemoryStoreState {
   loadingCommitments: boolean;
   commitmentError: string | null;
 
-  memoryNotice: string | null;
-
   ask: (question: string, allowCloud?: boolean, retryHistory?: ChatTurn[]) => Promise<void>;
   loadStatus: () => Promise<void>;
   updateMemory: () => Promise<void>;
@@ -50,7 +53,6 @@ interface MemoryStoreState {
   toggleCommitmentStatus: (commitment: Commitment) => Promise<void>;
   deleteCommitment: (id: string) => Promise<boolean>;
 
-  setMemoryNotice: (notice: string | null) => void;
   resetForTests: () => void;
 }
 
@@ -62,9 +64,17 @@ let statusSeq = 0;
 let openCommitmentsSeq = 0;
 let meetingCommitmentsSeq = 0;
 
+function isLocalOnly(): boolean {
+  return useAppStore.getState().settings?.privacy_mode === "local_only";
+}
+
 function recentHistory(messages: MemoryMessage[]): ChatTurn[] {
+  const localOnly = isLocalOnly();
   return messages
-    .filter((m): m is MemoryMessage & { answer: MemoryAnswer } => m.answer !== null)
+    .filter(
+      (m): m is MemoryMessage & { answer: MemoryAnswer } =>
+        m.answer !== null && (localOnly || !m.keepLocal),
+    )
     .slice(-MAX_HISTORY_TURNS)
     .map((m) => ({
       question: m.question,
@@ -91,8 +101,6 @@ export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
   loadingCommitments: false,
   commitmentError: null,
 
-  memoryNotice: null,
-
   ask: async (rawQuestion, allowCloud = false, retryHistory) => {
     const question = rawQuestion.trim();
     if (!question) return;
@@ -104,10 +112,16 @@ export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
 
     set((state) => ({
       isAsking: true,
-      memoryNotice: null,
       messages: [
         ...state.messages,
-        { id: messageId, question, answer: null, error: null, pending: true },
+        {
+          id: messageId,
+          question,
+          answer: null,
+          error: null,
+          pending: true,
+          keepLocal: allowCloud || isLocalOnly(),
+        },
       ],
     }));
 
@@ -133,12 +147,17 @@ export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
         useAppStore.getState().setConfirmDialog({
           title: "Send this question once?",
           body: buildCloudBlockedBody(
-            "your question and the matching meeting passages found on this Mac",
+            history.length > 0
+              ? "your question, the last turns of this conversation and the matching meeting passages"
+              : "your question and the matching meeting passages",
             settings,
           ),
           confirmLabel: "Send once",
           destructive: false,
-          onConfirm: () => get().ask(question, true, history),
+          // Not awaited: the dialog closes and the panel shows that it is looking.
+          onConfirm: async () => {
+            void get().ask(question, true, history);
+          },
         });
         return;
       }
@@ -200,7 +219,14 @@ export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
 
   loadMeetingCommitments: async (meetingId) => {
     const seq = ++meetingCommitmentsSeq;
-    set({ loadingCommitments: true, meetingCommitmentsId: meetingId, commitmentError: null });
+    set((state) => ({
+      loadingCommitments: true,
+      meetingCommitmentsId: meetingId,
+      // Never show one meeting's commitments under another.
+      meetingCommitments:
+        state.meetingCommitmentsId === meetingId ? state.meetingCommitments : [],
+      commitmentError: null,
+    }));
     try {
       const meetingCommitments = await api.listCommitments({ meeting_id: meetingId });
       if (seq !== meetingCommitmentsSeq) return;
@@ -328,8 +354,6 @@ export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
     }
   },
 
-  setMemoryNotice: (memoryNotice) => set({ memoryNotice }),
-
   resetForTests: () => {
     msgCounter = 0;
     askSeq = 0;
@@ -348,7 +372,6 @@ export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
       meetingCommitmentsId: null,
       loadingCommitments: false,
       commitmentError: null,
-      memoryNotice: null,
     });
   },
 }));

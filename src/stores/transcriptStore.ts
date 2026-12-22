@@ -69,7 +69,12 @@ export const useTranscriptStore = create<TranscriptStoreState>((set, get) => ({
 
   setMeetingTranscript: (meetingId, segments) => {
     const ordered = segments.slice().sort((a, b) => a.start_ms - b.start_ms);
-    set({ meetingId, segments: ordered });
+    set((state) => ({
+      meetingId,
+      segments: ordered,
+      // A scroll target and its notice belong to the meeting they were set for.
+      ...(state.meetingId === meetingId ? {} : { pendingScrollMs: null, transcriptNotice: null }),
+    }));
   },
 
   upsertSegment: (segment) => {

@@ -7,6 +7,7 @@ import type { Commitment } from "../types/ipc";
 
 export function CommitmentsTab() {
   const activeMeetingId = useAppStore((s) => s.activeMeetingId);
+  const setConfirmDialog = useAppStore((s) => s.setConfirmDialog);
   const playFrom = usePlayerStore((s) => s.playFrom);
 
   const commitments = useMemoryStore((s) => s.meetingCommitments);
@@ -130,7 +131,7 @@ export function CommitmentsTab() {
                           value={editOwner}
                           onChange={(e) => setEditOwner(e.target.value)}
                           placeholder="Owner"
-                          className="w-36 rounded-control border border-line bg-paper px-2.5 py-1 text-xs text-ink placeholder:text-muted"
+                          className="w-36 rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
                         />
                         <label htmlFor={`edit-due-${item.id}`} className="sr-only">
                           Due hint
@@ -141,7 +142,7 @@ export function CommitmentsTab() {
                           value={editDue}
                           onChange={(e) => setEditDue(e.target.value)}
                           placeholder="Due"
-                          className="w-36 rounded-control border border-line bg-paper px-2.5 py-1 text-xs text-ink placeholder:text-muted"
+                          className="w-36 rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
                         />
                         <div className="ml-auto flex gap-1.5">
                           <button
@@ -154,7 +155,7 @@ export function CommitmentsTab() {
                           <button
                             type="button"
                             onClick={() => setEditingId(null)}
-                            className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-muted hover:text-ink"
+                            className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail"
                           >
                             Cancel
                           </button>
@@ -204,7 +205,16 @@ export function CommitmentsTab() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => void deleteCommitment(item.id)}
+                          onClick={() =>
+                            setConfirmDialog({
+                              title: "Delete this commitment?",
+                              body: item.text,
+                              confirmLabel: "Delete commitment",
+                              onConfirm: async () => {
+                                await deleteCommitment(item.id);
+                              },
+                            })
+                          }
                           className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-record hover:bg-rail"
                         >
                           Delete
@@ -243,7 +253,7 @@ export function CommitmentsTab() {
               value={newOwner}
               onChange={(e) => setNewOwner(e.target.value)}
               placeholder="Owner (optional)"
-              className="w-40 rounded-control border border-line bg-paper px-2.5 py-1 text-xs text-ink placeholder:text-muted"
+              className="w-40 rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
             />
             <label htmlFor="new-commitment-due" className="sr-only">
               Due hint
@@ -254,7 +264,7 @@ export function CommitmentsTab() {
               value={newDue}
               onChange={(e) => setNewDue(e.target.value)}
               placeholder="Due (optional)"
-              className="w-40 rounded-control border border-line bg-paper px-2.5 py-1 text-xs text-ink placeholder:text-muted"
+              className="w-40 rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
             />
             <button
               type="submit"

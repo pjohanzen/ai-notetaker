@@ -225,6 +225,7 @@ describe("Phase 2 UI", () => {
         answer: { text: `A${n}`, citations: [], grounded: true, mode: "hybrid" as const },
         error: null,
         pending: false,
+        keepLocal: true,
       })),
     });
 
@@ -233,7 +234,7 @@ describe("Phase 2 UI", () => {
 
     const dialog = useAppStore.getState().confirmDialog!;
     expect(dialog.confirmLabel).toBe("Send once");
-    expect(dialog.body).toContain("your question and the matching meeting passages");
+    expect(dialog.body).toContain("the last turns of this conversation");
     expect(dialog.body).toContain("api.anthropic.com");
 
     await dialog.onConfirm();
@@ -309,6 +310,7 @@ describe("Phase 2 UI", () => {
           },
           error: null,
           pending: false,
+          keepLocal: true,
         },
         {
           id: "m-msg-2",
@@ -321,6 +323,7 @@ describe("Phase 2 UI", () => {
           },
           error: null,
           pending: false,
+          keepLocal: true,
         },
       ],
     });

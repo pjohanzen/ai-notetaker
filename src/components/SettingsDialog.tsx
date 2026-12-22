@@ -119,6 +119,9 @@ export function SettingsDialog() {
       });
       if (ok) {
         setSettingsOpen(false);
+      } else {
+        // The status bar shows it too, but this dialog covers it.
+        setLocalError(useAppStore.getState().noticeError);
       }
     } finally {
       setSaving(false);
@@ -201,6 +204,11 @@ export function SettingsDialog() {
               embeddingProvider={embeddingProvider}
               embeddingBaseUrl={embeddingBaseUrl}
               embeddingModel={embeddingModel}
+              searchUnsaved={
+                embeddingProvider !== initial.embedding_provider ||
+                embeddingBaseUrl.trim() !== (initial.embedding_base_url ?? "") ||
+                embeddingModel.trim() !== initial.embedding_model
+              }
               secretsStatus={secretsStatus}
               onLlmProviderChange={setLlmProvider}
               onLlmBaseUrlChange={setLlmBaseUrl}

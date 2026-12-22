@@ -27,7 +27,8 @@ interface AgendaStoreState {
   openReadyBrief: () => void;
   closeBrief: () => void;
   setReadyBrief: (brief: MeetingBrief) => void;
-  dismissReadyBrief: () => void;
+  /** With an id, only when the brief is for that event. */
+  dismissReadyBrief: (eventId?: string) => void;
   syncCommitmentStatus: (id: string, status: "open" | "done") => void;
   resetForTests: () => void;
 }
@@ -142,7 +143,10 @@ export const useAgendaStore = create<AgendaStoreState>((set, get) => ({
   },
 
   setReadyBrief: (brief) => set({ readyBrief: brief }),
-  dismissReadyBrief: () => set({ readyBrief: null }),
+  dismissReadyBrief: (eventId) =>
+    set((state) =>
+      eventId === undefined || state.readyBrief?.event.id === eventId ? { readyBrief: null } : {},
+    ),
 
   syncCommitmentStatus: (id, status) => {
     set((state) => {

@@ -362,6 +362,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           liveAnnouncement: "Meeting deleted",
         };
       });
+      void useMemoryStore.getState().loadOpenCommitments();
     } catch (error) {
       set({ noticeError: formatAppError(error, "Could not delete meeting").message });
     }
@@ -465,7 +466,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             body: buildCloudBlockedBody("this meeting's transcript and your notes", settings),
             confirmLabel: "Send once",
             destructive: false,
-            onConfirm: () => get().enhanceNotes(id, true),
+            // Not awaited: the dialog closes and the button shows "Enhancing…" as usual.
+            onConfirm: async () => {
+              void get().enhanceNotes(id, true);
+            },
           },
         });
         return;
@@ -488,6 +492,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
       const meeting = await api.startRecording(title, eventId);
       useAgendaStore.getState().closeBrief();
+      if (eventId) useAgendaStore.getState().dismissReadyBrief(eventId);
+      void useMemoryStore.getState().loadMeetingCommitments(meeting.id);
       useRecordingStore.getState().applyRecordingState({ meeting_id: meeting.id, elapsed_ms: 0 });
       useTranscriptStore.getState().clearSttStatus();
       useTranscriptStore.getState().setMeetingTranscript(meeting.id, []);
@@ -655,7 +661,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return;
       }
       // Never touch rawNotes, anchors, notesVersion, isDirty, or saveStatus.
-      useTranscriptStore.getState().setMeetingTranscript(detail.meeting.id, detail.segments);
+      // While recording, the live transcript is ahead of what was just read.
+      if (useRecordingStore.getState().meetingId !== payload.meeting_id) {
+        useTranscriptStore.getState().setMeetingTranscript(detail.meeting.id, detail.segments);
+      }
       set((state) => ({
         meetings: upsertMeeting(state.meetings, detail.meeting),
         activeMeeting: detail.meeting,

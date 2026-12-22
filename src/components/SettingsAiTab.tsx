@@ -14,6 +14,8 @@ interface SettingsAiTabProps {
   embeddingProvider: EmbeddingProviderKind;
   embeddingBaseUrl: string;
   embeddingModel: string;
+  /** The search settings differ from the saved ones, which "Update now" would use. */
+  searchUnsaved: boolean;
   secretsStatus: SecretsStatus | null;
   onLlmProviderChange: (provider: LlmProviderKind) => void;
   onLlmBaseUrlChange: (value: string) => void;
@@ -31,6 +33,7 @@ export function SettingsAiTab({
   embeddingProvider,
   embeddingBaseUrl,
   embeddingModel,
+  searchUnsaved,
   secretsStatus,
   onLlmProviderChange,
   onLlmBaseUrlChange,
@@ -69,7 +72,7 @@ export function SettingsAiTab({
             >
               <option value="anthropic">Anthropic</option>
               <option value="openai_compatible">OpenAI-compatible</option>
-              <option value="ollama">Ollama (local)</option>
+              <option value="ollama">Ollama</option>
             </select>
           </div>
           <div className="space-y-1">
@@ -113,7 +116,7 @@ export function SettingsAiTab({
             onSave={onSaveSecret}
           />
         ) : (
-          <p className="text-xs text-muted">Ollama runs locally and needs no API key.</p>
+          <p className="text-xs text-muted">Ollama needs no API key.</p>
         )}
       </fieldset>
 
@@ -190,7 +193,9 @@ export function SettingsAiTab({
             ) : (
               <p className="text-muted">Search index status unavailable.</p>
             )}
-            {memoryStatus?.mode === "keyword_only" && memoryStatus.reason ? (
+            {searchUnsaved ? (
+              <p className="text-muted">Save settings to use this model.</p>
+            ) : memoryStatus?.mode === "keyword_only" && memoryStatus.reason ? (
               <p className="text-muted">{memoryStatus.reason}</p>
             ) : null}
             {statusError ? (
@@ -201,7 +206,7 @@ export function SettingsAiTab({
           </div>
           <button
             type="button"
-            disabled={updatingStatus}
+            disabled={updatingStatus || searchUnsaved || embeddingProvider === "none"}
             onClick={() => void updateMemory()}
             className="shrink-0 rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail disabled:opacity-40"
           >

@@ -1,4 +1,4 @@
-import { formatMeetingDate } from "../lib/time";
+import { formatEventTime, formatMeetingDate } from "../lib/time";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useMemoryStore } from "../stores/memoryStore";
@@ -77,7 +77,7 @@ export function MeetingBriefView() {
           <p className="text-xs text-muted">{event.calendar_name}</p>
           <h1 className="font-notes text-title text-ink">{event.title}</h1>
           <p className="text-sm tabular-nums text-muted">
-            {formatMeetingDate(event.starts_at)} – {formatMeetingDate(event.ends_at)}
+            {formatEventTime(event.starts_at, event.ends_at)}
           </p>
           {event.attendees.length > 0 ? (
             <p className="text-xs text-muted">

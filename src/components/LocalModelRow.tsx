@@ -57,12 +57,13 @@ export function LocalModelRow({
                 onChange={() => onSelect?.(model.id)}
               />
             ) : null}
-            <label
-              htmlFor={selectable ? `model-${model.id}` : undefined}
-              className="text-sm font-medium text-ink"
-            >
-              {model.name}
-            </label>
+            {selectable ? (
+              <label htmlFor={`model-${model.id}`} className="text-sm font-medium text-ink">
+                {model.name}
+              </label>
+            ) : (
+              <span className="text-sm font-medium text-ink">{model.name}</span>
+            )}
             <span className="text-xs tabular-nums text-muted">{formatMegabytes(model.size_bytes)} MB</span>
           </div>
           <p className="text-xs text-muted">{model.description}</p>

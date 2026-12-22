@@ -1,4 +1,5 @@
 import { useModelStore } from "../stores/modelStore";
+import { useRecordingStore } from "../stores/recordingStore";
 import type { ModelId, PrivacyMode, SecretId, SecretsStatus } from "../types/ipc";
 import { LocalModelRow } from "./LocalModelRow";
 import { SecretRow } from "./SecretRow";
@@ -27,6 +28,8 @@ export function SettingsTranscriptionTab({
   onSaveSecret,
 }: SettingsTranscriptionTabProps) {
   const models = useModelStore((s) => s.models);
+  const listError = useModelStore((s) => s.listError);
+  const recording = useRecordingStore((s) => s.meetingId !== null);
   const progressById = useModelStore((s) => s.progressById);
   const errorsById = useModelStore((s) => s.errorsById);
   const downloadModel = useModelStore((s) => s.downloadModel);
@@ -45,6 +48,7 @@ export function SettingsTranscriptionTab({
               type="radio"
               name="privacy_mode"
               value="cloud_fast"
+              disabled={recording}
               checked={privacyMode === "cloud_fast"}
               onChange={() => onPrivacyModeChange("cloud_fast")}
               className="mt-0.5"
@@ -61,6 +65,7 @@ export function SettingsTranscriptionTab({
               type="radio"
               name="privacy_mode"
               value="local_only"
+              disabled={recording}
               checked={privacyMode === "local_only"}
               onChange={() => onPrivacyModeChange("local_only")}
               className="mt-0.5"
@@ -73,6 +78,11 @@ export function SettingsTranscriptionTab({
             </span>
           </label>
         </div>
+        <p className="text-xs text-muted">
+          {recording
+            ? "Stop the recording to change this."
+            : "A meeting recorded in Local-Only stays on this Mac even after you switch back, unless you allow a request."}
+        </p>
       </fieldset>
 
       <fieldset className="space-y-3 border-t border-line pt-4">
@@ -109,7 +119,9 @@ export function SettingsTranscriptionTab({
           Choose an installed model to transcribe on this Mac in Local-Only mode.
         </p>
         {whisperModels.length === 0 ? (
-          <p className="text-xs text-muted">No local transcription models available yet.</p>
+          <p className="text-xs text-record" role="alert">
+            {listError}
+          </p>
         ) : (
           <ul className="space-y-2">
             {whisperModels.map((model) => (

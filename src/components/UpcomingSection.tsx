@@ -53,8 +53,12 @@ export function UpcomingSection() {
             Open Calendar settings
           </button>
         </div>
+      ) : permission !== "granted" ? (
+        <p className="px-2 text-xs text-muted">Calendar access could not be checked.</p>
       ) : visibleEvents.length === 0 ? (
-        <p className="px-2 text-xs text-muted">Nothing in the next 24 hours.</p>
+        eventsError ? null : (
+          <p className="px-2 text-xs text-muted">Nothing in the next 24 hours.</p>
+        )
       ) : (
         <ul className="space-y-0.5">
           {visibleEvents.map((event) => {

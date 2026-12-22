@@ -1,11 +1,15 @@
 import { useEffect, useState } from "react";
 import { formatTimestamp } from "../lib/time";
+import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import { LevelMeters } from "./LevelMeters";
 
 export function TopBar() {
-  const activeMeeting = useAppStore((s) => s.activeMeeting);
+  // An open brief takes the place of the meeting, so its title and actions step aside.
+  const briefOpen = useAgendaStore((s) => s.selectedEventId !== null);
+  const openMeeting = useAppStore((s) => s.activeMeeting);
+  const activeMeeting = briefOpen ? null : openMeeting;
   const attendees = useAppStore((s) => s.attendees);
   const settings = useAppStore((s) => s.settings);
   const renameMeeting = useAppStore((s) => s.renameMeeting);

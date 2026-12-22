@@ -5,6 +5,7 @@ import { api, type ModelId, type ModelInfo, type ModelProgress } from "../types/
 interface ModelStoreState {
   models: ModelInfo[];
   loading: boolean;
+  listError: string | null;
   progressById: Partial<Record<ModelId, ModelProgress>>;
   errorsById: Partial<Record<ModelId, string>>;
 
@@ -21,19 +22,23 @@ let listSeq = 0;
 export const useModelStore = create<ModelStoreState>((set) => ({
   models: [],
   loading: false,
+  listError: null,
   progressById: {},
   errorsById: {},
 
   loadModels: async () => {
     const seq = ++listSeq;
-    set({ loading: true });
+    set({ loading: true, listError: null });
     try {
       const models = await api.listModels();
       if (seq !== listSeq) return;
       set({ models: Array.isArray(models) ? models : [], loading: false });
-    } catch {
+    } catch (error) {
       if (seq !== listSeq) return;
-      set({ loading: false });
+      set({
+        loading: false,
+        listError: formatAppError(error, "Could not list local models").message,
+      });
     }
   },
 
@@ -147,6 +152,7 @@ export const useModelStore = create<ModelStoreState>((set) => ({
     set({
       models: [],
       loading: false,
+      listError: null,
       progressById: {},
       errorsById: {},
     });

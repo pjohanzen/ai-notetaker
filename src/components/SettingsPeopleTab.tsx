@@ -3,10 +3,7 @@ import { useAppStore } from "../stores/appStore";
 import { useModelStore } from "../stores/modelStore";
 import type { Speaker } from "../types/ipc";
 import { LocalModelRow } from "./LocalModelRow";
-
-function formatMeetingCount(count: number): string {
-  return count === 1 ? "1 meeting" : `${count} meetings`;
-}
+import { formatMeetingCount } from "./SpeakerPicker";
 
 export function SettingsPeopleTab() {
   const knownSpeakers = useAppStore((s) => s.knownSpeakers);
@@ -18,6 +15,7 @@ export function SettingsPeopleTab() {
   const setConfirmDialog = useAppStore((s) => s.setConfirmDialog);
 
   const models = useModelStore((s) => s.models);
+  const listError = useModelStore((s) => s.listError);
   const progressById = useModelStore((s) => s.progressById);
   const errorsById = useModelStore((s) => s.errorsById);
   const downloadModel = useModelStore((s) => s.downloadModel);
@@ -91,7 +89,9 @@ export function SettingsPeopleTab() {
             />
           </ul>
         ) : (
-          <p className="text-xs text-muted">Voice model is not available yet.</p>
+          <p className="text-xs text-record" role="alert">
+            {listError}
+          </p>
         )}
       </fieldset>
 
@@ -152,7 +152,7 @@ export function SettingsPeopleTab() {
                           <button
                             type="button"
                             onClick={() => setRenamingId(null)}
-                            className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-muted hover:text-ink"
+                            className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail"
                           >
                             Cancel
                           </button>
@@ -252,7 +252,7 @@ export function SettingsPeopleTab() {
                       <button
                         type="button"
                         onClick={() => setMergingId(null)}
-                        className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-muted hover:text-ink"
+                        className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail"
                       >
                         Cancel
                       </button>

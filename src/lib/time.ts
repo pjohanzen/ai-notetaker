@@ -56,6 +56,21 @@ export function formatMeetingDate(iso: string): string {
   ).format(date);
 }
 
+/** "10:00 – 10:30 AM", with the date when it is not today. */
+export function formatEventTime(startsAt: string, endsAt: string): string {
+  const start = new Date(startsAt);
+  const end = new Date(endsAt);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return startsAt;
+  }
+  const today = start.toDateString() === new Date().toDateString();
+  return new Intl.DateTimeFormat(undefined, {
+    ...(today ? {} : { month: "short", day: "numeric" }),
+    hour: "numeric",
+    minute: "2-digit",
+  }).formatRange(start, end);
+}
+
 export function formatAudioStatus(
   status: MeetingStatus,
   audioPath: string | null,

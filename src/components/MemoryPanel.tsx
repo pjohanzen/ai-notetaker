@@ -84,12 +84,10 @@ export function MemoryPanel() {
   const status = useMemoryStore((s) => s.status);
   const openCommitments = useMemoryStore((s) => s.openCommitments);
   const commitmentError = useMemoryStore((s) => s.commitmentError);
-  const memoryNotice = useMemoryStore((s) => s.memoryNotice);
   const ask = useMemoryStore((s) => s.ask);
   const loadStatus = useMemoryStore((s) => s.loadStatus);
   const loadOpenCommitments = useMemoryStore((s) => s.loadOpenCommitments);
   const toggleCommitmentStatus = useMemoryStore((s) => s.toggleCommitmentStatus);
-  const setMemoryNotice = useMemoryStore((s) => s.setMemoryNotice);
 
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -119,24 +117,23 @@ export function MemoryPanel() {
   };
 
   const handleCitationClick = async (citation: MemoryCitation) => {
-    setMemoryNotice(null);
     await selectMeeting(citation.meeting_id, null);
+    const { activeMeeting } = useAppStore.getState();
+    // It may have been deleted since, or unsaved notes kept the other meeting open.
+    if (activeMeeting?.id !== citation.meeting_id) return;
+    // A passage from the notes has no time to go to.
+    if (citation.start_ms === null) return;
 
-    if (citation.has_audio && citation.start_ms !== null) {
-      // `playFrom` already subtracts REPLAY_LEAD_IN_MS (2 s); pass the raw citation time.
+    // Checked now, because the recording may have expired since the answer.
+    if (citation.has_audio && activeMeeting.audio_path !== null) {
+      // `playFrom` starts 2 s early by itself.
       playFrom(citation.meeting_id, citation.start_ms, null);
       return;
     }
-
-    if (!citation.has_audio) {
-      useTranscriptStore
-        .getState()
-        .requestScrollTo(citation.start_ms, "The recording for this meeting is no longer kept.");
-      setActiveRail("transcript");
-      return;
-    }
-
-    // Meeting exists with audio, citation has no timestamp: leave Memory open on that meeting.
+    useTranscriptStore
+      .getState()
+      .requestScrollTo(citation.start_ms, "The recording for this meeting is no longer kept.");
+    setActiveRail("transcript");
   };
 
   const keywordOnly =
@@ -165,22 +162,6 @@ export function MemoryPanel() {
             className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail"
           >
             Open Settings
-          </button>
-        </div>
-      ) : null}
-
-      {memoryNotice ? (
-        <div
-          role="status"
-          className="flex items-center justify-between gap-2 border-b border-line bg-paper px-3 py-1.5 text-xs text-muted"
-        >
-          <span>{memoryNotice}</span>
-          <button
-            type="button"
-            onClick={() => setMemoryNotice(null)}
-            className="shrink-0 rounded-control px-1.5 py-0.5 text-muted hover:text-ink"
-          >
-            Dismiss
           </button>
         </div>
       ) : null}

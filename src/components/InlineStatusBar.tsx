@@ -1,15 +1,69 @@
+import { useEffect, useState } from "react";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useModelStore } from "../stores/modelStore";
 import { useRecordingStore } from "../stores/recordingStore";
+import type { MeetingBrief } from "../types/ipc";
 
-function formatStartsIn(startsAt: string): string {
-  const startMs = new Date(startsAt).getTime();
-  if (Number.isNaN(startMs)) return "starts soon";
-  const mins = Math.round((startMs - Date.now()) / 60_000);
-  if (mins <= 0) return "is starting now";
-  if (mins === 1) return "starts in 1 minute";
-  return `starts in ${mins} minutes`;
+const SMALL_BUTTON =
+  "rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-raised";
+
+function formatStartsIn(startsAt: string, nowMs: number): string {
+  const mins = Math.round((new Date(startsAt).getTime() - nowMs) / 60_000);
+  if (Number.isNaN(mins)) return "starts soon";
+  if (mins < 0) return "has started";
+  if (mins === 0) return "is starting now";
+  return `starts in ${mins} ${mins === 1 ? "minute" : "minutes"}`;
+}
+
+/** Counts down, and goes away by itself once the meeting is over. */
+function ReadyBriefLine({ brief }: { brief: MeetingBrief }) {
+  const { event } = brief;
+  const isRecording = useRecordingStore((s) => s.meetingId !== null);
+  const startRecording = useAppStore((s) => s.startRecording);
+  const openReadyBrief = useAgendaStore((s) => s.openReadyBrief);
+  const dismissReadyBrief = useAgendaStore((s) => s.dismissReadyBrief);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 20_000);
+    return () => window.clearInterval(timer);
+  }, [event.id]);
+
+  const over = now >= new Date(event.ends_at).getTime();
+  useEffect(() => {
+    if (over) dismissReadyBrief(event.id);
+  }, [over, event.id, dismissReadyBrief]);
+
+  return (
+    <div className="flex items-center justify-between gap-3 py-0.5 text-ink">
+      <span className="min-w-0 truncate">
+        {event.title} {formatStartsIn(event.starts_at, now)}
+      </span>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button type="button" onClick={openReadyBrief} className={SMALL_BUTTON}>
+          Open brief
+        </button>
+        {!isRecording ? (
+          <button
+            type="button"
+            onClick={() => void startRecording(null, event.id)}
+            className={SMALL_BUTTON}
+          >
+            Start meeting
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => dismissReadyBrief()}
+          className="rounded-control px-1.5 py-0.5 text-muted hover:text-ink"
+        >
+          Dismiss
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export function InlineStatusBar() {
@@ -20,17 +74,13 @@ export function InlineStatusBar() {
   const secretsStatus = useAppStore((s) => s.secretsStatus);
   const settings = useAppStore((s) => s.settings);
   const openSettings = useAppStore((s) => s.openSettings);
-  const startRecording = useAppStore((s) => s.startRecording);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
 
   const models = useModelStore((s) => s.models);
   const warnings = useRecordingStore((s) => s.warnings);
   const clearWarnings = useRecordingStore((s) => s.clearWarnings);
-  const isRecording = useRecordingStore((s) => s.meetingId !== null);
 
   const readyBrief = useAgendaStore((s) => s.readyBrief);
-  const openReadyBrief = useAgendaStore((s) => s.openReadyBrief);
-  const dismissReadyBrief = useAgendaStore((s) => s.dismissReadyBrief);
 
   const isLocalOnly = settings?.privacy_mode === "local_only";
   const missingDeepgram =
@@ -85,38 +135,7 @@ export function InlineStatusBar() {
         </div>
       ) : null}
 
-      {readyBrief ? (
-        <div className="flex items-center justify-between gap-3 py-0.5 text-ink" role="status">
-          <span>
-            {readyBrief.event.title} {formatStartsIn(readyBrief.event.starts_at)}
-          </span>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={openReadyBrief}
-              className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-raised"
-            >
-              Open brief
-            </button>
-            {!isRecording ? (
-              <button
-                type="button"
-                onClick={() => void startRecording(null, readyBrief.event.id)}
-                className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-raised"
-              >
-                Start meeting
-              </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={dismissReadyBrief}
-              className="rounded-control px-1.5 py-0.5 text-muted hover:text-ink"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      ) : null}
+      {readyBrief ? <ReadyBriefLine brief={readyBrief} /> : null}
 
       {missingDeepgram ? (
         <div className="flex items-center justify-between gap-3 py-0.5 text-muted" role="status">
