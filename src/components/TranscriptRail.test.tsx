@@ -97,7 +97,7 @@ describe("citations", () => {
     });
     render(<MemoryPanel />);
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Open Launch/ }));
+      fireEvent.click(screen.getByRole("link", { name: /Open Launch/ }));
     });
   };
 

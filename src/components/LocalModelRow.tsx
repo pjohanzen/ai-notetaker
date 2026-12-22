@@ -1,7 +1,8 @@
 import type { ModelId, ModelInfo, ModelProgress } from "../types/ipc";
 
+/** Decimal, like the sizes in Finder. */
 function formatMegabytes(bytes: number): number {
-  return Math.max(0, Math.round(bytes / (1024 * 1024)));
+  return Math.max(0, Math.round(bytes / 1_000_000));
 }
 
 interface LocalModelRowProps {

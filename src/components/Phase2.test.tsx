@@ -333,7 +333,7 @@ describe("Phase 2 UI", () => {
     expect(screen.getByText("No embedding model configured.")).toBeTruthy();
     expect(screen.getByText("Nothing relevant was found in your meetings.")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /Launch review @ 00:10/ }));
+    fireEvent.click(screen.getByRole("link", { name: /Launch review @ 00:10/ }));
     await waitFor(() => {
       expect(usePlayerStore.getState().request).toMatchObject({
         meetingId: "m2",
@@ -343,7 +343,7 @@ describe("Phase 2 UI", () => {
     });
     expect(useAppStore.getState().activeRail).toBe("memory");
 
-    fireEvent.click(screen.getByRole("button", { name: /Launch review @ 00:01/ }));
+    fireEvent.keyDown(screen.getByRole("link", { name: /Launch review @ 00:01/ }), { key: "Enter" });
     await waitFor(() => {
       expect(usePlayerStore.getState().request).toMatchObject({
         meetingId: "m2",
@@ -352,7 +352,7 @@ describe("Phase 2 UI", () => {
       });
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Archived sync @ 00:15/ }));
+    fireEvent.click(screen.getByRole("link", { name: /Archived sync @ 00:15/ }));
     await waitFor(() => {
       expect(useAppStore.getState().activeRail).toBe("transcript");
       expect(useTranscriptStore.getState().transcriptNotice).toContain("no longer kept");
@@ -675,12 +675,12 @@ describe("Phase 2 UI", () => {
     rerender(
       <ul>
         <LocalModelRow
-          model={{ ...baseModel, status: { state: "downloading", received_bytes: 31 * 1024 * 1024 } }}
+          model={{ ...baseModel, status: { state: "downloading", received_bytes: 31_000_000 } }}
           progress={{
             id: "whisper_base",
-            received_bytes: 31 * 1024 * 1024,
-            total_bytes: 60 * 1024 * 1024,
-            status: { state: "downloading", received_bytes: 31 * 1024 * 1024 },
+            received_bytes: 31_000_000,
+            total_bytes: 60_000_000,
+            status: { state: "downloading", received_bytes: 31_000_000 },
             message: null,
           }}
           onDownload={onDownload}

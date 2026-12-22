@@ -22,6 +22,7 @@ export function TopBar() {
   const activeRail = useAppStore((s) => s.activeRail);
   const toggleTranscript = useAppStore((s) => s.toggleTranscript);
   const toggleMemory = useAppStore((s) => s.toggleMemory);
+  const transcriptOpen = activeRail === "transcript" && activeMeeting !== null;
   const vaultMissing = useAppStore((s) => s.bootstrapped && s.settings !== null && !s.settings.vault_path);
 
   const recordingMeetingId = useRecordingStore((s) => s.meetingId);
@@ -127,14 +128,16 @@ export function TopBar() {
           </button>
         )}
 
-        <button
-          type="button"
-          disabled={!activeMeeting || isEnhancing || isRecording}
-          onClick={() => activeMeeting && void enhanceNotes(activeMeeting.id)}
-          className="rounded-control border border-line bg-paper px-3 py-1 text-xs text-ink hover:bg-rail disabled:opacity-40"
-        >
-          {isEnhancing ? "Enhancing…" : "Enhance notes"}
-        </button>
+        {isRecording ? null : (
+          <button
+            type="button"
+            disabled={!activeMeeting || isEnhancing}
+            onClick={() => activeMeeting && void enhanceNotes(activeMeeting.id)}
+            className="rounded-control border border-line bg-paper px-3 py-1 text-xs text-ink hover:bg-rail disabled:opacity-40"
+          >
+            {isEnhancing ? "Enhancing…" : "Enhance notes"}
+          </button>
+        )}
 
         <button
           type="button"
@@ -163,10 +166,11 @@ export function TopBar() {
 
         <button
           type="button"
-          aria-pressed={activeRail === "transcript"}
+          aria-pressed={transcriptOpen}
+          disabled={!activeMeeting}
           onClick={toggleTranscript}
-          className={`rounded-control border border-line px-2.5 py-1 text-xs ${
-            activeRail === "transcript" ? "bg-rail text-ink" : "bg-paper text-muted hover:text-ink"
+          className={`rounded-control border border-line px-2.5 py-1 text-xs disabled:opacity-40 ${
+            transcriptOpen ? "bg-rail text-ink" : "bg-paper text-muted hover:text-ink"
           }`}
         >
           Transcript

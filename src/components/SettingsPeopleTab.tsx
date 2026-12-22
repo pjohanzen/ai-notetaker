@@ -118,111 +118,109 @@ export function SettingsPeopleTab() {
                   key={person.id}
                   className="space-y-2 rounded-control border border-line bg-paper p-3"
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      {isRenaming ? (
-                        <div className="flex items-center gap-2">
-                          <label htmlFor={`rename-${person.id}`} className="sr-only">
-                            Rename {person.name}
-                          </label>
-                          <input
-                            id={`rename-${person.id}`}
-                            type="text"
-                            value={renameDraft}
-                            autoFocus
-                            onChange={(e) => setRenameDraft(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                void commitRename(person.id);
-                              } else if (e.key === "Escape") {
-                                setRenamingId(null);
-                              }
-                            }}
-                            className="min-w-0 flex-1 rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink"
-                          />
-                          <button
-                            type="button"
-                            disabled={!renameDraft.trim()}
-                            onClick={() => void commitRename(person.id)}
-                            className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail disabled:opacity-40"
-                          >
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setRenamingId(null)}
-                            className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <p className="truncate text-sm font-medium text-ink">{person.name}</p>
-                      )}
-                      <p className="text-xs tabular-nums text-muted">
-                        {formatMeetingCount(person.meetings)} ·{" "}
-                        {person.voiceprints > 0 ? "Voiceprint stored" : "No voiceprint"}
-                      </p>
-                    </div>
-
-                    {!isRenaming ? (
-                      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                  <div className="space-y-0.5">
+                    {isRenaming ? (
+                      <div className="flex items-center gap-2">
+                        <label htmlFor={`rename-${person.id}`} className="sr-only">
+                          Rename {person.name}
+                        </label>
+                        <input
+                          id={`rename-${person.id}`}
+                          type="text"
+                          value={renameDraft}
+                          autoFocus
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void commitRename(person.id);
+                            } else if (e.key === "Escape") {
+                              setRenamingId(null);
+                            }
+                          }}
+                          className="min-w-0 flex-1 rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink"
+                        />
                         <button
                           type="button"
-                          onClick={() => beginRename(person)}
+                          disabled={!renameDraft.trim()}
+                          onClick={() => void commitRename(person.id)}
+                          className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail disabled:opacity-40"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRenamingId(null)}
                           className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail"
                         >
-                          Rename
+                          Cancel
                         </button>
-                        {otherPeople.length > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => beginMerge(person)}
-                            className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail"
-                          >
-                            Merge into…
-                          </button>
-                        ) : null}
-                        {person.voiceprints > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmDialog({
-                                title: `Delete voiceprint for "${person.name}"?`,
-                                body: "This deletes the stored voiceprint from this Mac. The person stays named on past meetings, but future meetings will not match their voice automatically.",
-                                confirmLabel: "Delete voiceprint",
-                                destructive: true,
-                                onConfirm: async () => {
-                                  await deleteVoiceprints(person.id);
-                                },
-                              })
-                            }
-                            className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-record hover:bg-rail"
-                          >
-                            Delete voiceprint
-                          </button>
-                        ) : null}
+                      </div>
+                    ) : (
+                      <p className="truncate text-sm font-medium text-ink">{person.name}</p>
+                    )}
+                    <p className="text-xs tabular-nums text-muted">
+                      {formatMeetingCount(person.meetings)} ·{" "}
+                      {person.voiceprints > 0 ? "Voiceprint stored" : "No voiceprint"}
+                    </p>
+                  </div>
+
+                  {!isRenaming ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => beginRename(person)}
+                        className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail"
+                      >
+                        Rename
+                      </button>
+                      {otherPeople.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => beginMerge(person)}
+                          className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail"
+                        >
+                          Merge into…
+                        </button>
+                      ) : null}
+                      {person.voiceprints > 0 ? (
                         <button
                           type="button"
                           onClick={() =>
                             setConfirmDialog({
-                              title: `Delete "${person.name}"?`,
-                              body: "This removes this person and any stored voiceprint from this Mac. Their lines in past transcripts return to generic speaker labels.",
-                              confirmLabel: "Delete person",
+                              title: `Delete voiceprint for "${person.name}"?`,
+                              body: "This deletes the stored voiceprint from this Mac. The person stays named on past meetings, but future meetings will not match their voice automatically.",
+                              confirmLabel: "Delete voiceprint",
                               destructive: true,
                               onConfirm: async () => {
-                                await deleteSpeaker(person.id);
+                                await deleteVoiceprints(person.id);
                               },
                             })
                           }
                           className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-record hover:bg-rail"
                         >
-                          Delete person
+                          Delete voiceprint
                         </button>
-                      </div>
-                    ) : null}
-                  </div>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmDialog({
+                            title: `Delete "${person.name}"?`,
+                            body: "This removes this person and any stored voiceprint from this Mac. Their lines in past transcripts return to generic speaker labels.",
+                            confirmLabel: "Delete person",
+                            destructive: true,
+                            onConfirm: async () => {
+                              await deleteSpeaker(person.id);
+                            },
+                          })
+                        }
+                        className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-record hover:bg-rail"
+                      >
+                        Delete person
+                      </button>
+                    </div>
+                  ) : null}
 
                   {isMerging ? (
                     <div className="flex items-center gap-2 pt-1">

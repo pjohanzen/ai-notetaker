@@ -80,7 +80,8 @@ export const TranscriptLine = memo(function TranscriptLine({
 
       {showState && speaker?.state === "suggested" && speaker.speaker_id !== null ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-          <span>Suggested: {speaker.speaker_name}</span>
+          {/* On its own line, so a long name never separates the two buttons. */}
+          <span className="w-full truncate">Suggested: {speaker.speaker_name}</span>
           <button
             type="button"
             onClick={() =>

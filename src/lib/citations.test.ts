@@ -68,7 +68,7 @@ describe("citations", () => {
     expect(doc.querySelector("a")?.getAttribute("href")).toBe("https://example.com");
   });
 
-  it("renders memory citations as buttons, drops unknown markers, escapes hostile titles, and leaves plain [MM:SS] alone", () => {
+  it("renders memory citations as links, drops unknown markers, escapes hostile titles, and leaves plain [MM:SS] alone", () => {
     const html = renderMemoryMarkdown(
       "Agreed in [[0]] and [[1]], ignore [[99]], keep [02:30] plain.",
       [
@@ -93,7 +93,7 @@ describe("citations", () => {
     expect(doc.querySelector("img")).toBeNull();
     expect(html).toContain("&lt;img");
 
-    const buttons = [...doc.querySelectorAll("button.memory-citation")];
+    const buttons = [...doc.querySelectorAll(".memory-citation")];
     expect(buttons).toHaveLength(2);
     expect(buttons[0]?.hasAttribute("onerror")).toBe(false);
     expect(buttons[0]?.getAttribute("data-citation-index")).toBe("0");
@@ -104,5 +104,23 @@ describe("citations", () => {
     expect(doc.querySelector("button.citation")).toBeNull();
     expect(doc.body.textContent).toContain("keep [02:30] plain");
     expect(doc.body.textContent).not.toContain("[[99]]");
+  });
+
+  it("shortens a long meeting title in the citation but not in its label", () => {
+    const title = "Harbour pricing review with Northwind and finance";
+    const html = renderMemoryMarkdown("On hold [[0]].", [
+      {
+        meeting_id: "m1",
+        meeting_title: title,
+        created_at: "2026-01-05T09:00:00Z",
+        start_ms: 22_000,
+        has_audio: true,
+      },
+    ]);
+    const button = new DOMParser()
+      .parseFromString(html, "text/html")
+      .querySelector(".memory-citation");
+    expect(button?.textContent).toBe("[Harbour pricing review with Northwi… @ 00:22]");
+    expect(button?.getAttribute("aria-label")).toBe(`Open ${title} @ 00:22`);
   });
 });

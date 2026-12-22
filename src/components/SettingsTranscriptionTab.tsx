@@ -51,7 +51,7 @@ export function SettingsTranscriptionTab({
               disabled={recording}
               checked={privacyMode === "cloud_fast"}
               onChange={() => onPrivacyModeChange("cloud_fast")}
-              className="mt-0.5"
+              className="mt-1"
             />
             <span>
               <span className="font-medium">Cloud Fast</span>
@@ -68,7 +68,7 @@ export function SettingsTranscriptionTab({
               disabled={recording}
               checked={privacyMode === "local_only"}
               onChange={() => onPrivacyModeChange("local_only")}
-              className="mt-0.5"
+              className="mt-1"
             />
             <span>
               <span className="font-medium">Local-Only Private</span>

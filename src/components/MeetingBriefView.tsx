@@ -1,3 +1,4 @@
+import { commitmentDetails } from "../lib/commitments";
 import { formatEventTime, formatMeetingDate } from "../lib/time";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
@@ -170,9 +171,7 @@ export function MeetingBriefView() {
                         {item.text}
                       </label>
                       <p className="text-xs text-muted">
-                        {item.meeting_title}
-                        {item.owner ? ` · ${item.owner}` : ""}
-                        {item.due_hint ? ` · Due: ${item.due_hint}` : ""}
+                        {commitmentDetails(item)}
                       </p>
                     </div>
                   </li>

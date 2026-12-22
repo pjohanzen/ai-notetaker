@@ -146,6 +146,7 @@ const ALLOWED_TAGS = [
   "th",
   "td",
   "button",
+  "span",
 ];
 
 const ALLOWED_ATTR = [
@@ -157,6 +158,8 @@ const ALLOWED_ATTR = [
   "data-ms",
   "data-citation-index",
   "aria-label",
+  "role",
+  "tabindex",
 ];
 
 /**
@@ -171,6 +174,15 @@ export function renderEnhancedMarkdown(markdown: string): string {
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
   });
+}
+
+const MAX_CITED_TITLE = 36;
+
+/** Keeps a citation shorter than what it supports. Its label still says the whole title. */
+function shortTitle(title: string): string {
+  const letters = [...title];
+  if (letters.length <= MAX_CITED_TITLE) return title;
+  return `${letters.slice(0, MAX_CITED_TITLE - 1).join("").trimEnd()}…`;
 }
 
 const MEMORY_MARKER_RE = /\[\[(\d+)\]\]/g;
@@ -190,9 +202,10 @@ function replaceMemoryMarkers(rawText: string, citations: MemoryCitation[]): str
     if (citation) {
       const timeSuffix =
         citation.start_ms !== null ? ` @ ${formatTimestamp(citation.start_ms)}` : "";
-      const display = `[${citation.meeting_title}${timeSuffix}]`;
+      const display = `[${shortTitle(citation.meeting_title)}${timeSuffix}]`;
       const aria = `Open ${citation.meeting_title}${timeSuffix}`;
-      out += `<button type="button" class="memory-citation" data-citation-index="${index}" aria-label="${escapeHtml(aria)}">${escapeHtml(display)}</button>`;
+      // Not a <button>: WebKit lays one out as a box, which breaks the sentence around it.
+      out += `<span role="link" tabindex="0" class="memory-citation" data-citation-index="${index}" aria-label="${escapeHtml(aria)}">${escapeHtml(display)}</span>`;
     }
     cursor = match.index + match[0].length;
   }
@@ -203,7 +216,7 @@ function replaceMemoryMarkers(rawText: string, citations: MemoryCitation[]): str
 }
 
 /**
- * Renders a memory answer to sanitised HTML. `[[n]]` becomes a button pointing to
+ * Renders a memory answer to sanitised HTML. `[[n]]` becomes a link pointing to
  * `citations[n]`; unknown markers disappear; plain `[MM:SS]` stays plain text.
  */
 export function renderMemoryMarkdown(markdown: string, citations: MemoryCitation[]): string {

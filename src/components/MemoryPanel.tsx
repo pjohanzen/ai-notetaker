@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { renderMemoryMarkdown } from "../lib/citations";
+import { commitmentDetails } from "../lib/commitments";
 import { useAppStore } from "../stores/appStore";
 import { useMemoryStore, type MemoryMessage } from "../stores/memoryStore";
 import { usePlayerStore } from "../stores/playerStore";
@@ -41,32 +42,27 @@ function MemoryAnswerBody({
     return <p className="text-sm text-muted">{answer.text}</p>;
   }
 
-  const handleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+  const open = (event: React.SyntheticEvent<HTMLDivElement>) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
 
-    const anchor = target.closest("a");
-    if (anchor) {
+    if (target.closest("a")) {
       event.preventDefault();
       return;
     }
 
-    const btn = target.closest("button.memory-citation");
-    if (btn instanceof HTMLButtonElement) {
-      const idxRaw = btn.getAttribute("data-citation-index");
-      if (idxRaw === null) return;
-      const idx = Number.parseInt(idxRaw, 10);
-      const citation = Number.isSafeInteger(idx) ? answer.citations[idx] : undefined;
-      if (citation) {
-        onCitationClick(citation);
-      }
-    }
+    const index = target.closest(".memory-citation")?.getAttribute("data-citation-index");
+    const citation = index ? answer.citations[Number.parseInt(index, 10)] : undefined;
+    if (citation) onCitationClick(citation);
   };
 
   return (
     <div
-      onClick={handleClick}
-      className="font-notes text-sm text-ink [&_a]:underline [&_a]:text-ink [&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-3 [&_blockquote]:text-muted [&_button.memory-citation]:mx-0.5 [&_button.memory-citation]:rounded-control [&_button.memory-citation]:px-1 [&_button.memory-citation]:font-ui [&_button.memory-citation]:text-xs [&_button.memory-citation]:tabular-nums [&_button.memory-citation]:text-others [&_button.memory-citation]:hover:underline [&_code]:rounded-control [&_code]:bg-paper [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_li]:my-0.5 [&_ol]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1.5 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-line [&_pre]:bg-paper [&_pre]:p-2 [&_strong]:font-semibold [&_ul]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5"
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") open(event);
+      }}
+      className="font-notes text-sm text-ink [&_a]:underline [&_a]:text-ink [&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-3 [&_blockquote]:text-muted [&_.memory-citation]:rounded-control [&_.memory-citation]:font-ui [&_.memory-citation]:text-xs [&_.memory-citation]:tabular-nums [&_.memory-citation]:text-others [&_.memory-citation]:hover:underline [&_code]:rounded-control [&_code]:bg-paper [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_li]:my-0.5 [&_ol]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1.5 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-line [&_pre]:bg-paper [&_pre]:p-2 [&_strong]:font-semibold [&_ul]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5"
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
@@ -207,8 +203,7 @@ export function MemoryPanel() {
                         onClick={() => void selectMeeting(item.meeting_id, item.timestamp_ms)}
                         className="block max-w-full truncate text-left text-xs text-muted hover:text-ink"
                       >
-                        {item.meeting_title}
-                        {item.due_hint ? ` · Due: ${item.due_hint}` : ""}
+                        {commitmentDetails(item)}
                       </button>
                     </div>
                   </li>

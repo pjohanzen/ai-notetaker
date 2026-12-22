@@ -71,6 +71,11 @@
     overflow: hidden;
   }
 
+  /* By default a fieldset never gets narrower than its content, which then spills out. */
+  fieldset {
+    min-width: 0;
+  }
+
   button:not(:disabled) {
     cursor: default;
   }
