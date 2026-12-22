@@ -1,0 +1,610 @@
+//! SQLite connection setup, schema migrations, settings persistence, and row helpers.
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::contracts::{
+    AnchorDraft, AppError, AppResult, AudioRetention, LlmProviderKind, Meeting, MeetingStatus,
+    NoteAnchor, SegmentDraft, Settings, Track, TranscriptSegment,
+};
+
+const SCHEMA_VERSION: i64 = 1;
+const MIGRATION_0001: &str = include_str!("../../migrations/0001_init.sql");
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Negative value sets the page cache in KiB (~2 MiB).
+const CACHE_SIZE_KIB: i64 = -2048;
+
+const KEY_VAULT_PATH: &str = "vault_path";
+const KEY_STT_MODEL: &str = "stt_model";
+const KEY_LLM_PROVIDER: &str = "llm_provider";
+const KEY_LLM_BASE_URL: &str = "llm_base_url";
+const KEY_LLM_MODEL: &str = "llm_model";
+const KEY_AUDIO_RETENTION: &str = "audio_retention";
+
+pub(crate) fn storage_err(err: impl std::fmt::Display) -> AppError {
+    AppError::Storage(err.to_string())
+}
+
+pub(crate) fn open_and_migrate(db_path: &Path) -> AppResult<Connection> {
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            AppError::Storage(format!(
+                "Could not create database folder {}: {e}",
+                parent.display()
+            ))
+        })?;
+    }
+
+    let mut conn = Connection::open(db_path)
+        .map_err(|e| AppError::Storage(format!("Could not open {}: {e}", db_path.display())))?;
+
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(storage_err)?;
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(storage_err)?;
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(storage_err)?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(storage_err)?;
+    conn.pragma_update(None, "cache_size", CACHE_SIZE_KIB)
+        .map_err(storage_err)?;
+
+    let tx = conn.transaction().map_err(storage_err)?;
+    let version: i64 = tx
+        .pragma_query_one(None, "user_version")
+        .map_err(storage_err)?;
+
+    if version > SCHEMA_VERSION {
+        return Err(AppError::Storage(format!(
+            "Database schema version {version} is newer than this app supports ({SCHEMA_VERSION})."
+        )));
+    }
+    if version < 1 {
+        tx.execute_batch(MIGRATION_0001).map_err(storage_err)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(storage_err)?;
+    }
+    tx.commit().map_err(storage_err)?;
+
+    Ok(conn)
+}
+
+// ---------------------------------------------------------------- enums
+
+pub(crate) fn status_to_str(status: MeetingStatus) -> &'static str {
+    match status {
+        MeetingStatus::Recording => "recording",
+        MeetingStatus::Processing => "processing",
+        MeetingStatus::Ready => "ready",
+        MeetingStatus::Failed => "failed",
+    }
+}
+
+pub(crate) fn status_from_str(value: &str) -> AppResult<MeetingStatus> {
+    match value {
+        "recording" => Ok(MeetingStatus::Recording),
+        "processing" => Ok(MeetingStatus::Processing),
+        "ready" => Ok(MeetingStatus::Ready),
+        "failed" => Ok(MeetingStatus::Failed),
+        other => Err(AppError::Storage(format!(
+            "Unknown meeting status in database: {other}"
+        ))),
+    }
+}
+
+fn track_to_str(track: Track) -> &'static str {
+    match track {
+        Track::Me => "me",
+        Track::Others => "others",
+    }
+}
+
+fn track_from_str(value: &str) -> AppResult<Track> {
+    match value {
+        "me" => Ok(Track::Me),
+        "others" => Ok(Track::Others),
+        other => Err(AppError::Storage(format!(
+            "Unknown transcript track in database: {other}"
+        ))),
+    }
+}
+
+fn provider_to_str(provider: LlmProviderKind) -> &'static str {
+    match provider {
+        LlmProviderKind::Anthropic => "anthropic",
+        LlmProviderKind::OpenaiCompatible => "openai_compatible",
+        LlmProviderKind::Ollama => "ollama",
+    }
+}
+
+fn provider_from_str(value: &str) -> Option<LlmProviderKind> {
+    match value {
+        "anthropic" => Some(LlmProviderKind::Anthropic),
+        "openai_compatible" => Some(LlmProviderKind::OpenaiCompatible),
+        "ollama" => Some(LlmProviderKind::Ollama),
+        _ => None,
+    }
+}
+
+fn retention_to_str(retention: AudioRetention) -> &'static str {
+    match retention {
+        AudioRetention::Days7 => "days_7",
+        AudioRetention::Days14 => "days_14",
+        AudioRetention::Days30 => "days_30",
+        AudioRetention::AfterEnhancement => "after_enhancement",
+    }
+}
+
+fn retention_from_str(value: &str) -> Option<AudioRetention> {
+    match value {
+        "days_7" => Some(AudioRetention::Days7),
+        "days_14" => Some(AudioRetention::Days14),
+        "days_30" => Some(AudioRetention::Days30),
+        "after_enhancement" => Some(AudioRetention::AfterEnhancement),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------- settings
+
+pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
+    let mut settings = Settings::default();
+    let mut stmt = conn
+        .prepare_cached("SELECT key, value FROM settings")
+        .map_err(storage_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(storage_err)?;
+
+    for row in rows {
+        let (key, value) = row.map_err(storage_err)?;
+        match key.as_str() {
+            KEY_VAULT_PATH => {
+                if !value.trim().is_empty() {
+                    settings.vault_path = Some(value);
+                }
+            }
+            KEY_STT_MODEL => {
+                if !value.trim().is_empty() {
+                    settings.stt_model = value;
+                }
+            }
+            KEY_LLM_PROVIDER => {
+                if let Some(provider) = provider_from_str(value.trim()) {
+                    settings.llm_provider = provider;
+                }
+            }
+            KEY_LLM_BASE_URL => {
+                if !value.trim().is_empty() {
+                    settings.llm_base_url = Some(value);
+                }
+            }
+            KEY_LLM_MODEL => settings.llm_model = value,
+            KEY_AUDIO_RETENTION => {
+                if let Some(retention) = retention_from_str(value.trim()) {
+                    settings.audio_retention = retention;
+                }
+            }
+            // Unknown keys are ignored so older/newer versions stay compatible.
+            _ => {}
+        }
+    }
+    Ok(settings)
+}
+
+pub(crate) fn normalize_and_validate_settings(settings: &Settings) -> AppResult<Settings> {
+    let vault_path = match settings.vault_path.as_deref() {
+        None => None,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(AppError::InvalidInput("Vault path cannot be empty.".into()));
+            }
+            let path = Path::new(trimmed);
+            if !path.is_absolute() {
+                return Err(AppError::InvalidInput(format!(
+                    "Vault path must be absolute: {trimmed}"
+                )));
+            }
+            if !path.is_dir() {
+                return Err(AppError::VaultMissing(format!(
+                    "Vault folder does not exist: {trimmed}"
+                )));
+            }
+            Some(trimmed.to_string())
+        }
+    };
+
+    let stt_model = {
+        let trimmed = settings.stt_model.trim();
+        if trimmed.is_empty() {
+            Settings::default().stt_model
+        } else {
+            trimmed.to_string()
+        }
+    };
+
+    let llm_base_url = settings
+        .llm_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let llm_model = settings.llm_model.trim().to_string();
+
+    Ok(Settings {
+        vault_path,
+        stt_model,
+        llm_provider: settings.llm_provider,
+        llm_base_url,
+        llm_model,
+        audio_retention: settings.audio_retention,
+    })
+}
+
+pub(crate) fn write_settings(conn: &mut Connection, settings: &Settings) -> AppResult<()> {
+    let tx = conn.transaction().map_err(storage_err)?;
+    set_or_delete(&tx, KEY_VAULT_PATH, settings.vault_path.as_deref())?;
+    set_or_delete(&tx, KEY_STT_MODEL, Some(&settings.stt_model))?;
+    set_or_delete(
+        &tx,
+        KEY_LLM_PROVIDER,
+        Some(provider_to_str(settings.llm_provider)),
+    )?;
+    set_or_delete(&tx, KEY_LLM_BASE_URL, settings.llm_base_url.as_deref())?;
+    set_or_delete(&tx, KEY_LLM_MODEL, Some(&settings.llm_model))?;
+    set_or_delete(
+        &tx,
+        KEY_AUDIO_RETENTION,
+        Some(retention_to_str(settings.audio_retention)),
+    )?;
+    tx.commit().map_err(storage_err)?;
+    Ok(())
+}
+
+fn set_or_delete(tx: &Transaction<'_>, key: &str, value: Option<&str>) -> AppResult<()> {
+    match value {
+        Some(val) => {
+            tx.prepare_cached(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .map_err(storage_err)?
+            .execute(params![key, val])
+            .map_err(storage_err)?;
+        }
+        None => {
+            tx.prepare_cached("DELETE FROM settings WHERE key = ?1")
+                .map_err(storage_err)?
+                .execute(params![key])
+                .map_err(storage_err)?;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- meetings
+
+fn meeting_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Meeting> {
+    let duration_i64: i64 = row.get(3)?;
+    let status_str: String = row.get(6)?;
+    let status = status_from_str(&status_str).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            6,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                e.to_string(),
+            )),
+        )
+    })?;
+    Ok(Meeting {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        created_at: row.get(2)?,
+        duration_sec: u32::try_from(duration_i64).unwrap_or(0),
+        audio_path: row.get(4)?,
+        audio_expires_at: row.get(5)?,
+        status,
+        vault_path: row.get(7)?,
+    })
+}
+
+pub(crate) fn get_meeting(conn: &Connection, id: &str) -> AppResult<Meeting> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path
+             FROM meetings WHERE id = ?1",
+        )
+        .map_err(storage_err)?;
+    stmt.query_row(params![id], meeting_from_row)
+        .optional()
+        .map_err(storage_err)?
+        .ok_or_else(|| AppError::NotFound(format!("Meeting not found: {id}")))
+}
+
+pub(crate) fn list_meetings(conn: &Connection) -> AppResult<Vec<Meeting>> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path
+             FROM meetings ORDER BY created_at DESC, id DESC",
+        )
+        .map_err(storage_err)?;
+    let rows = stmt.query_map([], meeting_from_row).map_err(storage_err)?;
+    let mut meetings = Vec::new();
+    for row in rows {
+        meetings.push(row.map_err(storage_err)?);
+    }
+    Ok(meetings)
+}
+
+pub(crate) fn insert_meeting(conn: &Connection, meeting: &Meeting) -> AppResult<()> {
+    conn.prepare_cached(
+        "INSERT INTO meetings
+            (id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )
+    .map_err(storage_err)?
+    .execute(params![
+        meeting.id,
+        meeting.title,
+        meeting.created_at,
+        i64::from(meeting.duration_sec),
+        meeting.audio_path,
+        meeting.audio_expires_at,
+        status_to_str(meeting.status),
+        meeting.vault_path,
+    ])
+    .map_err(storage_err)?;
+    Ok(())
+}
+
+pub(crate) fn update_meeting_metadata(conn: &Connection, meeting: &Meeting) -> AppResult<()> {
+    let changed = conn
+        .prepare_cached(
+            "UPDATE meetings
+             SET title = ?2, duration_sec = ?3, audio_path = ?4, audio_expires_at = ?5, status = ?6
+             WHERE id = ?1",
+        )
+        .map_err(storage_err)?
+        .execute(params![
+            meeting.id,
+            meeting.title,
+            i64::from(meeting.duration_sec),
+            meeting.audio_path,
+            meeting.audio_expires_at,
+            status_to_str(meeting.status),
+        ])
+        .map_err(storage_err)?;
+    if changed == 0 {
+        return Err(AppError::NotFound(format!(
+            "Meeting not found: {}",
+            meeting.id
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_meeting_row(conn: &Connection, id: &str) -> AppResult<()> {
+    let changed = conn
+        .prepare_cached("DELETE FROM meetings WHERE id = ?1")
+        .map_err(storage_err)?
+        .execute(params![id])
+        .map_err(storage_err)?;
+    if changed == 0 {
+        return Err(AppError::NotFound(format!("Meeting not found: {id}")));
+    }
+    Ok(())
+}
+
+pub(crate) fn list_with_audio_expiry(conn: &Connection) -> AppResult<Vec<Meeting>> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path
+             FROM meetings WHERE audio_expires_at IS NOT NULL",
+        )
+        .map_err(storage_err)?;
+    let rows = stmt.query_map([], meeting_from_row).map_err(storage_err)?;
+    let mut meetings = Vec::new();
+    for row in rows {
+        meetings.push(row.map_err(storage_err)?);
+    }
+    Ok(meetings)
+}
+
+pub(crate) fn list_interrupted_meetings(conn: &Connection) -> AppResult<Vec<Meeting>> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path
+             FROM meetings WHERE status IN ('recording', 'processing')",
+        )
+        .map_err(storage_err)?;
+    let rows = stmt.query_map([], meeting_from_row).map_err(storage_err)?;
+    let mut meetings = Vec::new();
+    for row in rows {
+        meetings.push(row.map_err(storage_err)?);
+    }
+    Ok(meetings)
+}
+
+// ---------------------------------------------------------------- segments & anchors
+
+pub(crate) fn list_segments(
+    conn: &Connection,
+    meeting_id: &str,
+) -> AppResult<Vec<TranscriptSegment>> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, meeting_id, track, speaker_label, start_ms, end_ms, text, is_final
+             FROM transcript_segments
+             WHERE meeting_id = ?1
+             ORDER BY start_ms ASC, rowid ASC",
+        )
+        .map_err(storage_err)?;
+    let rows = stmt
+        .query_map(params![meeting_id], |row| {
+            let track_str: String = row.get(2)?;
+            let track = track_from_str(&track_str).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    2,
+                    rusqlite::types::Type::Text,
+                    Box::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        e.to_string(),
+                    )),
+                )
+            })?;
+            let is_final_i64: i64 = row.get(7)?;
+            Ok(TranscriptSegment {
+                id: row.get(0)?,
+                meeting_id: row.get(1)?,
+                track,
+                speaker_label: row.get(3)?,
+                start_ms: row.get(4)?,
+                end_ms: row.get(5)?,
+                text: row.get(6)?,
+                is_final: is_final_i64 != 0,
+            })
+        })
+        .map_err(storage_err)?;
+    let mut segments = Vec::new();
+    for row in rows {
+        segments.push(row.map_err(storage_err)?);
+    }
+    Ok(segments)
+}
+
+pub(crate) fn insert_segments(
+    conn: &mut Connection,
+    meeting_id: &str,
+    drafts: &[SegmentDraft],
+) -> AppResult<Vec<TranscriptSegment>> {
+    if drafts.iter().any(|draft| !draft.is_final) {
+        return Err(AppError::InvalidInput(
+            "Only final transcript segments can be stored.".into(),
+        ));
+    }
+    // Verify meeting exists before inserting.
+    let _ = get_meeting(conn, meeting_id)?;
+    if drafts.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let tx = conn.transaction().map_err(storage_err)?;
+    let mut stored = Vec::with_capacity(drafts.len());
+    {
+        let mut stmt = tx
+            .prepare_cached(
+                "INSERT INTO transcript_segments
+                    (id, meeting_id, track, speaker_label, start_ms, end_ms, text, is_final)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
+            )
+            .map_err(storage_err)?;
+        for draft in drafts {
+            let id = uuid::Uuid::new_v4().to_string();
+            stmt.execute(params![
+                id,
+                meeting_id,
+                track_to_str(draft.track),
+                draft.speaker_label,
+                draft.start_ms,
+                draft.end_ms,
+                draft.text,
+            ])
+            .map_err(storage_err)?;
+            stored.push(TranscriptSegment {
+                id,
+                meeting_id: meeting_id.to_string(),
+                track: draft.track,
+                speaker_label: draft.speaker_label.clone(),
+                start_ms: draft.start_ms,
+                end_ms: draft.end_ms,
+                text: draft.text.clone(),
+                is_final: true,
+            });
+        }
+    }
+    tx.commit().map_err(storage_err)?;
+    Ok(stored)
+}
+
+pub(crate) fn list_anchors(conn: &Connection, meeting_id: &str) -> AppResult<Vec<NoteAnchor>> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, meeting_id, line_index, timestamp_ms
+             FROM note_anchors
+             WHERE meeting_id = ?1
+             ORDER BY line_index ASC",
+        )
+        .map_err(storage_err)?;
+    let rows = stmt
+        .query_map(params![meeting_id], |row| {
+            let line_i64: i64 = row.get(2)?;
+            Ok(NoteAnchor {
+                id: row.get(0)?,
+                meeting_id: row.get(1)?,
+                line_index: u32::try_from(line_i64).unwrap_or(0),
+                timestamp_ms: row.get(3)?,
+            })
+        })
+        .map_err(storage_err)?;
+    let mut anchors = Vec::new();
+    for row in rows {
+        anchors.push(row.map_err(storage_err)?);
+    }
+    Ok(anchors)
+}
+
+pub(crate) fn validate_anchors(anchors: &[AnchorDraft]) -> AppResult<()> {
+    let mut seen = std::collections::HashSet::with_capacity(anchors.len());
+    for anchor in anchors {
+        if anchor.timestamp_ms < 0 {
+            return Err(AppError::InvalidInput(format!(
+                "Anchor timestamp must be non-negative (line {}).",
+                anchor.line_index
+            )));
+        }
+        if !seen.insert(anchor.line_index) {
+            return Err(AppError::InvalidInput(format!(
+                "Duplicate anchor for line {}.",
+                anchor.line_index
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn replace_anchors_tx(
+    tx: &Transaction<'_>,
+    meeting_id: &str,
+    anchors: &[AnchorDraft],
+) -> AppResult<()> {
+    tx.prepare_cached("DELETE FROM note_anchors WHERE meeting_id = ?1")
+        .map_err(storage_err)?
+        .execute(params![meeting_id])
+        .map_err(storage_err)?;
+
+    let mut stmt = tx
+        .prepare_cached(
+            "INSERT INTO note_anchors (id, meeting_id, line_index, timestamp_ms)
+             VALUES (?1, ?2, ?3, ?4)",
+        )
+        .map_err(storage_err)?;
+    for anchor in anchors {
+        let id = uuid::Uuid::new_v4().to_string();
+        stmt.execute(params![
+            id,
+            meeting_id,
+            i64::from(anchor.line_index),
+            anchor.timestamp_ms,
+        ])
+        .map_err(storage_err)?;
+    }
+    Ok(())
+}

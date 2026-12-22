@@ -1,127 +1,378 @@
 //! Vault files, the SQLite index, and recording retention. Owned by `storage-vault`.
 //!
-//! The public signatures below are the contract. Bodies returning `NotImplemented` are
-//! the Wave 0 baseline: they fail loudly and never return invented data.
+//! The public signatures below are the contract.
 
-use std::path::Path;
+mod db;
+mod retention;
+mod search;
+mod vault;
 
-use chrono::{DateTime, Utc};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use chrono::{DateTime, Local, SecondsFormat, Utc};
+use rusqlite::Connection;
 
 use crate::contracts::{
     AnchorDraft, AppError, AppResult, Meeting, MeetingDetail, MeetingStatus, SearchHit,
     SegmentDraft, Settings, TranscriptSegment,
 };
 
-pub struct Store {}
+use retention::TrashFn;
 
-fn todo<T>(what: &str) -> AppResult<T> {
-    Err(AppError::NotImplemented(format!("storage: {what}")))
+pub struct Store {
+    conn: Mutex<Connection>,
+    audio_dir: PathBuf,
+    trash: TrashFn,
 }
 
 impl Store {
     /// Open or create the database, apply migrations, and remember where recordings live.
-    pub fn open(_db_path: &Path, _audio_dir: &Path) -> AppResult<Self> {
-        Ok(Self {})
+    pub fn open(db_path: &Path, audio_dir: &Path) -> AppResult<Self> {
+        Self::open_with_trasher(db_path, audio_dir, Box::new(retention::trash_file))
+    }
+
+    pub(crate) fn open_with_trasher(
+        db_path: &Path,
+        audio_dir: &Path,
+        trash: TrashFn,
+    ) -> AppResult<Self> {
+        let conn = db::open_and_migrate(db_path)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            audio_dir: audio_dir.to_path_buf(),
+            trash,
+        })
+    }
+
+    fn lock_conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn settings(&self) -> AppResult<Settings> {
-        todo("settings")
+        let conn = self.lock_conn();
+        db::read_settings(&conn)
     }
 
     /// Validates the vault folder. Returns what was stored.
-    pub fn save_settings(&self, _settings: &Settings) -> AppResult<Settings> {
-        todo("save_settings")
+    pub fn save_settings(&self, settings: &Settings) -> AppResult<Settings> {
+        let validated = db::normalize_and_validate_settings(settings)?;
+        let mut conn = self.lock_conn();
+        db::write_settings(&mut conn, &validated)?;
+        Ok(validated)
     }
 
     /// Creates the row and the `.md` file. `VaultMissing` when no vault is chosen.
     /// A missing title becomes one based on the local date and time.
-    pub fn create_meeting(
-        &self,
-        _title: Option<&str>,
-        _status: MeetingStatus,
-    ) -> AppResult<Meeting> {
-        todo("create_meeting")
+    pub fn create_meeting(&self, title: Option<&str>, status: MeetingStatus) -> AppResult<Meeting> {
+        let conn = self.lock_conn();
+        let settings = db::read_settings(&conn)?;
+        let vault_path_str = settings.vault_path.ok_or_else(|| {
+            AppError::VaultMissing(
+                "Choose a vault folder in Settings before creating meetings.".into(),
+            )
+        })?;
+        let vault_dir = Path::new(&vault_path_str);
+        if !vault_dir.is_dir() {
+            return Err(AppError::VaultMissing(format!(
+                "Vault folder does not exist: {vault_path_str}"
+            )));
+        }
+
+        let now_utc = Utc::now();
+        let now_local: DateTime<Local> = now_utc.with_timezone(&Local);
+        let created_at = now_utc.to_rfc3339_opts(SecondsFormat::Secs, true);
+
+        let resolved_title = title
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("Meeting {}", now_local.format("%Y-%m-%d %H:%M")));
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut meeting = Meeting {
+            id: id.clone(),
+            title: resolved_title,
+            created_at,
+            duration_sec: 0,
+            audio_path: None,
+            audio_expires_at: None,
+            status,
+            vault_path: String::new(),
+        };
+
+        let file_path = vault::create_meeting_file(vault_dir, now_local, &meeting)?;
+        meeting.vault_path = file_path.to_string_lossy().into_owned();
+
+        if let Err(err) = db::insert_meeting(&conn, &meeting) {
+            let _ = std::fs::remove_file(&file_path);
+            return Err(err);
+        }
+        if let Err(err) = search::upsert_notes_fts(&conn, &meeting.id, &meeting.title, "", None) {
+            let _ = db::delete_meeting_row(&conn, &meeting.id);
+            let _ = std::fs::remove_file(&file_path);
+            return Err(err);
+        }
+
+        Ok(meeting)
     }
 
     /// Newest first.
     pub fn list_meetings(&self) -> AppResult<Vec<Meeting>> {
-        todo("list_meetings")
+        let conn = self.lock_conn();
+        db::list_meetings(&conn)
     }
 
     /// Note text is read from the `.md` file, so edits made in other apps show up.
-    pub fn meeting(&self, _id: &str) -> AppResult<MeetingDetail> {
-        todo("meeting")
+    pub fn meeting(&self, id: &str) -> AppResult<MeetingDetail> {
+        let conn = self.lock_conn();
+        let meeting = db::get_meeting(&conn, id)?;
+        let doc = vault::read_doc(Path::new(&meeting.vault_path))?;
+
+        search::refresh_notes_fts_if_changed(
+            &conn,
+            &meeting.id,
+            &meeting.title,
+            &doc.raw_notes,
+            doc.enhanced_notes.as_deref(),
+        )?;
+
+        let segments = db::list_segments(&conn, &meeting.id)?;
+        let anchors = db::list_anchors(&conn, &meeting.id)?;
+
+        Ok(MeetingDetail {
+            meeting,
+            raw_notes: doc.raw_notes,
+            enhanced_notes: doc.enhanced_notes,
+            segments,
+            anchors,
+        })
     }
 
     /// Changes the title only; the file keeps its name so links to it survive.
-    pub fn rename_meeting(&self, _id: &str, _title: &str) -> AppResult<Meeting> {
-        todo("rename_meeting")
+    pub fn rename_meeting(&self, id: &str, title: &str) -> AppResult<Meeting> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::InvalidInput("Title cannot be empty.".into()));
+        }
+
+        let conn = self.lock_conn();
+        let mut meeting = db::get_meeting(&conn, id)?;
+        let path = Path::new(&meeting.vault_path);
+        let doc = vault::read_doc(path)?;
+
+        meeting.title = trimmed.to_string();
+        vault::sync_frontmatter_file(path, &meeting)?;
+        db::update_meeting_metadata(&conn, &meeting)?;
+        search::upsert_notes_fts(
+            &conn,
+            &meeting.id,
+            &meeting.title,
+            &doc.raw_notes,
+            doc.enhanced_notes.as_deref(),
+        )?;
+        Ok(meeting)
     }
 
-    pub fn set_status(&self, _id: &str, _status: MeetingStatus) -> AppResult<Meeting> {
-        todo("set_status")
+    pub fn set_status(&self, id: &str, status: MeetingStatus) -> AppResult<Meeting> {
+        let conn = self.lock_conn();
+        let mut meeting = db::get_meeting(&conn, id)?;
+        meeting.status = status;
+        vault::sync_frontmatter_file(Path::new(&meeting.vault_path), &meeting)?;
+        db::update_meeting_metadata(&conn, &meeting)?;
+        Ok(meeting)
     }
 
     /// Marks the meeting `Ready` and sets the audio expiry from the current retention
     /// setting (`None` for `AfterEnhancement`).
     pub fn finish_meeting(
         &self,
-        _id: &str,
-        _duration_sec: u32,
-        _audio_path: Option<&Path>,
+        id: &str,
+        duration_sec: u32,
+        audio_path: Option<&Path>,
     ) -> AppResult<Meeting> {
-        todo("finish_meeting")
+        let conn = self.lock_conn();
+        let mut meeting = db::get_meeting(&conn, id)?;
+        let settings = db::read_settings(&conn)?;
+
+        meeting.status = MeetingStatus::Ready;
+        meeting.duration_sec = duration_sec;
+        meeting.audio_path = audio_path.map(|p| p.to_string_lossy().into_owned());
+        meeting.audio_expires_at = match meeting.audio_path {
+            Some(_) => retention::compute_expiry(Utc::now(), settings.audio_retention),
+            None => None,
+        };
+
+        vault::sync_frontmatter_file(Path::new(&meeting.vault_path), &meeting)?;
+        db::update_meeting_metadata(&conn, &meeting)?;
+        Ok(meeting)
     }
 
     /// Replaces the raw notes and all anchors together. Never touches enhanced notes.
     pub fn save_raw_notes(
         &self,
-        _id: &str,
-        _raw_notes: &str,
-        _anchors: &[AnchorDraft],
+        id: &str,
+        raw_notes: &str,
+        anchors: &[AnchorDraft],
     ) -> AppResult<()> {
-        todo("save_raw_notes")
+        db::validate_anchors(anchors)?;
+
+        let mut conn = self.lock_conn();
+        let meeting = db::get_meeting(&conn, id)?;
+        let path = Path::new(&meeting.vault_path);
+        let mut doc = vault::read_doc(path)?;
+
+        doc.sync_metadata(&meeting);
+        doc.set_raw_notes(raw_notes);
+        vault::write_doc(path, &doc)?;
+
+        let tx = conn.transaction().map_err(db::storage_err)?;
+        db::replace_anchors_tx(&tx, id, anchors)?;
+        search::upsert_notes_fts_tx(
+            &tx,
+            &meeting.id,
+            &meeting.title,
+            raw_notes,
+            doc.enhanced_notes.as_deref(),
+        )?;
+        tx.commit().map_err(db::storage_err)?;
+        Ok(())
     }
 
     /// Replaces the enhanced notes. Never touches raw notes or anchors.
-    pub fn save_enhanced_notes(&self, _id: &str, _enhanced_notes: &str) -> AppResult<()> {
-        todo("save_enhanced_notes")
+    pub fn save_enhanced_notes(&self, id: &str, enhanced_notes: &str) -> AppResult<()> {
+        let conn = self.lock_conn();
+        let meeting = db::get_meeting(&conn, id)?;
+        let path = Path::new(&meeting.vault_path);
+        let mut doc = vault::read_doc(path)?;
+
+        doc.sync_metadata(&meeting);
+        doc.set_enhanced_notes(enhanced_notes);
+        vault::write_doc(path, &doc)?;
+
+        search::upsert_notes_fts(
+            &conn,
+            &meeting.id,
+            &meeting.title,
+            &doc.raw_notes,
+            Some(enhanced_notes),
+        )?;
+        Ok(())
     }
 
     /// Stores final segments; interim ones are rejected as `InvalidInput`.
     pub fn insert_segments(
         &self,
-        _meeting_id: &str,
-        _segments: &[SegmentDraft],
+        meeting_id: &str,
+        segments: &[SegmentDraft],
     ) -> AppResult<Vec<TranscriptSegment>> {
-        todo("insert_segments")
+        let mut conn = self.lock_conn();
+        db::insert_segments(&mut conn, meeting_id, segments)
     }
 
     /// Prefix search over titles, notes and transcripts. Any user input is safe,
     /// including FTS5 operators and unbalanced quotes. Blank input returns nothing.
-    pub fn search(&self, _query: &str, _limit: u32) -> AppResult<Vec<SearchHit>> {
-        todo("search")
+    pub fn search(&self, query: &str, limit: u32) -> AppResult<Vec<SearchHit>> {
+        let conn = self.lock_conn();
+        search::search(&conn, query, limit)
     }
 
     /// Deletes the recording and clears `audio_path` and `audio_expires_at`. Only ever
     /// deletes a file inside the audio directory.
-    pub fn purge_audio(&self, _id: &str) -> AppResult<Meeting> {
-        todo("purge_audio")
+    pub fn purge_audio(&self, id: &str) -> AppResult<Meeting> {
+        let conn = self.lock_conn();
+        let mut meeting = db::get_meeting(&conn, id)?;
+        self.purge_meeting_audio(&conn, &mut meeting, true)?;
+        Ok(meeting)
     }
 
     /// Purges recordings whose expiry is at or before `now`. Returns how many.
-    pub fn purge_expired_audio(&self, _now: DateTime<Utc>) -> AppResult<u32> {
-        todo("purge_expired_audio")
+    pub fn purge_expired_audio(&self, now: DateTime<Utc>) -> AppResult<u32> {
+        let conn = self.lock_conn();
+        let candidates = db::list_with_audio_expiry(&conn)?;
+        let mut purged: u32 = 0;
+
+        for mut meeting in candidates {
+            let Some(ref expires_at) = meeting.audio_expires_at else {
+                continue;
+            };
+            if retention::is_expired(expires_at, now)? {
+                self.purge_meeting_audio(&conn, &mut meeting, false)?;
+                purged = purged.saturating_add(1);
+            }
+        }
+        Ok(purged)
+    }
+
+    fn purge_meeting_audio(
+        &self,
+        conn: &Connection,
+        meeting: &mut Meeting,
+        require_vault_file: bool,
+    ) -> AppResult<()> {
+        let vault_path = Path::new(&meeting.vault_path);
+        if require_vault_file && !vault_path.exists() {
+            return Err(AppError::NotFound(format!(
+                "Meeting file is missing: {}",
+                vault_path.display()
+            )));
+        }
+
+        if let Some(ref audio_path) = meeting.audio_path {
+            retention::delete_audio_file(&self.audio_dir, audio_path)?;
+        }
+        meeting.audio_path = None;
+        meeting.audio_expires_at = None;
+
+        match vault::sync_frontmatter_file(vault_path, meeting) {
+            Ok(()) => {}
+            Err(AppError::NotFound(_)) if !require_vault_file => {}
+            Err(err) => return Err(err),
+        }
+        db::update_meeting_metadata(conn, meeting)?;
+        Ok(())
     }
 
     /// Removes the row, its recording, and its `.md` file (moved to the Trash).
-    pub fn delete_meeting(&self, _id: &str) -> AppResult<()> {
-        todo("delete_meeting")
+    pub fn delete_meeting(&self, id: &str) -> AppResult<()> {
+        let conn = self.lock_conn();
+        let meeting = db::get_meeting(&conn, id)?;
+
+        if let Some(ref audio_path) = meeting.audio_path {
+            // Best-effort safe delete: never touch paths outside audio_dir.
+            let _ = retention::delete_audio_file(&self.audio_dir, audio_path);
+        }
+
+        let vault_path = Path::new(&meeting.vault_path);
+        if vault_path.symlink_metadata().is_ok() {
+            (self.trash)(vault_path)?;
+        }
+
+        db::delete_meeting_row(&conn, id)?;
+        Ok(())
     }
 
     /// Run at startup: meetings left `Recording` or `Processing` by a crash become
     /// `Failed`, keeping their notes and transcript. Returns how many.
     pub fn recover_interrupted(&self) -> AppResult<u32> {
-        todo("recover_interrupted")
+        let conn = self.lock_conn();
+        let interrupted = db::list_interrupted_meetings(&conn)?;
+        let mut count: u32 = 0;
+
+        for mut meeting in interrupted {
+            meeting.status = MeetingStatus::Failed;
+            let vault_path = Path::new(&meeting.vault_path);
+            if vault_path.is_file() {
+                let _ = vault::sync_frontmatter_file(vault_path, &meeting);
+            }
+            db::update_meeting_metadata(&conn, &meeting)?;
+            count = count.saturating_add(1);
+        }
+        Ok(count)
     }
 }
+
+#[cfg(test)]
+mod tests;
