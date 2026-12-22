@@ -1,0 +1,64 @@
+[package]
+name = "ai-notetaker"
+version = "0.1.0"
+description = "Local-first, bot-free meeting notes for macOS"
+edition = "2024"
+rust-version = "1.94"
+
+[lib]
+name = "ai_notetaker_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+# --- Shared core. Read-only for workers. Never use features = ["full"]. ---
+tauri = { version = "2.13.1", default-features = false, features = ["wry", "compression", "dynamic-acl", "protocol-asset"] }
+tauri-plugin-dialog = { version = "2.9.0", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+uuid = { version = "1.29.3", default-features = false, features = ["std", "v4"] }
+chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
+tokio = { version = "1.55.0", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+# --- storage-vault. Links the SQLite that ships with macOS (it has FTS5), so none is bundled. ---
+rusqlite = { version = "0.44.0", default-features = false, features = ["cache"] }
+serde_yaml_ng = "0.10.0"
+
+# --- stt-import and llm-enhance. One TLS stack (rustls + ring) shared by HTTP and WebSocket. ---
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3.7.0", default-features = false }
+ringbuf = "0.6.0"
+# --- macOS bindings, limited to the headers in use. The owning worker may extend the
+# --- feature list of these lines only, and must report each addition.
+objc2 = "0.6.5"
+block2 = "0.6.2"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSObject", "NSString", "NSURL", "NSUUID", "NSValue", "block2"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
+# macos-audio
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "HostTime", "block2", "dispatch2", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes", "bitflags"] }
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "AudioConverter", "AudioFile", "ExtendedAudioFile", "bitflags", "objc2-core-audio", "objc2-core-audio-types", "objc2-core-foundation"] }
+# stt-import (AVAsset, AVAssetExportSession) and macos-audio (AVCaptureDevice permission)
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAsset", "AVAssetExportSession", "AVAssetTrack", "AVAsynchronousKeyValueLoading", "AVCaptureDevice", "AVMediaFormat", "block2", "objc2-core-media"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

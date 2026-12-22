@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens. Read-only for workers: use these names, never raw values.
+ *
+ * Colour carries one meaning. `me` and `others` identify the two audio tracks in the
+ * meters, the transcript and the time gutter, and nothing else uses them. `record` means
+ * live recording or a destructive action. Everything else is neutral.
+ *
+ * `font-notes` (New York) is for words a person wrote or will keep. `font-ui` (San
+ * Francisco) is for controls and the machine transcript. Both ship with macOS.
+ */
+@theme {
+  --color-*: initial;
+  --color-paper: #fbfcfb;
+  --color-rail: #eef2f1;
+  --color-raised: #ffffff;
+  --color-line: #d6dedb;
+  --color-ink: #17211f;
+  --color-muted: #56635f;
+  --color-me: #945600;
+  --color-others: #1a6480;
+  --color-record: #bf2f27;
+  --color-on-record: #ffffff;
+
+  --font-ui: system-ui, -apple-system, sans-serif;
+  --font-notes: ui-serif, "New York", Georgia, serif;
+
+  --text-xs: 11px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 19px;
+  --text-notes: 16px;
+  --text-notes--line-height: 26px;
+  --text-title: 24px;
+  --text-title--line-height: 30px;
+
+  --radius-control: 6px;
+  --radius-panel: 12px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-paper: #1c2322;
+    --color-rail: #242d2b;
+    --color-raised: #2c3634;
+    --color-line: #3a4643;
+    --color-ink: #e6ebe9;
+    --color-muted: #9fada9;
+    --color-me: #f0b45a;
+    --color-others: #7cc3dd;
+    --color-record: #ff7a6e;
+    --color-on-record: #1c2322;
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+    font-family: var(--font-ui);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    color: var(--color-ink);
+    background: var(--color-paper);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  button:not(:disabled) {
+    cursor: default;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-others);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

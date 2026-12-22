@@ -1,0 +1,17 @@
+# Build output and toolchain. ".nosync" also keeps iCloud Drive from uploading them.
+*.nosync/
+node_modules
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.tsbuildinfo
+.DS_Store
+
+# Never commit secrets or recordings
+.env
+.env.*
+*.key
+*.p12
+*.m4a
+*.sqlite3
+*.sqlite3-*
