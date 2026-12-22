@@ -1,18 +1,34 @@
 //! Speaker names and local voiceprints. Owned by `voiceprints`.
 //!
-//! The public signatures below are the contract. Bodies returning `NotImplemented` are
-//! the Wave 0 baseline: they fail loudly and never return an invented match.
+//! The public signatures below are the contract.
+
+mod analyze;
+mod model;
+mod store;
+
+#[cfg(test)]
+mod tests;
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
-    contracts::{AppError, AppResult, Speaker, SpeakerTarget},
+    contracts::{AppError, AppResult},
     helper::{Handler, ModelHelper},
     storage::Store,
 };
 
-fn todo<T>(what: &str) -> AppResult<T> {
-    Err(AppError::NotImplemented(format!("speakers: {what}")))
+pub(crate) const EMBEDDING_DIM: usize = 256;
+pub(crate) const WINDOW_SAMPLES: usize = 160_000;
+pub(crate) const MASK_FRAMES: usize = 589;
+pub(crate) const MAX_VOICEPRINTS_PER_SPEAKER: i64 = 10;
+/// Stored in `embedding_model` so vectors from different model versions never mix.
+pub(crate) const VOICE_EMBEDDING_MODEL: &str = "wespeaker_v2";
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct VoiceRequest {
+    pub model_path: String,
 }
 
 /// Computes one voice embedding per speaker label on the `others` track of a finished
@@ -20,65 +36,119 @@ fn todo<T>(what: &str) -> AppResult<T> {
 /// (all labelled "Others") are first split into "Speaker N" by voice. Never changes a label
 /// a person confirmed or dismissed. Blocking.
 pub fn analyze_meeting(
-    _store: &Store,
-    _helper: &ModelHelper,
-    _model_path: &Path,
-    _meeting_id: &str,
+    store: &Store,
+    helper: &ModelHelper,
+    model_path: &Path,
+    meeting_id: &str,
 ) -> AppResult<()> {
-    todo("analyze_meeting")
+    let model_path_str = model_path
+        .to_str()
+        .ok_or_else(|| AppError::LocalModel("Voice model path is not valid UTF-8.".into()))?;
+    let mut embedder = analyze::HelperEmbedder {
+        helper,
+        model_path: model_path_str.to_owned(),
+    };
+    analyze::analyze_meeting_with_embedder(store, &mut embedder, VOICE_EMBEDDING_MODEL, meeting_id)
 }
 
 /// Runs in the helper process and owns the Core ML model.
 pub(crate) fn helper_handler() -> Handler {
-    Box::new(|_, _| todo("voice model"))
+    model::helper_handler()
 }
 
-/// Each method that changes a meeting's speakers finishes with [`Store::sync_people`].
-impl Store {
-    /// By name.
-    pub fn list_speakers(&self) -> AppResult<Vec<Speaker>> {
-        todo("list_speakers")
+pub(crate) fn normalize(vec: &mut [f32]) -> AppResult<()> {
+    if vec.is_empty() {
+        return Err(AppError::LocalModel(
+            "Voice model returned an empty embedding.".into(),
+        ));
     }
+    let mut sum_sq = 0.0_f64;
+    for &value in vec.iter() {
+        if !value.is_finite() {
+            return Err(AppError::LocalModel(
+                "Voice model returned a non-finite embedding.".into(),
+            ));
+        }
+        let v = f64::from(value);
+        sum_sq += v * v;
+    }
+    let norm = sum_sq.sqrt();
+    if norm <= 0.0 || !norm.is_finite() {
+        return Err(AppError::LocalModel(
+            "Voice model returned a zero embedding.".into(),
+        ));
+    }
+    for value in vec.iter_mut() {
+        *value = (f64::from(*value) / norm) as f32;
+    }
+    Ok(())
+}
 
-    /// Confirms who a voice is. Also stores its voiceprint when there is an embedding with
-    /// enough speech behind it; naming works without one.
-    pub fn assign_speaker(
-        &self,
-        _meeting_id: &str,
-        _label: &str,
-        _target: &SpeakerTarget,
-    ) -> AppResult<()> {
-        todo("assign_speaker")
+pub(crate) fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
     }
+    let (mut dot, mut na, mut nb) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let xf = f64::from(x);
+        let yf = f64::from(y);
+        dot += xf * yf;
+        na += xf * xf;
+        nb += yf * yf;
+    }
+    let denom = (na * nb).sqrt();
+    if denom <= 0.0 || !denom.is_finite() {
+        return 0.0;
+    }
+    (dot / denom).clamp(-1.0, 1.0) as f32
+}
 
-    /// Undoes an automatic or confirmed name, and removes any voiceprint this meeting
-    /// contributed through it.
-    pub fn clear_speaker(&self, _meeting_id: &str, _label: &str) -> AppResult<()> {
-        todo("clear_speaker")
+pub(crate) fn encode_embedding(vec: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(vec.len() * 4);
+    for &value in vec {
+        bytes.extend_from_slice(&value.to_le_bytes());
     }
+    bytes
+}
 
-    /// Says no to a suggestion.
-    pub fn dismiss_speaker(&self, _meeting_id: &str, _label: &str) -> AppResult<()> {
-        todo("dismiss_speaker")
+pub(crate) fn decode_embedding(bytes: &[u8]) -> Option<Vec<f32>> {
+    if bytes.len() != EMBEDDING_DIM * 4 {
+        return None;
     }
+    let mut vec = Vec::with_capacity(EMBEDDING_DIM);
+    for chunk in bytes.as_chunks::<4>().0 {
+        let value = f32::from_le_bytes(*chunk);
+        if !value.is_finite() {
+            return None;
+        }
+        vec.push(value);
+    }
+    Some(vec)
+}
 
-    pub fn rename_speaker(&self, _id: &str, _name: &str) -> AppResult<()> {
-        todo("rename_speaker")
+pub(crate) fn average_and_normalize(weighted: &[(Vec<f32>, f64)]) -> AppResult<Vec<f32>> {
+    if weighted.is_empty() {
+        return Err(AppError::LocalModel("No embeddings to average.".into()));
     }
-
-    /// Moves every meeting and voiceprint of `from` to `into`, then deletes `from`.
-    pub fn merge_speakers(&self, _from: &str, _into: &str) -> AppResult<()> {
-        todo("merge_speakers")
+    let dim = weighted[0].0.len();
+    if dim == 0 {
+        return Err(AppError::LocalModel("Empty embedding dimension.".into()));
     }
-
-    /// Forgets the person: name, voiceprints, and their labels in every meeting.
-    pub fn delete_speaker(&self, _id: &str) -> AppResult<()> {
-        todo("delete_speaker")
+    let mut acc = vec![0.0_f64; dim];
+    for (vec, weight) in weighted {
+        if vec.len() != dim || !weight.is_finite() || *weight <= 0.0 {
+            continue;
+        }
+        for (sum, &v) in acc.iter_mut().zip(vec.iter()) {
+            if !v.is_finite() {
+                return Err(AppError::LocalModel(
+                    "Voice model returned a non-finite embedding.".into(),
+                ));
+            }
+            *sum += f64::from(v) * *weight;
+        }
     }
-
-    /// Forgets the voice but keeps the name on past meetings. Also clears the embeddings
-    /// those meetings hold for this person.
-    pub fn delete_voiceprints(&self, _speaker_id: &str) -> AppResult<()> {
-        todo("delete_voiceprints")
-    }
+    let mut out: Vec<f32> = acc.into_iter().map(|v| v as f32).collect();
+    normalize(&mut out)?;
+    Ok(out)
 }
