@@ -323,7 +323,12 @@ pub async fn enhance_notes(state: State<'_, AppState>, id: String) -> AppResult<
         .await?;
     let enhanced = llm::validate_response(&response, &detail)?;
     state.store.save_enhanced_notes(&id, &enhanced)?;
-    if settings.audio_retention == AudioRetention::AfterEnhancement {
+    // Only recordings finished under AfterEnhancement have audio_expires_at == None;
+    // changing the setting later must never shorten the life of an older recording.
+    if settings.audio_retention == AudioRetention::AfterEnhancement
+        && detail.meeting.audio_path.is_some()
+        && detail.meeting.audio_expires_at.is_none()
+    {
         state.store.purge_audio(&id)?;
     }
     state.store.meeting(&id)

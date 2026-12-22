@@ -53,14 +53,19 @@ pub(crate) fn delete_audio_file(audio_dir: &Path, candidate: &str) -> AppResult<
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            if let (Ok(canon_audio_dir), Some(parent)) =
-                (fs::canonicalize(audio_dir), path.parent())
-                && let Ok(canon_parent) = fs::canonicalize(parent)
-                && !canon_parent.starts_with(&canon_audio_dir)
-            {
-                return Err(AppError::InvalidInput(format!(
-                    "Refusing to delete audio path outside audio directory: {candidate}"
-                )));
+            if let Ok(canon_audio_dir) = fs::canonicalize(audio_dir) {
+                let mut ancestor = path.parent();
+                while let Some(dir) = ancestor {
+                    if let Ok(canon_dir) = fs::canonicalize(dir) {
+                        if !canon_dir.starts_with(&canon_audio_dir) {
+                            return Err(AppError::InvalidInput(format!(
+                                "Refusing to delete audio path outside audio directory: {candidate}"
+                            )));
+                        }
+                        break;
+                    }
+                    ancestor = dir.parent();
+                }
             }
             return Ok(());
         }
@@ -105,9 +110,18 @@ pub(crate) fn delete_audio_file(audio_dir: &Path, candidate: &str) -> AppResult<
         )));
     }
 
-    // Walk every intermediate directory inside audio_dir to ensure none are symlinks.
-    if let Ok(rel_parent) = canon_parent.strip_prefix(&canon_audio_dir) {
-        let mut cursor = canon_audio_dir.clone();
+    // Walk every intermediate directory inside audio_dir on the unresolved path
+    // so symlinks inside audio_dir pointing elsewhere inside audio_dir are also refused.
+    let raw_rel_parent = parent
+        .strip_prefix(audio_dir)
+        .map(|rel| (audio_dir, rel))
+        .or_else(|_| {
+            parent
+                .strip_prefix(&canon_audio_dir)
+                .map(|rel| (&*canon_audio_dir, rel))
+        });
+    if let Ok((base, rel_parent)) = raw_rel_parent {
+        let mut cursor = base.to_path_buf();
         for component in rel_parent.components() {
             cursor.push(component);
             let dir_meta = fs::symlink_metadata(&cursor).map_err(|err| {
