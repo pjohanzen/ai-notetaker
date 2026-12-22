@@ -1,18 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAutosave } from "../hooks/useAutosave";
 import { useBackendEvents } from "../hooks/useBackendEvents";
-import { useAppStore } from "../stores/appStore";
+import { useAgendaStore } from "../stores/agendaStore";
+import { useAppStore, type NotesTab } from "../stores/appStore";
+import { useMemoryStore } from "../stores/memoryStore";
 import { AudioPlayer } from "./AudioPlayer";
+import { CommitmentsTab } from "./CommitmentsTab";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EnhancedNotes } from "./EnhancedNotes";
 import { FirstRunVault } from "./FirstRunVault";
 import { InlineStatusBar } from "./InlineStatusBar";
+import { MeetingBriefView } from "./MeetingBriefView";
+import { MemoryPanel } from "./MemoryPanel";
 import { NotesEditor } from "./NotesEditor";
 import { PermissionDialog } from "./PermissionDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 import { TranscriptRail } from "./TranscriptRail";
+
+const TAB_ORDER: NotesTab[] = ["notes", "enhanced", "commitments"];
 
 export function AppShell() {
   const bootstrapped = useAppStore((s) => s.bootstrapped);
@@ -22,6 +29,7 @@ export function AppShell() {
   const loadingMeetingDetail = useAppStore((s) => s.loadingMeetingDetail);
   const activeTab = useAppStore((s) => s.activeTab);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const activeRail = useAppStore((s) => s.activeRail);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const permissionDialog = useAppStore((s) => s.permissionDialog);
   const dismissPermissionDialog = useAppStore((s) => s.dismissPermissionDialog);
@@ -31,6 +39,11 @@ export function AppShell() {
   const setConfirmDialog = useAppStore((s) => s.setConfirmDialog);
   const startRecording = useAppStore((s) => s.startRecording);
   const liveAnnouncement = useAppStore((s) => s.liveAnnouncement);
+
+  const selectedEventId = useAgendaStore((s) => s.selectedEventId);
+  const openCommitmentCount = useMemoryStore(
+    (s) => s.meetingCommitments.filter((c) => c.status === "open").length,
+  );
 
   const [draggingFiles, setDraggingFiles] = useState(false);
   const handleDragStateChange = useCallback((dragging: boolean) => {
@@ -49,9 +62,11 @@ export function AppShell() {
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
       e.preventDefault();
-      const next = activeTab === "notes" ? "enhanced" : "notes";
+      const idx = TAB_ORDER.indexOf(activeTab);
+      const delta = e.key === "ArrowRight" ? 1 : -1;
+      const next = TAB_ORDER[(idx + delta + TAB_ORDER.length) % TAB_ORDER.length]!;
       setActiveTab(next);
-      document.getElementById(next === "notes" ? "tab-notes" : "tab-enhanced")?.focus();
+      document.getElementById(`tab-${next}`)?.focus();
     }
   };
 
@@ -71,6 +86,8 @@ export function AppShell() {
           <main className="flex min-w-0 flex-1 flex-col bg-paper">
             {needsVault ? (
               <FirstRunVault />
+            ) : selectedEventId !== null ? (
+              <MeetingBriefView />
             ) : loadingMeetingDetail && !activeMeeting ? (
               <div className="flex flex-1 items-center justify-center text-sm text-muted">
                 Loading meeting…
@@ -132,6 +149,23 @@ export function AppShell() {
                   >
                     Enhanced notes
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id="tab-commitments"
+                    aria-selected={activeTab === "commitments"}
+                    aria-controls="panel-commitments"
+                    tabIndex={activeTab === "commitments" ? 0 : -1}
+                    onClick={() => setActiveTab("commitments")}
+                    className={`h-full border-b-2 text-xs font-medium ${
+                      activeTab === "commitments"
+                        ? "border-ink text-ink"
+                        : "border-transparent text-muted hover:text-ink"
+                    }`}
+                  >
+                    Commitments{" "}
+                    <span className="tabular-nums text-muted">({openCommitmentCount})</span>
+                  </button>
                 </div>
 
                 {activeTab === "notes" ? (
@@ -143,7 +177,7 @@ export function AppShell() {
                   >
                     <NotesEditor />
                   </div>
-                ) : (
+                ) : activeTab === "enhanced" ? (
                   <div
                     role="tabpanel"
                     id="panel-enhanced"
@@ -152,12 +186,25 @@ export function AppShell() {
                   >
                     <EnhancedNotes />
                   </div>
+                ) : (
+                  <div
+                    role="tabpanel"
+                    id="panel-commitments"
+                    aria-labelledby="tab-commitments"
+                    className="flex min-h-0 flex-1 flex-col"
+                  >
+                    <CommitmentsTab />
+                  </div>
                 )}
               </>
             )}
           </main>
 
-          {!needsVault && activeMeeting ? <TranscriptRail /> : null}
+          {!needsVault && activeRail === "memory" ? (
+            <MemoryPanel />
+          ) : !needsVault && activeMeeting && selectedEventId === null ? (
+            <TranscriptRail />
+          ) : null}
         </div>
 
         <AudioPlayer />
@@ -195,6 +242,7 @@ export function AppShell() {
           title={confirmDialog.title}
           body={confirmDialog.body}
           confirmLabel={confirmDialog.confirmLabel}
+          destructive={confirmDialog.destructive}
           onConfirm={confirmDialog.onConfirm}
           onCancel={() => setConfirmDialog(null)}
         />

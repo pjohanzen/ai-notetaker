@@ -1,0 +1,354 @@
+import { create } from "zustand";
+import { formatAppError } from "../lib/errors";
+import { buildCloudBlockedBody } from "../lib/privacy";
+import {
+  api,
+  isAppError,
+  type ChatTurn,
+  type Commitment,
+  type CommitmentDraft,
+  type CommitmentStatus,
+  type MemoryAnswer,
+  type MemoryStatus,
+} from "../types/ipc";
+import { useAgendaStore } from "./agendaStore";
+import { useAppStore } from "./appStore";
+
+export interface MemoryMessage {
+  id: string;
+  question: string;
+  answer: MemoryAnswer | null;
+  error: string | null;
+  pending: boolean;
+}
+
+interface MemoryStoreState {
+  messages: MemoryMessage[];
+  isAsking: boolean;
+
+  status: MemoryStatus | null;
+  loadingStatus: boolean;
+  updatingStatus: boolean;
+  statusError: string | null;
+
+  openCommitments: Commitment[];
+  meetingCommitments: Commitment[];
+  meetingCommitmentsId: string | null;
+  loadingCommitments: boolean;
+  commitmentError: string | null;
+
+  memoryNotice: string | null;
+
+  ask: (question: string, allowCloud?: boolean, retryHistory?: ChatTurn[]) => Promise<void>;
+  loadStatus: () => Promise<void>;
+  updateMemory: () => Promise<void>;
+
+  loadOpenCommitments: () => Promise<void>;
+  loadMeetingCommitments: (meetingId: string) => Promise<void>;
+  createCommitment: (meetingId: string, draft: CommitmentDraft) => Promise<boolean>;
+  updateCommitment: (id: string, draft: CommitmentDraft) => Promise<boolean>;
+  toggleCommitmentStatus: (commitment: Commitment) => Promise<void>;
+  deleteCommitment: (id: string) => Promise<boolean>;
+
+  setMemoryNotice: (notice: string | null) => void;
+  resetForTests: () => void;
+}
+
+const MAX_HISTORY_TURNS = 4;
+
+let msgCounter = 0;
+let askSeq = 0;
+let statusSeq = 0;
+let openCommitmentsSeq = 0;
+let meetingCommitmentsSeq = 0;
+
+function recentHistory(messages: MemoryMessage[]): ChatTurn[] {
+  return messages
+    .filter((m): m is MemoryMessage & { answer: MemoryAnswer } => m.answer !== null)
+    .slice(-MAX_HISTORY_TURNS)
+    .map((m) => ({
+      question: m.question,
+      answer: m.answer.text,
+    }));
+}
+
+function replaceCommitment(list: Commitment[], updated: Commitment): Commitment[] {
+  return list.map((c) => (c.id === updated.id ? updated : c));
+}
+
+export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
+  messages: [],
+  isAsking: false,
+
+  status: null,
+  loadingStatus: false,
+  updatingStatus: false,
+  statusError: null,
+
+  openCommitments: [],
+  meetingCommitments: [],
+  meetingCommitmentsId: null,
+  loadingCommitments: false,
+  commitmentError: null,
+
+  memoryNotice: null,
+
+  ask: async (rawQuestion, allowCloud = false, retryHistory) => {
+    const question = rawQuestion.trim();
+    if (!question) return;
+    if (get().isAsking) return;
+
+    const history = retryHistory ?? recentHistory(get().messages);
+    const seq = ++askSeq;
+    const messageId = `mem-${++msgCounter}`;
+
+    set((state) => ({
+      isAsking: true,
+      memoryNotice: null,
+      messages: [
+        ...state.messages,
+        { id: messageId, question, answer: null, error: null, pending: true },
+      ],
+    }));
+
+    try {
+      const answer = await api.askMemory(question, history, allowCloud);
+      if (seq !== askSeq) return;
+      set((state) => ({
+        isAsking: false,
+        messages: state.messages.map((m) =>
+          m.id === messageId ? { ...m, answer, pending: false, error: null } : m,
+        ),
+      }));
+      useAppStore.getState().announce("Answer ready");
+    } catch (error) {
+      if (seq !== askSeq) return;
+      if (isAppError(error) && error.kind === "cloud_blocked" && !allowCloud) {
+        // Remove the tentative turn so cancelling leaves nothing sent or hanging.
+        set((state) => ({
+          isAsking: false,
+          messages: state.messages.filter((m) => m.id !== messageId),
+        }));
+        const settings = useAppStore.getState().settings;
+        useAppStore.getState().setConfirmDialog({
+          title: "Send this question once?",
+          body: buildCloudBlockedBody(
+            "your question and the matching meeting passages found on this Mac",
+            settings,
+          ),
+          confirmLabel: "Send once",
+          destructive: false,
+          onConfirm: () => get().ask(question, true, history),
+        });
+        return;
+      }
+
+      const message = formatAppError(error, "Could not search your meetings").message;
+      set((state) => ({
+        isAsking: false,
+        messages: state.messages.map((m) =>
+          m.id === messageId ? { ...m, pending: false, error: message } : m,
+        ),
+      }));
+    }
+  },
+
+  loadStatus: async () => {
+    const seq = ++statusSeq;
+    set({ loadingStatus: true, statusError: null });
+    try {
+      const status = await api.memoryStatus();
+      if (seq !== statusSeq) return;
+      set({ status: status ?? null, loadingStatus: false, statusError: null });
+    } catch (error) {
+      if (seq !== statusSeq) return;
+      set({
+        loadingStatus: false,
+        statusError: formatAppError(error, "Could not check search index").message,
+      });
+    }
+  },
+
+  updateMemory: async () => {
+    if (get().updatingStatus) return;
+    set({ updatingStatus: true, statusError: null });
+    try {
+      const status = await api.updateMemory();
+      set({ status, updatingStatus: false, statusError: null });
+      useAppStore.getState().announce("Search index updated");
+    } catch (error) {
+      set({
+        updatingStatus: false,
+        statusError: formatAppError(error, "Could not update search index").message,
+      });
+    }
+  },
+
+  loadOpenCommitments: async () => {
+    const seq = ++openCommitmentsSeq;
+    try {
+      const openCommitments = await api.listCommitments({ status: "open" });
+      if (seq !== openCommitmentsSeq) return;
+      set({ openCommitments: Array.isArray(openCommitments) ? openCommitments : [] });
+    } catch (error) {
+      if (seq !== openCommitmentsSeq) return;
+      set({
+        commitmentError: formatAppError(error, "Could not load commitments").message,
+      });
+    }
+  },
+
+  loadMeetingCommitments: async (meetingId) => {
+    const seq = ++meetingCommitmentsSeq;
+    set({ loadingCommitments: true, meetingCommitmentsId: meetingId, commitmentError: null });
+    try {
+      const meetingCommitments = await api.listCommitments({ meeting_id: meetingId });
+      if (seq !== meetingCommitmentsSeq) return;
+      set({
+        meetingCommitments: Array.isArray(meetingCommitments) ? meetingCommitments : [],
+        loadingCommitments: false,
+        commitmentError: null,
+      });
+    } catch (error) {
+      if (seq !== meetingCommitmentsSeq) return;
+      set({
+        loadingCommitments: false,
+        commitmentError: formatAppError(error, "Could not load commitments").message,
+      });
+    }
+  },
+
+  createCommitment: async (meetingId, draft) => {
+    set({ commitmentError: null });
+    try {
+      const created = await api.createCommitment(meetingId, draft);
+      set((state) => ({
+        meetingCommitments:
+          state.meetingCommitmentsId === meetingId
+            ? [...state.meetingCommitments, created]
+            : state.meetingCommitments,
+        openCommitments:
+          created.status === "open"
+            ? [...state.openCommitments, created]
+            : state.openCommitments,
+      }));
+      useAppStore.getState().announce("Commitment added");
+      return true;
+    } catch (error) {
+      set({
+        commitmentError: formatAppError(error, "Could not add commitment").message,
+      });
+      return false;
+    }
+  },
+
+  updateCommitment: async (id, draft) => {
+    set({ commitmentError: null });
+    try {
+      const updated = await api.updateCommitment(id, draft);
+      set((state) => ({
+        meetingCommitments: replaceCommitment(state.meetingCommitments, updated),
+        openCommitments:
+          updated.status === "open"
+            ? state.openCommitments.some((c) => c.id === id)
+              ? replaceCommitment(state.openCommitments, updated)
+              : [...state.openCommitments, updated]
+            : state.openCommitments.filter((c) => c.id !== id),
+      }));
+      return true;
+    } catch (error) {
+      set({
+        commitmentError: formatAppError(error, "Could not update commitment").message,
+      });
+      return false;
+    }
+  },
+
+  toggleCommitmentStatus: async (commitment) => {
+    const prevStatus: CommitmentStatus = commitment.status;
+    const nextStatus: CommitmentStatus = prevStatus === "open" ? "done" : "open";
+    const optimistic: Commitment = { ...commitment, status: nextStatus };
+
+    set((state) => ({
+      commitmentError: null,
+      meetingCommitments: replaceCommitment(state.meetingCommitments, optimistic),
+      openCommitments:
+        nextStatus === "open"
+          ? state.openCommitments.some((c) => c.id === commitment.id)
+            ? replaceCommitment(state.openCommitments, optimistic)
+            : [...state.openCommitments, optimistic]
+          : state.openCommitments.filter((c) => c.id !== commitment.id),
+    }));
+    useAgendaStore.getState().syncCommitmentStatus(commitment.id, nextStatus);
+
+    try {
+      const saved = await api.setCommitmentStatus(commitment.id, nextStatus);
+      set((state) => ({
+        meetingCommitments: replaceCommitment(state.meetingCommitments, saved),
+        openCommitments:
+          saved.status === "open"
+            ? state.openCommitments.some((c) => c.id === saved.id)
+              ? replaceCommitment(state.openCommitments, saved)
+              : [...state.openCommitments, saved]
+            : state.openCommitments.filter((c) => c.id !== saved.id),
+      }));
+      useAgendaStore.getState().syncCommitmentStatus(saved.id, saved.status);
+    } catch (error) {
+      // Roll back both views to the previous status and surface the error.
+      const reverted: Commitment = { ...commitment, status: prevStatus };
+      set((state) => ({
+        commitmentError: formatAppError(error, "Could not update commitment").message,
+        meetingCommitments: replaceCommitment(state.meetingCommitments, reverted),
+        openCommitments:
+          prevStatus === "open"
+            ? state.openCommitments.some((c) => c.id === reverted.id)
+              ? replaceCommitment(state.openCommitments, reverted)
+              : [...state.openCommitments, reverted]
+            : state.openCommitments.filter((c) => c.id !== reverted.id),
+      }));
+      useAgendaStore.getState().syncCommitmentStatus(commitment.id, prevStatus);
+    }
+  },
+
+  deleteCommitment: async (id) => {
+    set({ commitmentError: null });
+    try {
+      await api.deleteCommitment(id);
+      set((state) => ({
+        meetingCommitments: state.meetingCommitments.filter((c) => c.id !== id),
+        openCommitments: state.openCommitments.filter((c) => c.id !== id),
+      }));
+      useAppStore.getState().announce("Commitment deleted");
+      return true;
+    } catch (error) {
+      set({
+        commitmentError: formatAppError(error, "Could not delete commitment").message,
+      });
+      return false;
+    }
+  },
+
+  setMemoryNotice: (memoryNotice) => set({ memoryNotice }),
+
+  resetForTests: () => {
+    msgCounter = 0;
+    askSeq = 0;
+    statusSeq = 0;
+    openCommitmentsSeq = 0;
+    meetingCommitmentsSeq = 0;
+    set({
+      messages: [],
+      isAsking: false,
+      status: null,
+      loadingStatus: false,
+      updatingStatus: false,
+      statusError: null,
+      openCommitments: [],
+      meetingCommitments: [],
+      meetingCommitmentsId: null,
+      loadingCommitments: false,
+      commitmentError: null,
+      memoryNotice: null,
+    });
+  },
+}));

@@ -6,19 +6,24 @@ import { LevelMeters } from "./LevelMeters";
 
 export function TopBar() {
   const activeMeeting = useAppStore((s) => s.activeMeeting);
+  const attendees = useAppStore((s) => s.attendees);
+  const settings = useAppStore((s) => s.settings);
   const renameMeeting = useAppStore((s) => s.renameMeeting);
   const enhanceNotes = useAppStore((s) => s.enhanceNotes);
   const isEnhancing = useAppStore((s) => s.isEnhancing);
   const startRecording = useAppStore((s) => s.startRecording);
   const stopRecording = useAppStore((s) => s.stopRecording);
   const isRecordingActionPending = useAppStore((s) => s.isRecordingActionPending);
-  const transcriptOpen = useAppStore((s) => s.transcriptOpen);
+  const togglePrivacyMode = useAppStore((s) => s.togglePrivacyMode);
+  const activeRail = useAppStore((s) => s.activeRail);
   const toggleTranscript = useAppStore((s) => s.toggleTranscript);
+  const toggleMemory = useAppStore((s) => s.toggleMemory);
   const vaultMissing = useAppStore((s) => s.bootstrapped && s.settings !== null && !s.settings.vault_path);
 
   const recordingMeetingId = useRecordingStore((s) => s.meetingId);
   const elapsedSec = useRecordingStore((s) => s.elapsedSec);
   const isRecording = recordingMeetingId !== null;
+  const isLocalOnly = settings?.privacy_mode === "local_only";
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -39,43 +44,53 @@ export function TopBar() {
     }
   };
 
+  const attendeeNames = attendees
+    .map((a) => a.name || a.email || "")
+    .filter((s) => s.length > 0)
+    .join(", ");
+
   return (
-    <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line bg-paper px-4">
+    <header className="flex min-h-12 shrink-0 items-center justify-between gap-3 border-b border-line bg-paper px-4 py-1.5">
       <div className="min-w-0 flex-1">
         {activeMeeting ? (
-          editingTitle ? (
-            <input
-              type="text"
-              aria-label="Meeting title"
-              value={titleDraft}
-              autoFocus
-              onChange={(e) => setTitleDraft(e.target.value)}
-              onBlur={commitTitle}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") commitTitle();
-                if (e.key === "Escape") {
-                  setTitleDraft(activeMeeting.title);
-                  setEditingTitle(false);
-                }
-              }}
-              className="w-full max-w-sm rounded-control border border-line bg-raised px-2 py-0.5 text-sm font-semibold text-ink"
-            />
-          ) : (
-            <button
-              type="button"
-              onClick={() => setEditingTitle(true)}
-              title="Rename meeting"
-              className="max-w-full truncate rounded-control px-1 py-0.5 text-left text-sm font-semibold text-ink hover:bg-rail"
-            >
-              {activeMeeting.title}
-            </button>
-          )
+          <div>
+            {editingTitle ? (
+              <input
+                type="text"
+                aria-label="Meeting title"
+                value={titleDraft}
+                autoFocus
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={commitTitle}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") commitTitle();
+                  if (e.key === "Escape") {
+                    setTitleDraft(activeMeeting.title);
+                    setEditingTitle(false);
+                  }
+                }}
+                className="w-full max-w-sm rounded-control border border-line bg-raised px-2 py-0.5 text-sm font-semibold text-ink"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setEditingTitle(true)}
+                title="Rename meeting"
+                className="max-w-full truncate rounded-control px-1 py-0.5 text-left text-sm font-semibold text-ink hover:bg-rail"
+              >
+                {activeMeeting.title}
+              </button>
+            )}
+            {attendeeNames ? (
+              <p className="truncate px-1 text-xs text-muted">{attendeeNames}</p>
+            ) : null}
+          </div>
         ) : (
           <span className="text-sm text-muted">AI Notetaker</span>
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-3">
+      <div className="flex shrink-0 items-center gap-2">
         {isRecording ? (
           <>
             <LevelMeters active />
@@ -119,13 +134,49 @@ export function TopBar() {
 
         <button
           type="button"
-          aria-pressed={transcriptOpen}
+          role="switch"
+          aria-checked={isLocalOnly}
+          disabled={!settings || isRecording}
+          title={
+            isRecording
+              ? "Cannot change privacy mode while recording"
+              : isLocalOnly
+                ? "Local-Only mode is on"
+                : "Turn on Local-Only mode"
+          }
+          onClick={() => void togglePrivacyMode()}
+          className={`flex items-center gap-1.5 rounded-control border px-2.5 py-1 text-xs disabled:opacity-40 ${
+            isLocalOnly
+              ? "border-ink bg-ink text-paper"
+              : "border-line bg-paper text-muted hover:text-ink"
+          }`}
+        >
+          <span>Local-Only</span>
+          <span aria-hidden="true" className="text-xs font-medium">
+            {isLocalOnly ? "On" : "Off"}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          aria-pressed={activeRail === "transcript"}
           onClick={toggleTranscript}
           className={`rounded-control border border-line px-2.5 py-1 text-xs ${
-            transcriptOpen ? "bg-rail text-ink" : "bg-paper text-muted hover:text-ink"
+            activeRail === "transcript" ? "bg-rail text-ink" : "bg-paper text-muted hover:text-ink"
           }`}
         >
           Transcript
+        </button>
+
+        <button
+          type="button"
+          aria-pressed={activeRail === "memory"}
+          onClick={toggleMemory}
+          className={`rounded-control border border-line px-2.5 py-1 text-xs ${
+            activeRail === "memory" ? "bg-rail text-ink" : "bg-paper text-muted hover:text-ink"
+          }`}
+        >
+          Memory
         </button>
       </div>
     </header>

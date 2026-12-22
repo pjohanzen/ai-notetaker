@@ -1,23 +1,34 @@
 import { create } from "zustand";
 import { toAnchorDrafts } from "../lib/anchors";
 import { formatAppError } from "../lib/errors";
+import { buildCloudBlockedBody } from "../lib/privacy";
 import {
   api,
   isAppError,
   type AnchorDraft,
+  type Attendee,
   type ImportProgress,
   type Meeting,
+  type MeetingInsights,
+  type MeetingSpeaker,
   type PermissionReport,
   type PrivacyPane,
   type SecretId,
   type SecretsStatus,
   type Settings,
+  type Speaker,
+  type SpeakerTarget,
 } from "../types/ipc";
+import { useAgendaStore } from "./agendaStore";
+import { useMemoryStore } from "./memoryStore";
+import { useModelStore } from "./modelStore";
 import { usePlayerStore } from "./playerStore";
 import { useRecordingStore } from "./recordingStore";
 import { useTranscriptStore } from "./transcriptStore";
 
-export type NotesTab = "notes" | "enhanced";
+export type NotesTab = "notes" | "enhanced" | "commitments";
+export type RightRail = "transcript" | "memory" | null;
+export type SettingsTab = "general" | "transcription" | "ai" | "people";
 export type SaveStatus = "idle" | "saving" | "saved" | "error";
 
 export interface PermissionDialogState {
@@ -29,6 +40,7 @@ export interface ConfirmDialogState {
   title: string;
   body: string;
   confirmLabel: string;
+  destructive?: boolean;
   onConfirm: () => Promise<void>;
 }
 
@@ -47,6 +59,9 @@ interface AppStoreState {
   rawNotes: string;
   enhancedNotes: string | null;
   anchors: AnchorDraft[];
+  speakers: MeetingSpeaker[];
+  attendees: Attendee[];
+  knownSpeakers: Speaker[];
   notesVersion: number;
   isDirty: boolean;
   saveStatus: SaveStatus;
@@ -54,13 +69,16 @@ interface AppStoreState {
 
   importProgress: Record<string, ImportProgress>;
   activeTab: NotesTab;
-  transcriptOpen: boolean;
+  activeRail: RightRail;
   settingsOpen: boolean;
+  settingsTab: SettingsTab;
   permissionDialog: PermissionDialogState | null;
   confirmDialog: ConfirmDialogState | null;
   isEnhancing: boolean;
   isRecordingActionPending: boolean;
   noticeError: string | null;
+  insightWarning: string | null;
+  speakerError: string | null;
   liveAnnouncement: string;
 
   bootstrap: () => Promise<void>;
@@ -73,29 +91,48 @@ interface AppStoreState {
   updateRawNotes: (rawNotes: string, anchors: AnchorDraft[]) => void;
   flushRawNotes: () => Promise<boolean>;
 
-  enhanceNotes: (id: string) => Promise<void>;
-  startRecording: (title?: string | null) => Promise<void>;
+  enhanceNotes: (id: string, allowCloud?: boolean) => Promise<void>;
+  startRecording: (title?: string | null, eventId?: string | null) => Promise<void>;
   stopRecording: () => Promise<void>;
   importAudio: (path: string) => Promise<void>;
   handleImportProgress: (progress: ImportProgress) => Promise<void>;
+  handleMeetingInsights: (payload: MeetingInsights) => Promise<void>;
+
+  loadKnownSpeakers: () => Promise<void>;
+  assignSpeaker: (meetingId: string, label: string, target: SpeakerTarget) => Promise<boolean>;
+  clearSpeaker: (meetingId: string, label: string) => Promise<boolean>;
+  dismissSpeaker: (meetingId: string, label: string) => Promise<boolean>;
+  renameSpeaker: (id: string, name: string) => Promise<boolean>;
+  mergeSpeakers: (from: string, into: string) => Promise<boolean>;
+  deleteSpeaker: (id: string) => Promise<boolean>;
+  deleteVoiceprints: (id: string) => Promise<boolean>;
+  clearSpeakerError: () => void;
 
   saveSettings: (settings: Settings) => Promise<boolean>;
+  togglePrivacyMode: () => Promise<boolean>;
   setSecret: (id: SecretId, value: string | null) => Promise<boolean>;
   openPrivacySettings: (pane: PrivacyPane) => Promise<void>;
   retryPermissions: () => Promise<void>;
 
   setActiveTab: (tab: NotesTab) => void;
   toggleTranscript: () => void;
+  toggleMemory: () => void;
+  setActiveRail: (rail: RightRail) => void;
   setSettingsOpen: (open: boolean) => void;
+  openSettings: (tab?: SettingsTab) => void;
+  setSettingsTab: (tab: SettingsTab) => void;
   dismissPermissionDialog: () => void;
   setConfirmDialog: (dialog: ConfirmDialogState | null) => void;
   dismissNoticeError: () => void;
+  dismissInsightWarning: () => void;
   announce: (message: string) => void;
   resetForTests: () => void;
 }
 
 let saveChain: Promise<boolean> = Promise.resolve(true);
 let openMeetingSeq = 0;
+let insightsSeq = 0;
+let knownSpeakersSeq = 0;
 
 function sortMeetingsNewestFirst(meetings: Meeting[]): Meeting[] {
   return meetings.slice().sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -128,6 +165,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   rawNotes: "",
   enhancedNotes: null,
   anchors: [],
+  speakers: [],
+  attendees: [],
+  knownSpeakers: [],
   notesVersion: 0,
   isDirty: false,
   saveStatus: "idle",
@@ -135,13 +175,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   importProgress: {},
   activeTab: "notes",
-  transcriptOpen: true,
+  activeRail: "transcript",
   settingsOpen: false,
+  settingsTab: "general",
   permissionDialog: null,
   confirmDialog: null,
   isEnhancing: false,
   isRecordingActionPending: false,
   noticeError: null,
+  insightWarning: null,
+  speakerError: null,
   liveAnnouncement: "",
 
   bootstrap: async () => {
@@ -201,6 +244,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (activeRecId) {
       await get().selectMeeting(activeRecId);
     }
+
+    // Load secondary Phase 2 data without blocking startup or vault setup.
+    void useModelStore.getState().loadModels();
+    void useMemoryStore.getState().loadStatus();
+    void useMemoryStore.getState().loadOpenCommitments();
+    void useAgendaStore.getState().refreshCalendar();
+    void get().loadKnownSpeakers();
   },
 
   refreshMeetings: async () => {
@@ -217,6 +267,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   selectMeeting: async (id, seekMs = null) => {
+    useAgendaStore.getState().closeBrief();
     const current = get();
     if (current.activeMeetingId === id && current.activeMeeting !== null) {
       if (seekMs !== null) {
@@ -236,6 +287,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       noticeError: null,
       saveError: null,
       saveStatus: "idle",
+      speakerError: null,
       activeTab: "notes",
     });
 
@@ -244,6 +296,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (seq !== openMeetingSeq) return;
 
       useTranscriptStore.getState().setMeetingTranscript(detail.meeting.id, detail.segments);
+      void useMemoryStore.getState().loadMeetingCommitments(detail.meeting.id);
       set((state) => ({
         meetings: upsertMeeting(state.meetings, detail.meeting),
         activeMeetingId: detail.meeting.id,
@@ -251,6 +304,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         rawNotes: detail.raw_notes,
         enhancedNotes: detail.enhanced_notes,
         anchors: toAnchorDrafts(detail.anchors),
+        speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
+        attendees: Array.isArray(detail.attendees) ? detail.attendees : [],
         isDirty: false,
         saveStatus: "idle",
         loadingMeetingDetail: false,
@@ -300,6 +355,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           rawNotes: deletedActive ? "" : state.rawNotes,
           enhancedNotes: deletedActive ? null : state.enhancedNotes,
           anchors: deletedActive ? [] : state.anchors,
+          speakers: deletedActive ? [] : state.speakers,
+          attendees: deletedActive ? [] : state.attendees,
           isDirty: deletedActive ? false : state.isDirty,
           saveStatus: deletedActive ? "idle" : state.saveStatus,
           liveAnnouncement: "Meeting deleted",
@@ -378,7 +435,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     return next;
   },
 
-  enhanceNotes: async (id) => {
+  enhanceNotes: async (id, allowCloud = false) => {
     if (get().isEnhancing) return;
     if (get().activeMeetingId === id && get().isDirty) {
       const saved = await get().flushRawNotes();
@@ -387,7 +444,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     set({ isEnhancing: true, noticeError: null, liveAnnouncement: "Enhancing notes" });
     try {
-      const detail = await api.enhanceNotes(id);
+      const detail = await api.enhanceNotes(id, allowCloud);
       // Never overwrite raw notes or anchors from the enhance response.
       set((state) => ({
         isEnhancing: false,
@@ -398,6 +455,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         liveAnnouncement: "Enhanced notes ready",
       }));
     } catch (error) {
+      if (isAppError(error) && error.kind === "cloud_blocked" && !allowCloud) {
+        const settings = get().settings;
+        set({
+          isEnhancing: false,
+          liveAnnouncement: "Cloud request blocked by Local-Only mode",
+          confirmDialog: {
+            title: "Send this meeting once?",
+            body: buildCloudBlockedBody("this meeting's transcript and your notes", settings),
+            confirmLabel: "Send once",
+            destructive: false,
+            onConfirm: () => get().enhanceNotes(id, true),
+          },
+        });
+        return;
+      }
       set({
         isEnhancing: false,
         noticeError: formatAppError(error, "Could not enhance notes").message,
@@ -406,7 +478,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  startRecording: async (title = null) => {
+  startRecording: async (title = null, eventId = null) => {
     if (get().isRecordingActionPending) return;
     set({ isRecordingActionPending: true, noticeError: null });
 
@@ -414,7 +486,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (get().activeMeetingId && get().isDirty) {
         await get().flushRawNotes();
       }
-      const meeting = await api.startRecording(title);
+      const meeting = await api.startRecording(title, eventId);
+      useAgendaStore.getState().closeBrief();
       useRecordingStore.getState().applyRecordingState({ meeting_id: meeting.id, elapsed_ms: 0 });
       useTranscriptStore.getState().clearSttStatus();
       useTranscriptStore.getState().setMeetingTranscript(meeting.id, []);
@@ -426,12 +499,32 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         rawNotes: "",
         enhancedNotes: null,
         anchors: [],
+        speakers: [],
+        attendees: [],
         isDirty: false,
         saveStatus: "idle",
+        speakerError: null,
         activeTab: "notes",
         permissionDialog: null,
         liveAnnouncement: "Recording started",
       }));
+
+      if (eventId) {
+        // Populate calendar attendees without touching any notes the user starts typing.
+        void api
+          .getMeeting(meeting.id)
+          .then((detail) => {
+            if (get().activeMeetingId === meeting.id) {
+              set({
+                attendees: Array.isArray(detail.attendees) ? detail.attendees : [],
+                speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
+              });
+            }
+          })
+          .catch(() => {
+            // Non-fatal: recording is already running.
+          });
+      }
     } catch (error) {
       if (isAppError(error) && error.kind === "microphone_denied") {
         set({
@@ -545,17 +638,187 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
+  handleMeetingInsights: async (payload) => {
+    if (payload.warning) {
+      set({ insightWarning: payload.warning, liveAnnouncement: payload.warning });
+    }
+
+    if (get().activeMeetingId !== payload.meeting_id) {
+      void useMemoryStore.getState().loadOpenCommitments();
+      return;
+    }
+
+    const seq = ++insightsSeq;
+    try {
+      const detail = await api.getMeeting(payload.meeting_id);
+      if (seq !== insightsSeq || get().activeMeetingId !== payload.meeting_id) {
+        return;
+      }
+      // Never touch rawNotes, anchors, notesVersion, isDirty, or saveStatus.
+      useTranscriptStore.getState().setMeetingTranscript(detail.meeting.id, detail.segments);
+      set((state) => ({
+        meetings: upsertMeeting(state.meetings, detail.meeting),
+        activeMeeting: detail.meeting,
+        speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
+        attendees: Array.isArray(detail.attendees) ? detail.attendees : [],
+      }));
+      void useMemoryStore.getState().loadMeetingCommitments(payload.meeting_id);
+      void useMemoryStore.getState().loadOpenCommitments();
+    } catch {
+      // Keep the existing view if the reload fails.
+    }
+  },
+
+  loadKnownSpeakers: async () => {
+    const seq = ++knownSpeakersSeq;
+    try {
+      const list = await api.listSpeakers();
+      if (seq !== knownSpeakersSeq) return;
+      set({ knownSpeakers: Array.isArray(list) ? list : [] });
+    } catch {
+      // Leave current speaker list unchanged.
+    }
+  },
+
+  assignSpeaker: async (meetingId, label, target) => {
+    set({ speakerError: null });
+    try {
+      const speakers = await api.assignSpeaker(meetingId, label, target);
+      if (get().activeMeetingId === meetingId) {
+        set({ speakers: Array.isArray(speakers) ? speakers : [] });
+      }
+      void get().loadKnownSpeakers();
+      set({ liveAnnouncement: "Speaker updated" });
+      return true;
+    } catch (error) {
+      set({ speakerError: formatAppError(error, "Could not name speaker").message });
+      return false;
+    }
+  },
+
+  clearSpeaker: async (meetingId, label) => {
+    set({ speakerError: null });
+    try {
+      const speakers = await api.clearSpeaker(meetingId, label);
+      if (get().activeMeetingId === meetingId) {
+        set({ speakers: Array.isArray(speakers) ? speakers : [] });
+      }
+      void get().loadKnownSpeakers();
+      set({ liveAnnouncement: "Speaker match undone" });
+      return true;
+    } catch (error) {
+      set({ speakerError: formatAppError(error, "Could not undo speaker match").message });
+      return false;
+    }
+  },
+
+  dismissSpeaker: async (meetingId, label) => {
+    set({ speakerError: null });
+    try {
+      const speakers = await api.dismissSpeaker(meetingId, label);
+      if (get().activeMeetingId === meetingId) {
+        set({ speakers: Array.isArray(speakers) ? speakers : [] });
+      }
+      set({ liveAnnouncement: "Suggestion dismissed" });
+      return true;
+    } catch (error) {
+      set({ speakerError: formatAppError(error, "Could not dismiss suggestion").message });
+      return false;
+    }
+  },
+
+  renameSpeaker: async (id, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    set({ speakerError: null });
+    try {
+      const list = await api.renameSpeaker(id, trimmed);
+      set({ knownSpeakers: Array.isArray(list) ? list : [], liveAnnouncement: "Person renamed" });
+      const activeId = get().activeMeetingId;
+      if (activeId) {
+        void get().handleMeetingInsights({ meeting_id: activeId, warning: null });
+      }
+      return true;
+    } catch (error) {
+      set({ speakerError: formatAppError(error, "Could not rename person").message });
+      return false;
+    }
+  },
+
+  mergeSpeakers: async (from, into) => {
+    set({ speakerError: null });
+    try {
+      const list = await api.mergeSpeakers(from, into);
+      set({ knownSpeakers: Array.isArray(list) ? list : [], liveAnnouncement: "People merged" });
+      const activeId = get().activeMeetingId;
+      if (activeId) {
+        void get().handleMeetingInsights({ meeting_id: activeId, warning: null });
+      }
+      return true;
+    } catch (error) {
+      set({ speakerError: formatAppError(error, "Could not merge people").message });
+      return false;
+    }
+  },
+
+  deleteSpeaker: async (id) => {
+    set({ speakerError: null });
+    try {
+      const list = await api.deleteSpeaker(id);
+      set({ knownSpeakers: Array.isArray(list) ? list : [], liveAnnouncement: "Person deleted" });
+      const activeId = get().activeMeetingId;
+      if (activeId) {
+        void get().handleMeetingInsights({ meeting_id: activeId, warning: null });
+      }
+      return true;
+    } catch (error) {
+      set({ speakerError: formatAppError(error, "Could not delete person").message });
+      return false;
+    }
+  },
+
+  deleteVoiceprints: async (id) => {
+    set({ speakerError: null });
+    try {
+      const list = await api.deleteVoiceprints(id);
+      set({
+        knownSpeakers: Array.isArray(list) ? list : [],
+        liveAnnouncement: "Voiceprint deleted",
+      });
+      return true;
+    } catch (error) {
+      set({ speakerError: formatAppError(error, "Could not delete voiceprint").message });
+      return false;
+    }
+  },
+
+  clearSpeakerError: () => set({ speakerError: null }),
+
   saveSettings: async (settings) => {
     set({ noticeError: null });
     try {
       const saved = await api.saveSettings(settings);
       set({ settings: saved, liveAnnouncement: "Settings saved" });
       await get().refreshMeetings();
+      void useMemoryStore.getState().loadStatus();
       return true;
     } catch (error) {
       set({ noticeError: formatAppError(error, "Could not save settings").message });
       return false;
     }
+  },
+
+  togglePrivacyMode: async () => {
+    if (useRecordingStore.getState().meetingId !== null) {
+      return false;
+    }
+    const current = get().settings;
+    if (!current) return false;
+    const nextMode = current.privacy_mode === "local_only" ? "cloud_fast" : "local_only";
+    return get().saveSettings({
+      ...current,
+      privacy_mode: nextMode,
+    });
   },
 
   setSecret: async (id, value) => {
@@ -603,19 +866,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   setActiveTab: (activeTab) => set({ activeTab }),
-  toggleTranscript: () => set((state) => ({ transcriptOpen: !state.transcriptOpen })),
+  toggleTranscript: () =>
+    set((state) => ({
+      activeRail: state.activeRail === "transcript" ? null : "transcript",
+    })),
+  toggleMemory: () =>
+    set((state) => ({
+      activeRail: state.activeRail === "memory" ? null : "memory",
+    })),
+  setActiveRail: (activeRail) => set({ activeRail }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  openSettings: (tab = "general") => set({ settingsOpen: true, settingsTab: tab }),
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
   dismissPermissionDialog: () => set({ permissionDialog: null }),
   setConfirmDialog: (confirmDialog) => set({ confirmDialog }),
   dismissNoticeError: () => set({ noticeError: null }),
+  dismissInsightWarning: () => set({ insightWarning: null }),
   announce: (liveAnnouncement) => set({ liveAnnouncement }),
 
   resetForTests: () => {
     saveChain = Promise.resolve(true);
     openMeetingSeq = 0;
+    insightsSeq = 0;
+    knownSpeakersSeq = 0;
     useRecordingStore.getState().reset();
     useTranscriptStore.getState().clear();
     usePlayerStore.getState().clearRequest();
+    useModelStore.getState().resetForTests();
+    useMemoryStore.getState().resetForTests();
+    useAgendaStore.getState().resetForTests();
     set({
       bootstrapped: false,
       loadingMeetings: false,
@@ -629,19 +908,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       rawNotes: "",
       enhancedNotes: null,
       anchors: [],
+      speakers: [],
+      attendees: [],
+      knownSpeakers: [],
       notesVersion: 0,
       isDirty: false,
       saveStatus: "idle",
       saveError: null,
       importProgress: {},
       activeTab: "notes",
-      transcriptOpen: true,
+      activeRail: "transcript",
       settingsOpen: false,
+      settingsTab: "general",
       permissionDialog: null,
       confirmDialog: null,
       isEnhancing: false,
       isRecordingActionPending: false,
       noticeError: null,
+      insightWarning: null,
+      speakerError: null,
       liveAnnouncement: "",
     });
   },

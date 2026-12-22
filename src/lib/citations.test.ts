@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { findCitations, parseCitation, renderEnhancedMarkdown } from "./citations";
+import {
+  findCitations,
+  parseCitation,
+  renderEnhancedMarkdown,
+  renderMemoryMarkdown,
+} from "./citations";
 
 describe("citations", () => {
   it("parses uncapped minutes like [75:30] and rejects invalid seconds like [99:99]", () => {
@@ -61,5 +66,43 @@ describe("citations", () => {
     expect(html.toLowerCase()).not.toContain("onerror");
     expect(html.toLowerCase()).not.toContain("onclick");
     expect(doc.querySelector("a")?.getAttribute("href")).toBe("https://example.com");
+  });
+
+  it("renders memory citations as buttons, drops unknown markers, escapes hostile titles, and leaves plain [MM:SS] alone", () => {
+    const html = renderMemoryMarkdown(
+      "Agreed in [[0]] and [[1]], ignore [[99]], keep [02:30] plain.",
+      [
+        {
+          meeting_id: "m1",
+          meeting_title: '<img src=x onerror="alert(1)"> Sync',
+          created_at: "2026-01-05T09:00:00Z",
+          start_ms: 65_000,
+          has_audio: true,
+        },
+        {
+          meeting_id: "m2",
+          meeting_title: "Planning",
+          created_at: "2026-01-06T09:00:00Z",
+          start_ms: null,
+          has_audio: false,
+        },
+      ],
+    );
+
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    expect(doc.querySelector("img")).toBeNull();
+    expect(html).toContain("&lt;img");
+
+    const buttons = [...doc.querySelectorAll("button.memory-citation")];
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]?.hasAttribute("onerror")).toBe(false);
+    expect(buttons[0]?.getAttribute("data-citation-index")).toBe("0");
+    expect(buttons[0]?.textContent).toBe('[<img src=x onerror="alert(1)"> Sync @ 01:05]');
+    expect(buttons[1]?.getAttribute("data-citation-index")).toBe("1");
+    expect(buttons[1]?.textContent).toBe("[Planning]");
+
+    expect(doc.querySelector("button.citation")).toBeNull();
+    expect(doc.body.textContent).toContain("keep [02:30] plain");
+    expect(doc.body.textContent).not.toContain("[[99]]");
   });
 });

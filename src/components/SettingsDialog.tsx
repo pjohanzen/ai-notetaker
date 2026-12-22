@@ -1,118 +1,23 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { formatAppError } from "../lib/errors";
-import { useAppStore } from "../stores/appStore";
-import type { AudioRetention, LlmProviderKind, SecretId, Settings } from "../types/ipc";
+import { useAgendaStore } from "../stores/agendaStore";
+import { useAppStore, type SettingsTab } from "../stores/appStore";
+import { useMemoryStore } from "../stores/memoryStore";
+import { useModelStore } from "../stores/modelStore";
+import type {
+  AudioRetention,
+  EmbeddingProviderKind,
+  LlmProviderKind,
+  ModelId,
+  PrivacyMode,
+  Settings,
+} from "../types/ipc";
 import { Dialog } from "./Dialog";
-
-interface SecretRowProps {
-  label: string;
-  id: SecretId;
-  saved: boolean;
-  helper?: string;
-  onSave: (id: SecretId, value: string | null) => Promise<boolean>;
-}
-
-function SecretRow({ label, id, saved, helper, onSave }: SecretRowProps) {
-  const [editing, setEditing] = useState(!saved);
-  const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const handleSave = async () => {
-    const trimmed = draft.trim();
-    if (!trimmed) return;
-    setBusy(true);
-    try {
-      const ok = await onSave(id, trimmed);
-      if (ok) {
-        setDraft("");
-        setEditing(false);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRemove = async () => {
-    setBusy(true);
-    try {
-      const ok = await onSave(id, null);
-      if (ok) {
-        setDraft("");
-        setEditing(true);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <label htmlFor={`secret-${id}`} className="text-xs font-medium text-ink">
-          {label}
-        </label>
-        {saved && !editing ? (
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-muted">Saved</span>
-            <button
-              type="button"
-              onClick={() => setEditing(true)}
-              className="rounded-control border border-line bg-paper px-2 py-0.5 text-ink hover:bg-rail"
-            >
-              Replace
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleRemove()}
-              className="rounded-control border border-line bg-paper px-2 py-0.5 text-record hover:bg-rail disabled:opacity-50"
-            >
-              Remove
-            </button>
-          </div>
-        ) : null}
-      </div>
-
-      {editing ? (
-        <div className="flex gap-2">
-          <input
-            id={`secret-${id}`}
-            type="password"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="Paste key"
-            autoComplete="off"
-            spellCheck={false}
-            className="min-w-0 flex-1 rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
-          />
-          <button
-            type="button"
-            disabled={busy || draft.trim().length === 0}
-            onClick={() => void handleSave()}
-            className="rounded-control bg-ink px-3 py-1 text-xs font-medium text-paper hover:opacity-90 disabled:opacity-40"
-          >
-            Save
-          </button>
-          {saved ? (
-            <button
-              type="button"
-              onClick={() => {
-                setDraft("");
-                setEditing(false);
-              }}
-              className="rounded-control border border-line bg-paper px-2.5 py-1 text-xs text-muted hover:text-ink"
-            >
-              Cancel
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {helper ? <p className="text-xs text-muted">{helper}</p> : null}
-    </div>
-  );
-}
+import { SettingsAiTab } from "./SettingsAiTab";
+import { SettingsGeneralTab } from "./SettingsGeneralTab";
+import { SettingsPeopleTab } from "./SettingsPeopleTab";
+import { SettingsTranscriptionTab } from "./SettingsTranscriptionTab";
 
 const DEFAULT_SETTINGS: Settings = {
   vault_path: null,
@@ -128,11 +33,11 @@ const DEFAULT_SETTINGS: Settings = {
   embedding_model: "",
 };
 
-const RETENTION_OPTIONS: Array<{ value: AudioRetention; label: string }> = [
-  { value: "days_7", label: "7 days" },
-  { value: "days_14", label: "14 days" },
-  { value: "days_30", label: "30 days" },
-  { value: "after_enhancement", label: "Delete right after enhancing" },
+const TABS: Array<{ id: SettingsTab; label: string }> = [
+  { id: "general", label: "General" },
+  { id: "transcription", label: "Transcription" },
+  { id: "ai", label: "AI" },
+  { id: "people", label: "People" },
 ];
 
 export function SettingsDialog() {
@@ -141,16 +46,38 @@ export function SettingsDialog() {
   const saveSettings = useAppStore((s) => s.saveSettings);
   const setSecret = useAppStore((s) => s.setSecret);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
+  const activeTab = useAppStore((s) => s.settingsTab);
+  const setActiveTab = useAppStore((s) => s.setSettingsTab);
+  const loadKnownSpeakers = useAppStore((s) => s.loadKnownSpeakers);
+  const loadModels = useModelStore((s) => s.loadModels);
+  const loadMemoryStatus = useMemoryStore((s) => s.loadStatus);
+  const refreshCalendar = useAgendaStore((s) => s.refreshCalendar);
 
   const initial = settings ?? DEFAULT_SETTINGS;
   const [vaultPath, setVaultPath] = useState<string | null>(initial.vault_path);
+  const [audioRetention, setAudioRetention] = useState<AudioRetention>(initial.audio_retention);
+  const [privacyMode, setPrivacyMode] = useState<PrivacyMode>(initial.privacy_mode);
   const [sttModel, setSttModel] = useState(initial.stt_model);
+  const [whisperModel, setWhisperModel] = useState<Exclude<ModelId, "voice_embedding">>(
+    initial.whisper_model,
+  );
   const [llmProvider, setLlmProvider] = useState<LlmProviderKind>(initial.llm_provider);
   const [llmBaseUrl, setLlmBaseUrl] = useState(initial.llm_base_url ?? "");
   const [llmModel, setLlmModel] = useState(initial.llm_model);
-  const [audioRetention, setAudioRetention] = useState<AudioRetention>(initial.audio_retention);
+  const [embeddingProvider, setEmbeddingProvider] = useState<EmbeddingProviderKind>(
+    initial.embedding_provider,
+  );
+  const [embeddingBaseUrl, setEmbeddingBaseUrl] = useState(initial.embedding_base_url ?? "");
+  const [embeddingModel, setEmbeddingModel] = useState(initial.embedding_model);
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void loadModels();
+    void loadMemoryStatus();
+    void loadKnownSpeakers();
+    void refreshCalendar();
+  }, [loadModels, loadMemoryStatus, loadKnownSpeakers, refreshCalendar]);
 
   const handlePickVault = async () => {
     setLocalError(null);
@@ -175,6 +102,7 @@ export function SettingsDialog() {
     setLocalError(null);
     try {
       const trimmedBaseUrl = llmBaseUrl.trim();
+      const trimmedEmbedBaseUrl = embeddingBaseUrl.trim();
       const ok = await saveSettings({
         ...initial,
         vault_path: vaultPath,
@@ -183,6 +111,11 @@ export function SettingsDialog() {
         llm_base_url: trimmedBaseUrl.length > 0 ? trimmedBaseUrl : null,
         llm_model: llmModel.trim(),
         audio_retention: audioRetention,
+        privacy_mode: privacyMode,
+        whisper_model: whisperModel,
+        embedding_provider: embeddingProvider,
+        embedding_base_url: trimmedEmbedBaseUrl.length > 0 ? trimmedEmbedBaseUrl : null,
+        embedding_model: embeddingModel.trim(),
       });
       if (ok) {
         setSettingsOpen(false);
@@ -192,12 +125,15 @@ export function SettingsDialog() {
     }
   };
 
-  const llmSecretId: SecretId | null =
-    llmProvider === "anthropic"
-      ? "anthropic"
-      : llmProvider === "openai_compatible"
-        ? "openai_compatible"
-        : null;
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const currentIndex = TABS.findIndex((t) => t.id === activeTab);
+    const delta = e.key === "ArrowRight" ? 1 : -1;
+    const next = TABS[(currentIndex + delta + TABS.length) % TABS.length]!;
+    setActiveTab(next.id);
+    document.getElementById(`settings-tab-${next.id}`)?.focus();
+  };
 
   return (
     <Dialog
@@ -206,140 +142,78 @@ export function SettingsDialog() {
       onClose={() => setSettingsOpen(false)}
       wide
     >
-      <form onSubmit={(e) => void handleSaveSettings(e)} className="space-y-5">
-        <fieldset className="space-y-2 border-t border-line pt-4">
-          <legend className="pr-2 text-sm font-medium text-ink">Notes vault</legend>
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              readOnly
-              aria-label="Vault folder path"
-              value={vaultPath ?? "Not chosen"}
-              className="min-w-0 flex-1 rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-muted"
-            />
+      <form onSubmit={(e) => void handleSaveSettings(e)} className="space-y-4">
+        <div
+          role="tablist"
+          aria-label="Settings sections"
+          onKeyDown={handleTabKeyDown}
+          className="flex h-9 items-center gap-4 border-b border-line"
+        >
+          {TABS.map((tab) => (
             <button
+              key={tab.id}
               type="button"
-              onClick={() => void handlePickVault()}
-              className="shrink-0 rounded-control border border-line bg-paper px-3 py-1 text-xs text-ink hover:bg-rail"
+              role="tab"
+              id={`settings-tab-${tab.id}`}
+              aria-selected={activeTab === tab.id}
+              aria-controls={`settings-panel-${tab.id}`}
+              tabIndex={activeTab === tab.id ? 0 : -1}
+              onClick={() => setActiveTab(tab.id)}
+              className={`h-full border-b-2 text-xs font-medium ${
+                activeTab === tab.id
+                  ? "border-ink text-ink"
+                  : "border-transparent text-muted hover:text-ink"
+              }`}
             >
-              Choose folder
+              {tab.label}
             </button>
-          </div>
-        </fieldset>
+          ))}
+        </div>
 
-        <fieldset className="space-y-3 border-t border-line pt-4">
-          <legend className="pr-2 text-sm font-medium text-ink">Transcription (Deepgram)</legend>
-          <SecretRow
-            id="deepgram"
-            label="Deepgram API key"
-            saved={Boolean(secretsStatus?.deepgram)}
-            helper={
-              secretsStatus?.deepgram
-                ? undefined
-                : "Without a key, recording works but live transcription is off."
-            }
-            onSave={setSecret}
-          />
-          <div className="space-y-1">
-            <label htmlFor="stt-model" className="block text-xs font-medium text-ink">
-              Deepgram model
-            </label>
-            <input
-              id="stt-model"
-              type="text"
-              value={sttModel}
-              onChange={(e) => setSttModel(e.target.value)}
-              placeholder="nova-3"
-              className="w-full rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
+        <div
+          role="tabpanel"
+          id={`settings-panel-${activeTab}`}
+          aria-labelledby={`settings-tab-${activeTab}`}
+        >
+          {activeTab === "general" ? (
+            <SettingsGeneralTab
+              vaultPath={vaultPath}
+              audioRetention={audioRetention}
+              onPickVault={() => void handlePickVault()}
+              onAudioRetentionChange={setAudioRetention}
             />
-          </div>
-        </fieldset>
-
-        <fieldset className="space-y-3 border-t border-line pt-4">
-          <legend className="pr-2 text-sm font-medium text-ink">Note enhancement (LLM)</legend>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label htmlFor="llm-provider" className="block text-xs font-medium text-ink">
-                Provider
-              </label>
-              <select
-                id="llm-provider"
-                value={llmProvider}
-                onChange={(e) => setLlmProvider(e.target.value as LlmProviderKind)}
-                className="w-full rounded-control border border-line bg-paper px-2 py-1 text-sm text-ink"
-              >
-                <option value="anthropic">Anthropic</option>
-                <option value="openai_compatible">OpenAI-compatible</option>
-                <option value="ollama">Ollama (local)</option>
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="llm-model" className="block text-xs font-medium text-ink">
-                Model
-              </label>
-              <input
-                id="llm-model"
-                type="text"
-                value={llmModel}
-                onChange={(e) => setLlmModel(e.target.value)}
-                placeholder="Model name"
-                className="w-full rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <label htmlFor="llm-base-url" className="block text-xs font-medium text-ink">
-              Base URL (optional)
-            </label>
-            <input
-              id="llm-base-url"
-              type="url"
-              value={llmBaseUrl}
-              onChange={(e) => setLlmBaseUrl(e.target.value)}
-              placeholder={
-                llmProvider === "ollama"
-                  ? "http://localhost:11434"
-                  : "Leave blank to use provider default"
-              }
-              className="w-full rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
+          ) : activeTab === "transcription" ? (
+            <SettingsTranscriptionTab
+              privacyMode={privacyMode}
+              sttModel={sttModel}
+              whisperModel={whisperModel}
+              secretsStatus={secretsStatus}
+              onPrivacyModeChange={setPrivacyMode}
+              onSttModelChange={setSttModel}
+              onWhisperModelChange={setWhisperModel}
+              onSaveSecret={setSecret}
             />
-          </div>
-
-          {llmSecretId ? (
-            <SecretRow
-              id={llmSecretId}
-              label={
-                llmProvider === "anthropic" ? "Anthropic API key" : "OpenAI-compatible API key"
-              }
-              saved={Boolean(secretsStatus?.[llmSecretId])}
-              onSave={setSecret}
+          ) : activeTab === "ai" ? (
+            <SettingsAiTab
+              llmProvider={llmProvider}
+              llmBaseUrl={llmBaseUrl}
+              llmModel={llmModel}
+              embeddingProvider={embeddingProvider}
+              embeddingBaseUrl={embeddingBaseUrl}
+              embeddingModel={embeddingModel}
+              secretsStatus={secretsStatus}
+              onLlmProviderChange={setLlmProvider}
+              onLlmBaseUrlChange={setLlmBaseUrl}
+              onLlmModelChange={setLlmModel}
+              onEmbeddingProviderChange={setEmbeddingProvider}
+              onEmbeddingBaseUrlChange={setEmbeddingBaseUrl}
+              onEmbeddingModelChange={setEmbeddingModel}
+              onSaveSecret={setSecret}
             />
           ) : (
-            <p className="text-xs text-muted">Ollama runs locally and needs no API key.</p>
+            <SettingsPeopleTab />
           )}
-        </fieldset>
-
-        <fieldset className="space-y-2 border-t border-line pt-4">
-          <legend className="pr-2 text-sm font-medium text-ink">Audio retention</legend>
-          <div className="space-y-1.5">
-            {RETENTION_OPTIONS.map((option) => (
-              <label key={option.value} className="flex items-center gap-2 text-sm text-ink">
-                <input
-                  type="radio"
-                  name="audio_retention"
-                  value={option.value}
-                  checked={audioRetention === option.value}
-                  onChange={() => setAudioRetention(option.value)}
-                />
-                <span>{option.label}</span>
-              </label>
-            ))}
-          </div>
-          <p className="text-xs text-muted">
-            Applies to new recordings. Existing recordings keep their current deletion date.
-          </p>
-        </fieldset>
+        </div>
 
         {localError ? (
           <p className="text-xs text-record" role="alert">
