@@ -63,7 +63,7 @@ describe("appStore", () => {
 
     await useAppStore.getState().selectMeeting("m2");
 
-    expect(order).toEqual(["save_raw_notes:m1", "get_meeting:m2"]);
+    expect(order).toEqual(["save_raw_notes:m1", "get_meeting:m2", "list_commitments:"]);
     expect(useAppStore.getState().activeMeetingId).toBe("m2");
     expect(useAppStore.getState().rawNotes).toBe("second notes");
     expect(useAppStore.getState().isDirty).toBe(false);
@@ -98,5 +98,79 @@ describe("appStore", () => {
     expect(useAppStore.getState().rawNotes).toBe(originalRaw);
     expect(useAppStore.getState().anchors).toEqual(originalAnchors);
     expect(useAppStore.getState().enhancedNotes).toBe("- Summary [01:10]");
+  });
+
+  it("meeting-insights updates transcript, speakers, commitments and warning without touching unsaved raw notes or anchors", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_meeting") {
+        return {
+          ...detail("m1", "SERVER OVERWRITE ATTEMPT"),
+          segments: [
+            {
+              id: "s1",
+              meeting_id: "m1",
+              track: "others",
+              speaker_label: "Speaker 1",
+              start_ms: 5_000,
+              end_ms: 8_000,
+              text: "Hello from background analysis",
+              is_final: true,
+            },
+          ],
+          speakers: [
+            {
+              label: "Speaker 1",
+              speaker_id: "sp1",
+              speaker_name: "Ana",
+              state: "auto",
+              score: 0.91,
+            },
+          ],
+        };
+      }
+      if (cmd === "list_commitments") {
+        return [
+          {
+            id: "c1",
+            meeting_id: "m1",
+            meeting_title: "Meeting",
+            owner: "Ana",
+            text: "Send recap",
+            due_hint: "Friday",
+            timestamp_ms: 5_000,
+            status: "open",
+            created_at: "2026-01-05T09:00:00Z",
+          },
+        ];
+      }
+      return undefined;
+    });
+
+    const unsavedRaw = "- unsaved draft typed right now";
+    const unsavedAnchors = [{ line_index: 0, timestamp_ms: 12_000 }];
+
+    useAppStore.setState({
+      activeMeetingId: "m1",
+      activeMeeting: meeting("m1"),
+      rawNotes: unsavedRaw,
+      anchors: unsavedAnchors,
+      isDirty: true,
+      notesVersion: 3,
+      saveStatus: "idle",
+    });
+
+    await useAppStore.getState().handleMeetingInsights({
+      meeting_id: "m1",
+      warning: "Semantic search is not up to date.",
+    });
+
+    const state = useAppStore.getState();
+    expect(state.rawNotes).toBe(unsavedRaw);
+    expect(state.anchors).toEqual(unsavedAnchors);
+    expect(state.isDirty).toBe(true);
+    expect(state.notesVersion).toBe(3);
+    expect(state.insightWarning).toBe("Semantic search is not up to date.");
+    expect(state.speakers).toHaveLength(1);
+    expect(state.speakers[0]?.speaker_name).toBe("Ana");
   });
 });

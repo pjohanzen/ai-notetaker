@@ -15,6 +15,8 @@ function getFocusable(container: HTMLElement): HTMLElement[] {
   );
 }
 
+const trapStack: HTMLElement[] = [];
+
 /**
  * Traps Tab focus inside `containerRef` while active, closes on Escape, and
  * restores focus to the element that was focused before opening.
@@ -29,6 +31,7 @@ export function useFocusTrap(
     const container = containerRef.current;
     if (!container) return;
 
+    trapStack.push(container);
     const previouslyFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
@@ -40,6 +43,9 @@ export function useFocusTrap(
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      // Only the topmost open dialog handles Escape and Tab.
+      if (trapStack[trapStack.length - 1] !== container) return;
+
       if (event.key === "Escape" && onClose) {
         event.preventDefault();
         event.stopPropagation();
@@ -76,6 +82,10 @@ export function useFocusTrap(
     document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
+      const idx = trapStack.lastIndexOf(container);
+      if (idx !== -1) {
+        trapStack.splice(idx, 1);
+      }
       if (previouslyFocused && document.contains(previouslyFocused)) {
         previouslyFocused.focus();
       }

@@ -5,10 +5,15 @@ interface TranscriptStoreState {
   meetingId: string | null;
   segments: TranscriptSegment[];
   sttStatus: Partial<Record<Track, SttStatusEvent>>;
+  pendingScrollMs: number | null;
+  transcriptNotice: string | null;
   setMeetingTranscript: (meetingId: string, segments: TranscriptSegment[]) => void;
   upsertSegment: (segment: TranscriptSegment) => void;
   setSttStatus: (status: SttStatusEvent) => void;
   clearSttStatus: () => void;
+  requestScrollTo: (ms: number | null, notice?: string | null) => void;
+  clearPendingScroll: () => void;
+  clearTranscriptNotice: () => void;
   clear: () => void;
 }
 
@@ -59,6 +64,8 @@ export const useTranscriptStore = create<TranscriptStoreState>((set, get) => ({
   meetingId: null,
   segments: [],
   sttStatus: {},
+  pendingScrollMs: null,
+  transcriptNotice: null,
 
   setMeetingTranscript: (meetingId, segments) => {
     const ordered = segments.slice().sort((a, b) => a.start_ms - b.start_ms);
@@ -83,5 +90,19 @@ export const useTranscriptStore = create<TranscriptStoreState>((set, get) => ({
 
   clearSttStatus: () => set({ sttStatus: {} }),
 
-  clear: () => set({ meetingId: null, segments: [], sttStatus: {} }),
+  requestScrollTo: (pendingScrollMs, notice = null) =>
+    set({ pendingScrollMs, transcriptNotice: notice }),
+
+  clearPendingScroll: () => set({ pendingScrollMs: null }),
+
+  clearTranscriptNotice: () => set({ transcriptNotice: null }),
+
+  clear: () =>
+    set({
+      meetingId: null,
+      segments: [],
+      sttStatus: {},
+      pendingScrollMs: null,
+      transcriptNotice: null,
+    }),
 }));

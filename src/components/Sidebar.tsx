@@ -7,6 +7,7 @@ import { formatDuration, formatMeetingDate, formatTimestamp } from "../lib/time"
 import { useAppStore } from "../stores/appStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import { api, type ImportProgress, type SearchHit } from "../types/ipc";
+import { UpcomingSection } from "./UpcomingSection";
 
 function SnippetText({ snippet }: { snippet: string }) {
   const parts = splitSearchSnippet(snippet);
@@ -137,6 +138,7 @@ export function Sidebar() {
       </div>
 
       <div className="flex-1 overflow-y-auto px-1.5 py-2">
+        {!showingSearch ? <UpcomingSection /> : null}
         {showingSearch ? (
           <div className="space-y-0.5" aria-live="polite">
             {searching ? (

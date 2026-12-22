@@ -1,5 +1,7 @@
 import DOMPurify from "dompurify";
 import { Marked, type Tokens } from "marked";
+import type { MemoryCitation } from "../types/ipc";
+import { formatTimestamp } from "./time";
 
 export interface CitationMatch {
   start: number;
@@ -146,7 +148,16 @@ const ALLOWED_TAGS = [
   "button",
 ];
 
-const ALLOWED_ATTR = ["href", "title", "rel", "type", "class", "data-ms", "aria-label"];
+const ALLOWED_ATTR = [
+  "href",
+  "title",
+  "rel",
+  "type",
+  "class",
+  "data-ms",
+  "data-citation-index",
+  "aria-label",
+];
 
 /**
  * Renders enhanced markdown notes to sanitised HTML with clickable `[MM:SS]` buttons
@@ -154,6 +165,80 @@ const ALLOWED_ATTR = ["href", "title", "rel", "type", "class", "data-ms", "aria-
  */
 export function renderEnhancedMarkdown(markdown: string): string {
   const rendered = enhancedMarked.parse(markdown, { async: false });
+  return DOMPurify.sanitize(rendered, {
+    ALLOWED_TAGS,
+    ALLOWED_ATTR,
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+  });
+}
+
+const MEMORY_MARKER_RE = /\[\[(\d+)\]\]/g;
+
+function replaceMemoryMarkers(rawText: string, citations: MemoryCitation[]): string {
+  MEMORY_MARKER_RE.lastIndex = 0;
+  let out = "";
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MEMORY_MARKER_RE.exec(rawText)) !== null) {
+    if (match.index > cursor) {
+      out += escapeHtml(rawText.slice(cursor, match.index));
+    }
+    const indexStr = match[1];
+    const index = indexStr !== undefined ? Number.parseInt(indexStr, 10) : -1;
+    const citation = Number.isSafeInteger(index) && index >= 0 ? citations[index] : undefined;
+    if (citation) {
+      const timeSuffix =
+        citation.start_ms !== null ? ` @ ${formatTimestamp(citation.start_ms)}` : "";
+      const display = `[${citation.meeting_title}${timeSuffix}]`;
+      const aria = `Open ${citation.meeting_title}${timeSuffix}`;
+      out += `<button type="button" class="memory-citation" data-citation-index="${index}" aria-label="${escapeHtml(aria)}">${escapeHtml(display)}</button>`;
+    }
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < rawText.length) {
+    out += escapeHtml(rawText.slice(cursor));
+  }
+  return out;
+}
+
+/**
+ * Renders a memory answer to sanitised HTML. `[[n]]` becomes a button pointing to
+ * `citations[n]`; unknown markers disappear; plain `[MM:SS]` stays plain text.
+ */
+export function renderMemoryMarkdown(markdown: string, citations: MemoryCitation[]): string {
+  const memoryMarked = new Marked({
+    gfm: true,
+    breaks: false,
+    renderer: {
+      html() {
+        return "";
+      },
+      code({ text, lang }: Tokens.Code) {
+        const langClass = lang ? ` class="language-${escapeHtml(lang.split(/\s+/)[0] ?? "")}"` : "";
+        return `<pre><code${langClass}>${escapeHtml(text)}</code></pre>\n`;
+      },
+      codespan({ text }: Tokens.Codespan) {
+        return `<code>${escapeHtml(text)}</code>`;
+      },
+      link({ href, title, tokens }: Tokens.Link) {
+        const inner = this.parser.parseInline(tokens);
+        if (!href || !isSafeLinkHref(href)) {
+          return inner;
+        }
+        const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+        return `<a href="${escapeHtml(href)}"${titleAttr} rel="noopener noreferrer">${inner}</a>`;
+      },
+      text(token: Tokens.Text | Tokens.Escape) {
+        if ("tokens" in token && token.tokens) {
+          return this.parser.parseInline(token.tokens);
+        }
+        return replaceMemoryMarkers(token.text, citations);
+      },
+    },
+  });
+
+  const rendered = memoryMarked.parse(markdown, { async: false });
   return DOMPurify.sanitize(rendered, {
     ALLOWED_TAGS,
     ALLOWED_ATTR,

@@ -5,6 +5,7 @@ interface ConfirmDialogProps {
   title: string;
   body: string;
   confirmLabel: string;
+  destructive?: boolean;
   onConfirm: () => Promise<void>;
   onCancel: () => void;
 }
@@ -13,6 +14,7 @@ export function ConfirmDialog({
   title,
   body,
   confirmLabel,
+  destructive = true,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -43,7 +45,11 @@ export function ConfirmDialog({
           type="button"
           onClick={() => void handleConfirm()}
           disabled={pending}
-          className="rounded-control bg-record px-3 py-1.5 text-sm font-medium text-on-record hover:opacity-90 disabled:opacity-50"
+          className={
+            destructive
+              ? "rounded-control bg-record px-3 py-1.5 text-sm font-medium text-on-record hover:opacity-90 disabled:opacity-50"
+              : "rounded-control bg-ink px-3.5 py-1.5 text-sm font-medium text-paper hover:opacity-90 disabled:opacity-50"
+          }
         >
           {pending ? "Working…" : confirmLabel}
         </button>

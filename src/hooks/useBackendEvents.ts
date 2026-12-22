@@ -3,7 +3,9 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isAudioFilePath } from "../lib/audio";
 import { emitAudioLevel } from "../lib/levelBus";
+import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
+import { useModelStore } from "../stores/modelStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import { useTranscriptStore } from "../stores/transcriptStore";
 import { on } from "../types/ipc";
@@ -76,6 +78,35 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
     attach(
       on("import-progress", (payload) => {
         void useAppStore.getState().handleImportProgress(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("model-progress", (payload) => {
+        useModelStore.getState().applyProgress(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("meeting-insights", (payload) => {
+        void useAppStore.getState().handleMeetingInsights(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("calendar-changed", () => {
+        void useAgendaStore.getState().refreshCalendar();
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("brief-ready", (payload) => {
+        useAgendaStore.getState().setReadyBrief(payload);
+        useAppStore.getState().announce(`${payload.event.title} is starting soon`);
       }),
       lifecycle,
     );
