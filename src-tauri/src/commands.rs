@@ -119,12 +119,15 @@ pub async fn delete_meeting(state: State<'_, AppState>, id: String) -> AppResult
 
 #[tauri::command(async)]
 pub fn save_raw_notes(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     raw_notes: String,
     anchors: Vec<AnchorDraft>,
 ) -> AppResult<()> {
-    state.store.save_raw_notes(&id, &raw_notes, &anchors)
+    state.store.save_raw_notes(&id, &raw_notes, &anchors)?;
+    insights::notes_edited(&app, id);
+    Ok(())
 }
 
 #[tauri::command(async)]

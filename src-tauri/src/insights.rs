@@ -10,8 +10,8 @@ use crate::{
     contracts::{
         ApiKey, AppError, AppResult, ChatTurn, Commitment, CommitmentDraft, CommitmentFilter,
         CommitmentStatus, EmbeddingProviderKind, LlmProviderKind, LlmRequest, MeetingDetail,
-        MeetingInsights, MeetingSpeaker, MemoryAnswer, MemoryStatus, ModelId, RetrievalMode,
-        SecretId, Settings, Speaker, SpeakerMatchState, SpeakerTarget, event,
+        MeetingInsights, MeetingSpeaker, MeetingStatus, MemoryAnswer, MemoryStatus, ModelId,
+        RetrievalMode, SecretId, Settings, Speaker, SpeakerMatchState, SpeakerTarget, event,
     },
     llm::{self, Prompt},
     memory::{self, EmbeddingConfig},
@@ -132,6 +132,29 @@ pub fn index_backlog(app: &AppHandle) {
 async fn reindex(state: &AppState, meeting_id: &str) -> AppResult<()> {
     let (store, id) = (Arc::clone(&state.store), meeting_id.to_owned());
     blocking(move || memory::index_meeting(&store, &id)).await
+}
+
+/// Keeps memory in step with notes edited after a meeting. Queued behind `insights`, so the
+/// last save always wins. New text is found by keyword until the next embedding run.
+pub fn notes_edited(app: &AppHandle, meeting_id: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let _running = state.insights.lock().await;
+        // A meeting still being recorded or imported is indexed when it finishes.
+        let finished = state.store.meeting(&meeting_id).is_ok_and(|detail| {
+            matches!(
+                detail.meeting.status,
+                MeetingStatus::Ready | MeetingStatus::Failed
+            )
+        });
+        if !finished {
+            return;
+        }
+        if let Err(error) = reindex(&state, &meeting_id).await {
+            eprintln!("memory: could not index edited notes: {error}");
+        }
+    });
 }
 
 /// Names are part of what memory searches, so a changed or forgotten name has to reach the

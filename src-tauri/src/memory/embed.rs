@@ -10,6 +10,7 @@ use crate::contracts::{
     ApiKey, AppError, AppResult, BoxFuture, EmbeddingProvider, EmbeddingProviderKind,
     EmbeddingRequest,
 };
+use crate::privacy;
 use crate::storage::Store;
 
 use super::{ChunkEmbeddingWrite, EmbeddingConfig};
@@ -46,7 +47,7 @@ impl EmbeddingProvider for HttpEmbeddingProvider {
 fn build_http_client() -> AppResult<reqwest::Client> {
     // Best-effort install so standalone tests work outside `lib::run`.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    reqwest::Client::builder()
+    privacy::http_client()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .build()

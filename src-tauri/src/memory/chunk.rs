@@ -7,7 +7,7 @@ use aws_lc_rs::digest;
 use crate::contracts::{AppResult, MeetingDetail, SpeakerMatchState, TranscriptSegment};
 use crate::storage::Store;
 
-use super::{ChunkDraft, ChunkSource};
+use super::{ChunkDraft, ChunkSource, collapse_newlines};
 
 const TARGET_CHUNK_CHARS: usize = 900;
 const PAUSE_BREAK_MS: i64 = 20_000;
@@ -86,10 +86,6 @@ fn resolved_speaker_name<'a>(detail: &'a MeetingDetail, label: &'a str) -> &'a s
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .unwrap_or(label)
-}
-
-fn collapse_newlines(text: &str) -> String {
-    text.replace("\r\n", " ").replace(['\n', '\r'], " ")
 }
 
 fn chunk_transcript(detail: &MeetingDetail) -> Vec<ChunkDraft> {

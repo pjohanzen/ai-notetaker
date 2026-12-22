@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use crate::contracts::{AppError, AppResult, ChatTurn, MemoryAnswer, MemoryCitation};
 use crate::llm::Prompt;
 
-use super::Retrieval;
 use super::chunk::{find_closing_backticks, is_closing_fence, parse_opening_fence};
+use super::{Retrieval, collapse_newlines};
 
 const MAX_HISTORY_TURNS: usize = 4;
 const MAX_HISTORY_CHARS: usize = 4_000;
@@ -99,7 +99,7 @@ pub(super) fn build_answer_prompt(
         let time = format_time_opt(passage.citation.start_ms);
         user.push_str(&format!(
             "[S{num}] {} | {} | {}\n",
-            passage.citation.meeting_title.trim(),
+            collapse_newlines(passage.citation.meeting_title.trim()),
             passage.citation.created_at.trim(),
             time
         ));
@@ -311,7 +311,7 @@ fn parse_source_refs(s: &str) -> Option<(usize, Vec<usize>)> {
     }
 
     let mut nums = Vec::new();
-    for part in inner.split(',') {
+    for part in inner.split([',', ';']) {
         let token = part.trim();
         let digits = token.strip_prefix('S')?;
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {

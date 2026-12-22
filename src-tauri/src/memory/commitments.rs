@@ -5,6 +5,8 @@ use serde::Deserialize;
 use crate::contracts::{AppError, AppResult, CommitmentDraft, MeetingDetail, TranscriptSegment};
 use crate::llm::Prompt;
 
+use super::collapse_newlines;
+
 const MAX_COMMITMENTS: usize = 50;
 const MAX_TEXT_CHARS: usize = 500;
 const MAX_OWNER_CHARS: usize = 120;
@@ -43,10 +45,6 @@ fn format_timestamp(ms: i64) -> String {
     format!("[{mins:02}:{secs:02}]")
 }
 
-fn collapse_newlines(text: &str) -> String {
-    text.replace("\r\n", " ").replace(['\n', '\r'], " ")
-}
-
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let trimmed = text.trim();
     if trimmed.chars().count() <= max_chars {
@@ -66,12 +64,12 @@ pub(super) fn build_commitments_prompt(detail: &MeetingDetail) -> AppResult<Prom
     let mut user = String::new();
     user.push_str(&format!(
         "Meeting: {} ({})\n\n## Transcript\n",
-        detail.meeting.title.trim(),
+        collapse_newlines(detail.meeting.title.trim()),
         detail.meeting.created_at.trim()
     ));
     for seg in segments {
         let stamp = format_timestamp(seg.start_ms);
-        let speaker = seg.speaker_label.trim();
+        let speaker = collapse_newlines(seg.speaker_label.trim());
         let text = collapse_newlines(seg.text.trim());
         user.push_str(&format!("{stamp} {speaker}: {text}\n"));
     }

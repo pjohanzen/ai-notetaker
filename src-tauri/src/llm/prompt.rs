@@ -56,7 +56,10 @@ pub(crate) fn build_prompt(detail: &MeetingDetail) -> AppResult<Prompt> {
 
     let mut user = String::new();
     user.push_str("# Meeting Context\n");
-    user.push_str(&format!("Title: {}\n", detail.meeting.title.trim()));
+    user.push_str(&format!(
+        "Title: {}\n",
+        detail.meeting.title.replace(['\r', '\n'], " ").trim()
+    ));
     user.push_str(&format!("Date: {}\n\n", detail.meeting.created_at.trim()));
 
     user.push_str("## Raw Notes\n");

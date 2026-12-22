@@ -132,6 +132,12 @@ pub fn embedding_provider(kind: EmbeddingProviderKind) -> AppResult<Box<dyn Embe
     embed::embedding_provider(kind)
 }
 
+/// For values that share a line of a prompt with its own markers, so that a title or name
+/// cannot start a line of its own.
+fn collapse_newlines(text: &str) -> String {
+    text.replace("\r\n", " ").replace(['\n', '\r'], " ")
+}
+
 /// Brings a meeting's chunks up to date. Unchanged chunks keep their embedding. Uses named
 /// speakers where they are known. No network.
 pub fn index_meeting(store: &Store, meeting_id: &str) -> AppResult<()> {
