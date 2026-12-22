@@ -27,9 +27,9 @@ tokio = { version = "1.55.0", default-features = false, features = ["rt-multi-th
 rusqlite = { version = "0.44.0", default-features = false, features = ["cache"] }
 serde_yaml_ng = "0.10.0"
 
-# --- stt-import and llm-enhance. One TLS stack (rustls + ring) shared by HTTP and WebSocket. ---
+# --- stt-import and llm-enhance. One TLS stack (rustls + aws-lc) shared by HTTP and WebSocket. ---
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream", "http2"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 
