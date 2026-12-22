@@ -347,22 +347,31 @@ impl Store {
         Ok(())
     }
 
-    /// Total chunks, and how many are embedded with `model`.
-    pub fn memory_counts(&self, model: Option<&str>) -> AppResult<(u32, u32)> {
+    /// Chunks that can be embedded, and how many are, with `model`. Pass
+    /// `include_local_only` as in `next_unembedded_chunks`.
+    pub fn memory_counts(
+        &self,
+        model: Option<&str>,
+        include_local_only: bool,
+    ) -> AppResult<(u32, u32)> {
         let conn = self.lock_conn();
         let total: i64 = conn
-            .prepare_cached("SELECT COUNT(*) FROM meeting_chunks")
+            .prepare_cached(
+                "SELECT COUNT(*) FROM meeting_chunks
+                 WHERE ?1 OR meeting_id NOT IN (SELECT id FROM meetings WHERE local_only)",
+            )
             .map_err(storage_err)?
-            .query_row([], |row| row.get(0))
+            .query_row([include_local_only], |row| row.get(0))
             .map_err(storage_err)?;
         let embedded: i64 = match model.map(str::trim).filter(|m| !m.is_empty()) {
             Some(m) => conn
                 .prepare_cached(
                     "SELECT COUNT(*) FROM meeting_chunks
-                     WHERE embedding IS NOT NULL AND embedding_model = ?1",
+                     WHERE embedding IS NOT NULL AND embedding_model = ?1
+                       AND (?2 OR meeting_id NOT IN (SELECT id FROM meetings WHERE local_only))",
                 )
                 .map_err(storage_err)?
-                .query_row(params![m], |row| row.get(0))
+                .query_row(params![m, include_local_only], |row| row.get(0))
                 .map_err(storage_err)?,
             None => 0,
         };
@@ -564,9 +573,11 @@ impl Store {
     }
 
     /// Reads up to `limit` chunks missing an embedding for `model` after `after_rowid`.
+    /// `include_local_only` must be false when embedding sends the text off this Mac.
     pub(crate) fn next_unembedded_chunks(
         &self,
         model: &str,
+        include_local_only: bool,
         after_rowid: i64,
         limit: usize,
     ) -> AppResult<Vec<PendingChunk>> {
@@ -577,19 +588,23 @@ impl Store {
                  FROM meeting_chunks
                  WHERE (embedding IS NULL OR embedding_model != ?1)
                    AND rowid > ?2
+                   AND (?4 OR meeting_id NOT IN (SELECT id FROM meetings WHERE local_only))
                  ORDER BY rowid ASC
                  LIMIT ?3",
             )
             .map_err(storage_err)?;
         let rows = stmt
-            .query_map(params![model, after_rowid, limit as i64], |row| {
-                Ok(PendingChunk {
-                    rowid: row.get(0)?,
-                    id: row.get(1)?,
-                    content_hash: row.get(2)?,
-                    text: row.get(3)?,
-                })
-            })
+            .query_map(
+                params![model, after_rowid, limit as i64, include_local_only],
+                |row| {
+                    Ok(PendingChunk {
+                        rowid: row.get(0)?,
+                        id: row.get(1)?,
+                        content_hash: row.get(2)?,
+                        text: row.get(3)?,
+                    })
+                },
+            )
             .map_err(storage_err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(storage_err)
     }

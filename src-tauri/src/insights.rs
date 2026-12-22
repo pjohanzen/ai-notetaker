@@ -11,7 +11,8 @@ use crate::{
         ApiKey, AppError, AppResult, ChatTurn, Commitment, CommitmentDraft, CommitmentFilter,
         CommitmentStatus, EmbeddingProviderKind, LlmProviderKind, LlmRequest, MeetingDetail,
         MeetingInsights, MeetingSpeaker, MeetingStatus, MemoryAnswer, MemoryStatus, ModelId,
-        RetrievalMode, SecretId, Settings, Speaker, SpeakerMatchState, SpeakerTarget, event,
+        PrivacyMode, RetrievalMode, SecretId, Settings, Speaker, SpeakerMatchState, SpeakerTarget,
+        event,
     },
     llm::{self, Prompt},
     memory::{self, EmbeddingConfig},
@@ -71,6 +72,13 @@ fn embedding_config(settings: &Settings) -> Result<EmbeddingConfig, String> {
             },
             base_url: settings.embedding_base_url.clone(),
             model: settings.embedding_model.clone(),
+            local: privacy::check_embeddings(
+                PrivacyMode::LocalOnly,
+                settings.embedding_provider,
+                settings.embedding_base_url.as_deref(),
+                &settings.embedding_model,
+            )
+            .is_ok(),
         })
     };
     build().map_err(|error| error.to_string())
@@ -184,7 +192,7 @@ pub fn follow_up_enhancement(app: &AppHandle, meeting_id: String, allow_cloud: b
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         let extract = async {
-            let settings = state.store.settings()?;
+            let settings = state.store.settings_for(&[&meeting_id])?;
             let detail = with_speaker_names(state.store.meeting(&meeting_id)?);
             let prompt = memory::build_commitments_prompt(&detail)?;
             let response = complete(&settings, prompt, MAX_COMMITMENT_TOKENS, allow_cloud).await?;
@@ -277,6 +285,12 @@ pub async fn ask_memory(
         });
     }
     let prompt = memory::build_answer_prompt(&question, &history, &retrieval)?;
+    let sources: Vec<&str> = retrieval
+        .passages
+        .iter()
+        .map(|passage| passage.citation.meeting_id.as_str())
+        .collect();
+    let settings = state.store.settings_for(&sources)?;
     let response = complete(&settings, prompt, MAX_ANSWER_TOKENS, allow_cloud).await?;
     memory::parse_answer(&response, &retrieval)
 }
@@ -285,8 +299,12 @@ pub async fn ask_memory(
 pub fn memory_status(state: State<'_, AppState>) -> AppResult<MemoryStatus> {
     let settings = state.store.settings()?;
     let config = embedding_config(&settings);
-    let model = config.as_ref().ok().map(|config| config.model.as_str());
-    let (chunks, embedded) = state.store.memory_counts(model)?;
+    let (chunks, embedded) = match &config {
+        Ok(config) => state
+            .store
+            .memory_counts(Some(&config.model), config.local)?,
+        Err(_) => state.store.memory_counts(None, true)?,
+    };
     let reason = match config {
         Err(reason) => Some(reason),
         Ok(_) if embedded == 0 && chunks > 0 => Some("Your meetings are not embedded yet.".into()),

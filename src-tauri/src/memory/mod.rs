@@ -113,6 +113,8 @@ pub struct EmbeddingConfig {
     pub api_key: Option<ApiKey>,
     pub base_url: Option<String>,
     pub model: String,
+    /// Runs on this Mac. Only then are meetings recorded in Local-Only mode embedded.
+    pub local: bool,
 }
 
 pub struct Passage {

@@ -12,9 +12,10 @@ use crate::contracts::{
 };
 
 /// Applied in order; the database's `user_version` is how many it has.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     include_str!("../../migrations/0001_init.sql"),
     include_str!("../../migrations/0002_phase2_memory_calendar.sql"),
+    include_str!("../../migrations/0003_local_only_meetings.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -423,11 +424,16 @@ pub(crate) fn list_meetings(conn: &Connection) -> AppResult<Vec<Meeting>> {
     Ok(meetings)
 }
 
-pub(crate) fn insert_meeting(conn: &Connection, meeting: &Meeting) -> AppResult<()> {
+pub(crate) fn insert_meeting(
+    conn: &Connection,
+    meeting: &Meeting,
+    local_only: bool,
+) -> AppResult<()> {
     conn.prepare_cached(
         "INSERT INTO meetings
-            (id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            (id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
+             local_only)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )
     .map_err(storage_err)?
     .execute(params![
@@ -439,6 +445,7 @@ pub(crate) fn insert_meeting(conn: &Connection, meeting: &Meeting) -> AppResult<
         meeting.audio_expires_at,
         status_to_str(meeting.status),
         meeting.vault_path,
+        local_only,
     ])
     .map_err(storage_err)?;
     Ok(())

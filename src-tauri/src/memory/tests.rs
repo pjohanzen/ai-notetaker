@@ -24,8 +24,8 @@ use super::{
 use crate::contracts::{
     AnchorDraft, ApiKey, AppError, AppResult, BoxFuture, ChatTurn, CommitmentDraft,
     CommitmentFilter, CommitmentStatus, EmbeddingProvider, EmbeddingProviderKind, EmbeddingRequest,
-    Meeting, MeetingDetail, MeetingSpeaker, MeetingStatus, MemoryCitation, RRF_K, RetrievalMode,
-    Settings, SpeakerMatchState, Track, TranscriptSegment,
+    Meeting, MeetingDetail, MeetingSpeaker, MeetingStatus, MemoryCitation, PrivacyMode, RRF_K,
+    RetrievalMode, Settings, SpeakerMatchState, Track, TranscriptSegment,
 };
 use crate::storage::Store;
 
@@ -380,7 +380,7 @@ fn index_meeting_preserves_embeddings_on_unchanged_chunks_and_updates_on_edit() 
         .unwrap();
 
     index_meeting(&env.store, &m.id).unwrap();
-    let (total, embedded) = env.store.memory_counts(Some("test-model")).unwrap();
+    let (total, embedded) = env.store.memory_counts(Some("test-model"), true).unwrap();
     assert_eq!(total, 2);
     assert_eq!(embedded, 0);
 
@@ -407,7 +407,10 @@ fn index_meeting_preserves_embeddings_on_unchanged_chunks_and_updates_on_edit() 
 
     // Re-index unchanged -> both keep embeddings.
     index_meeting(&env.store, &m.id).unwrap();
-    assert_eq!(env.store.memory_counts(Some("test-model")).unwrap(), (2, 2));
+    assert_eq!(
+        env.store.memory_counts(Some("test-model"), true).unwrap(),
+        (2, 2)
+    );
 
     // Edit first section and insert a new heading before Beta (shifts Beta from ordinal 1 -> 2).
     env.store
@@ -419,7 +422,10 @@ fn index_meeting_preserves_embeddings_on_unchanged_chunks_and_updates_on_edit() 
         .unwrap();
     index_meeting(&env.store, &m.id).unwrap();
     // Only Beta (shifted!) should retain its embedding.
-    assert_eq!(env.store.memory_counts(Some("test-model")).unwrap(), (3, 1));
+    assert_eq!(
+        env.store.memory_counts(Some("test-model"), true).unwrap(),
+        (3, 1)
+    );
 
     // Verify Beta still has emb_beta.
     let beta_emb: Vec<u8> = env
@@ -442,7 +448,10 @@ fn index_meeting_preserves_embeddings_on_unchanged_chunks_and_updates_on_edit() 
         .save_raw_notes(&m.id, "## Second\n- Beta", &[])
         .unwrap();
     index_meeting(&env.store, &m.id).unwrap();
-    assert_eq!(env.store.memory_counts(Some("test-model")).unwrap(), (1, 1));
+    assert_eq!(
+        env.store.memory_counts(Some("test-model"), true).unwrap(),
+        (1, 1)
+    );
 }
 
 #[test]
@@ -458,7 +467,7 @@ fn index_missing_skips_bad_meeting_and_indexes_valid_ones() {
 
     let count = index_missing(&env.store).unwrap();
     assert_eq!(count, 1);
-    assert_eq!(env.store.memory_counts(None).unwrap().0, 1);
+    assert_eq!(env.store.memory_counts(None, true).unwrap().0, 1);
 }
 
 // ------------------------------------------------------------------ retrieval
@@ -563,6 +572,7 @@ async fn retrieval_hybrid_fallback_cases_meeting_cap_and_has_audio() {
         api_key: None,
         base_url: None,
         model: "embed-1".into(),
+        local: true,
     };
     let r2 = retrieve(&env.store, "roadmap", Some(&cfg_empty), 5)
         .await
@@ -597,6 +607,7 @@ async fn retrieval_hybrid_fallback_cases_meeting_cap_and_has_audio() {
         api_key: None,
         base_url: None,
         model: "embed-1".into(),
+        local: true,
     };
     let hybrid = retrieve(&env.store, "roadmap", Some(&cfg_ok), 5)
         .await
@@ -621,6 +632,7 @@ async fn retrieval_hybrid_fallback_cases_meeting_cap_and_has_audio() {
         api_key: None,
         base_url: None,
         model: "embed-1".into(),
+        local: true,
     };
     assert_eq!(
         retrieve(&env.store, "roadmap", Some(&cfg_err), 5)
@@ -637,6 +649,7 @@ async fn retrieval_hybrid_fallback_cases_meeting_cap_and_has_audio() {
         api_key: None,
         base_url: None,
         model: "embed-1".into(),
+        local: true,
     };
     assert_eq!(
         retrieve(&env.store, "roadmap", Some(&cfg_dim), 5)
@@ -934,6 +947,75 @@ async fn ollama_embedding_client_request_shape_and_normalization() {
 }
 
 #[tokio::test]
+async fn a_local_only_meeting_stays_local_after_switching_to_cloud() {
+    let env = TestEnv::new();
+    let set_mode = |privacy_mode| {
+        let settings = Settings {
+            privacy_mode,
+            ..env.store.settings().unwrap()
+        };
+        env.store.save_settings(&settings).unwrap();
+    };
+    let write = |title: &str, notes: &str| {
+        let meeting = env.create_ready_meeting(title);
+        env.store.save_raw_notes(&meeting.id, notes, &[]).unwrap();
+        index_meeting(&env.store, &meeting.id).unwrap();
+        meeting.id
+    };
+    set_mode(PrivacyMode::LocalOnly);
+    let secret = write("Secret", "The acquisition price is confidential");
+    set_mode(PrivacyMode::CloudFast);
+    let open = write("Open", "The lunch price is public");
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&sent);
+    let mut config = EmbeddingConfig {
+        provider: Box::new(StubEmbedder {
+            handler: Arc::new(move |req| {
+                let vectors = vec![vec![1.0, 0.0]; req.inputs.len()];
+                log.lock().unwrap().extend(req.inputs);
+                Ok(vectors)
+            }),
+            calls: Arc::new(AtomicUsize::new(0)),
+        }),
+        api_key: None,
+        base_url: None,
+        model: "embed-1".into(),
+        local: false,
+    };
+    embed_pending(&env.store, &config).await.unwrap();
+    let texts = sent.lock().unwrap().join("\n");
+    assert!(texts.contains("lunch") && !texts.contains("acquisition"));
+    assert_eq!(
+        env.store.memory_counts(Some("embed-1"), false).unwrap(),
+        (1, 1)
+    );
+
+    // It is still found, and a request that quotes it falls back to Local-Only rules.
+    let found = retrieve(&env.store, "acquisition price", None, 5)
+        .await
+        .unwrap();
+    let sources: Vec<&str> = found
+        .passages
+        .iter()
+        .map(|p| p.citation.meeting_id.as_str())
+        .collect();
+    assert!(sources.contains(&secret.as_str()));
+    let mode = |ids: &[&str]| env.store.settings_for(ids).unwrap().privacy_mode;
+    assert_eq!(mode(&sources), PrivacyMode::LocalOnly);
+    assert_eq!(mode(&[&open]), PrivacyMode::CloudFast);
+    assert_eq!(mode(&[]), PrivacyMode::CloudFast);
+
+    // A model on this Mac may read everything.
+    config.local = true;
+    assert_eq!(embed_pending(&env.store, &config).await.unwrap(), 1);
+    assert_eq!(
+        env.store.memory_counts(Some("embed-1"), true).unwrap(),
+        (2, 2)
+    );
+}
+
+#[tokio::test]
 async fn embed_pending_batches_and_guards_content_hash() {
     let env = TestEnv::new();
     let m = env.create_ready_meeting("Batch Meeting");
@@ -967,12 +1049,16 @@ async fn embed_pending_batches_and_guards_content_hash() {
         api_key: None,
         base_url: None,
         model: "m-v1".into(),
+        local: true,
     };
 
     let embedded = embed_pending(&env.store, &cfg).await.unwrap();
     assert_eq!(embedded, 40);
     assert_eq!(*batch_sizes.lock().unwrap(), vec![32, 8]);
-    assert_eq!(env.store.memory_counts(Some("m-v1")).unwrap(), (40, 40));
+    assert_eq!(
+        env.store.memory_counts(Some("m-v1"), true).unwrap(),
+        (40, 40)
+    );
 
     // Re-running with nothing pending is a no-op.
     assert_eq!(embed_pending(&env.store, &cfg).await.unwrap(), 0);
@@ -983,9 +1069,13 @@ async fn embed_pending_batches_and_guards_content_hash() {
         api_key: None,
         base_url: None,
         model: "m-v2".into(),
+        local: true,
     };
     assert_eq!(embed_pending(&env.store, &cfg_v2).await.unwrap(), 40);
-    assert_eq!(env.store.memory_counts(Some("m-v2")).unwrap(), (40, 40));
+    assert_eq!(
+        env.store.memory_counts(Some("m-v2"), true).unwrap(),
+        (40, 40)
+    );
 
     // Content hash guard: mutate a chunk while its embedding request is in flight.
     env.store
@@ -1009,6 +1099,7 @@ async fn embed_pending_batches_and_guards_content_hash() {
         api_key: None,
         base_url: None,
         model: "m-v2".into(),
+        local: true,
     };
     // Verify stale hash write is rejected by write_chunk_embeddings.
     let stale_written = env
@@ -1023,10 +1114,16 @@ async fn embed_pending_batches_and_guards_content_hash() {
         )
         .unwrap();
     assert_eq!(stale_written, 0);
-    assert_eq!(env.store.memory_counts(Some("m-v2")).unwrap(), (40, 39));
+    assert_eq!(
+        env.store.memory_counts(Some("m-v2"), true).unwrap(),
+        (40, 39)
+    );
     // Matching hash succeeds.
     assert_eq!(embed_pending(&env.store, &cfg_race).await.unwrap(), 1);
-    assert_eq!(env.store.memory_counts(Some("m-v2")).unwrap(), (40, 40));
+    assert_eq!(
+        env.store.memory_counts(Some("m-v2"), true).unwrap(),
+        (40, 40)
+    );
 }
 
 // ------------------------------------------------------------------ answers

@@ -86,6 +86,11 @@ network path asks it. Local-Only never falls back to the cloud: with no local mo
 downloaded, a meeting records without a transcript and the UI says why. A provider name is
 not proof of locality, since Ollama can use a remote address or a cloud-hosted model.
 
+**A meeting recorded in Local-Only stays that way.** The mode is one switch for the whole app,
+so each meeting also remembers it. Later, in Cloud Fast, such a meeting is never embedded by a
+cloud provider, and enhancing it or quoting it in an answer asks first, as it would have in
+Local-Only. `Store::settings_for` is the one place that decides.
+
 **Voices are compared as groups, never clip against clip.** With 8 synthetic voices, 55% of
 1 s clips from the *same* person scored under 0.55 against each other, while different people
 reached 0.65. `speakers/grouping.rs` therefore starts from clips of 2 s or more, joins groups by

@@ -376,7 +376,8 @@ pub(super) async fn embed_pending(store: &Store, config: &EmbeddingConfig) -> Ap
     let mut after_rowid: i64 = 0;
 
     loop {
-        let batch = store.next_unembedded_chunks(model, after_rowid, EMBED_BATCH_SIZE)?;
+        let batch =
+            store.next_unembedded_chunks(model, config.local, after_rowid, EMBED_BATCH_SIZE)?;
         if batch.is_empty() {
             break;
         }

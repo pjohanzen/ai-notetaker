@@ -16,8 +16,8 @@ use chrono::{DateTime, Local, SecondsFormat, Utc};
 use rusqlite::Connection;
 
 use crate::contracts::{
-    AnchorDraft, AppError, AppResult, Meeting, MeetingDetail, MeetingStatus, SearchHit,
-    SegmentDraft, Settings, SpeakerMatchState, TranscriptSegment,
+    AnchorDraft, AppError, AppResult, Meeting, MeetingDetail, MeetingStatus, PrivacyMode,
+    SearchHit, SegmentDraft, Settings, SpeakerMatchState, TranscriptSegment,
 };
 
 use retention::TrashFn;
@@ -100,6 +100,24 @@ impl Store {
         Ok(validated)
     }
 
+    /// The settings to use for a request about these meetings. If any of them was recorded in
+    /// Local-Only mode, that mode applies to the request, whatever the app is set to now.
+    pub fn settings_for(&self, meeting_ids: &[&str]) -> AppResult<Settings> {
+        let conn = self.lock_conn();
+        let mut settings = db::read_settings(&conn)?;
+        for id in meeting_ids {
+            let local_only: bool = conn
+                .prepare_cached("SELECT local_only FROM meetings WHERE id = ?1")
+                .map_err(db::storage_err)?
+                .query_row([id], |row| row.get(0))
+                .map_err(db::storage_err)?;
+            if local_only {
+                settings.privacy_mode = PrivacyMode::LocalOnly;
+            }
+        }
+        Ok(settings)
+    }
+
     /// Creates the row and the `.md` file. `VaultMissing` when no vault is chosen.
     /// A missing title becomes one based on the local date and time.
     pub fn create_meeting(&self, title: Option<&str>, status: MeetingStatus) -> AppResult<Meeting> {
@@ -142,7 +160,8 @@ impl Store {
         let file_path = vault::create_meeting_file(vault_dir, now_local, &meeting)?;
         meeting.vault_path = file_path.to_string_lossy().into_owned();
 
-        if let Err(err) = db::insert_meeting(&conn, &meeting) {
+        let local_only = settings.privacy_mode == PrivacyMode::LocalOnly;
+        if let Err(err) = db::insert_meeting(&conn, &meeting, local_only) {
             let _ = std::fs::remove_file(&file_path);
             return Err(err);
         }

@@ -87,7 +87,7 @@ fn migration_fresh_repeated_and_newer_version_rejected() {
         let store = Store::open_with_trasher(&db_path, &audio_dir, Box::new(|_| Ok(()))).unwrap();
         let conn = store.lock_conn();
         let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         let journal: String = conn.pragma_query_one(None, "journal_mode").unwrap();
         assert_eq!(journal.to_ascii_lowercase(), "wal");
         let fk: i64 = conn.pragma_query_one(None, "foreign_keys").unwrap();
@@ -101,7 +101,7 @@ fn migration_fresh_repeated_and_newer_version_rejected() {
         let store = Store::open_with_trasher(&db_path, &audio_dir, Box::new(|_| Ok(()))).unwrap();
         let conn = store.lock_conn();
         let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
     }
 
     // Database newer than app version is rejected, never downgraded.
@@ -144,7 +144,7 @@ fn phase_1_database_upgrades_without_losing_anything() {
     assert_eq!(settings.privacy_mode, PrivacyMode::CloudFast);
     let conn = store.lock_conn();
     let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     assert_eq!(super::db::list_segments(&conn, "m1").unwrap().len(), 1);
 
     // The new search index follows its table, and a meeting takes its rows with it.

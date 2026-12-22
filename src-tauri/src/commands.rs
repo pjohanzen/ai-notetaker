@@ -69,14 +69,30 @@ pub fn get_settings(state: State<'_, AppState>) -> AppResult<Settings> {
 
 /// The privacy mode cannot change mid-recording: a live cloud stream would outlast it.
 #[tauri::command]
-pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> AppResult<Settings> {
+pub async fn save_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: Settings,
+) -> AppResult<Settings> {
     let session = state.session.lock().await;
-    if session.is_some() && state.store.settings()?.privacy_mode != settings.privacy_mode {
+    let before = state.store.settings()?;
+    if session.is_some() && before.privacy_mode != settings.privacy_mode {
         return Err(AppError::Busy(
             "Stop the recording before changing the privacy mode.".into(),
         ));
     }
-    state.store.save_settings(&settings)
+    let saved = state.store.save_settings(&settings)?;
+    let search = |s: &Settings| {
+        (
+            s.embedding_provider,
+            s.embedding_base_url.clone(),
+            s.embedding_model.clone(),
+        )
+    };
+    if search(&before) != search(&saved) {
+        insights::index_backlog(&app);
+    }
+    Ok(saved)
 }
 
 #[tauri::command(async)]
@@ -379,7 +395,7 @@ pub async fn enhance_notes(
     allow_cloud: bool,
 ) -> AppResult<MeetingDetail> {
     state.ensure_not_recording(&id).await?;
-    let settings = state.store.settings()?;
+    let settings = state.store.settings_for(&[&id])?;
     let detail = insights::with_speaker_names(state.store.meeting(&id)?);
     let prompt = llm::build_prompt(&detail)?;
     let response = insights::complete(&settings, prompt, MAX_ENHANCED_TOKENS, allow_cloud).await?;
