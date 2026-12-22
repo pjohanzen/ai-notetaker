@@ -20,6 +20,8 @@ use crate::contracts::{AppError, AppResult, ModelId, ModelInfo, ModelProgress, M
 
 const DEFAULT_BASE_URL: &str = "https://huggingface.co";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+/// A connection that sends nothing for this long is given up.
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const FILE_BUFFER_BYTES: usize = 64 * 1024;
 const TEMP_PREFIX: &str = ".tmp-";
 const OLD_PREFIX: &str = ".old-";
@@ -475,6 +477,7 @@ fn build_http_client() -> AppResult<reqwest::Client> {
     // Send no custom headers so a download reveals nothing about the user.
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(30))
+        .read_timeout(STALL_TIMEOUT)
         .build()
         .map_err(|error| AppError::Network(format!("Could not start the download client: {error}")))
 }
@@ -578,6 +581,8 @@ async fn download_file(
 
     writer
         .flush()
+        // Without this, a power cut after the rename could leave the right size but no data.
+        .and_then(|()| writer.get_ref().sync_all())
         .map_err(|error| AppError::Storage(format!("Could not flush downloaded model: {error}")))?;
     drop(writer);
 

@@ -32,7 +32,10 @@ const MAX_QUEUE_MS: i64 = 5 * 60 * 1_000;
 const MAX_FILE_PIECE_MS: i64 = 30_000;
 const QUIET_SEARCH_WINDOW_MS: i64 = 4_000;
 const MAX_CONSECUTIVE_FAILURES: u32 = 3;
-const NO_SPEECH_DROP_THRESHOLD: f32 = 0.6;
+/// Text is dropped only when Whisper both hears no speech and doubts its own words. On short
+/// clips the first score alone is unreliable: real two-second phrases reach 0.52.
+const NO_SPEECH_THRESHOLD: f32 = 0.6;
+const DOUBTFUL_TEXT_THRESHOLD: f32 = 0.5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct HelperRequest {
@@ -74,6 +77,9 @@ impl ClipTranscriber for ModelHelperTranscriber {
 
 #[derive(Debug, Clone, Copy)]
 struct StreamConfig {
+    /// Load the model at the start, so the first words do not wait for it and a broken model
+    /// is reported right away.
+    warm_up: bool,
     pause_cut_ms: i64,
     max_clip_ms: i64,
     idle_close_ms: i64,
@@ -85,6 +91,7 @@ struct StreamConfig {
 impl Default for StreamConfig {
     fn default() -> Self {
         Self {
+            warm_up: false,
             pause_cut_ms: PAUSE_CUT_MS,
             max_clip_ms: MAX_LIVE_CLIP_MS,
             idle_close_ms: IDLE_CLOSE_MS,
@@ -106,7 +113,10 @@ impl WhisperLocalProvider {
         Self {
             transcriber: Arc::new(ModelHelperTranscriber { helper }),
             model_path,
-            stream_config: StreamConfig::default(),
+            stream_config: StreamConfig {
+                warm_up: true,
+                ..StreamConfig::default()
+            },
         }
     }
 
@@ -303,7 +313,17 @@ async fn run_stream(
     let mut in_flight: Option<(
         ClipMeta,
         tokio::task::JoinHandle<AppResult<Vec<HelperSegment>>>,
-    )> = None;
+    )> = config.warm_up.then(|| {
+        let (t, path) = (Arc::clone(&transcriber), model_path.clone());
+        (
+            ClipMeta {
+                start_ms: 0,
+                end_ms: 0,
+            },
+            // The helper answers a clip without audio once its model is loaded.
+            tokio::task::spawn_blocking(move || t.transcribe(&path, &[])),
+        )
+    });
 
     loop {
         if in_flight.is_none()
@@ -630,8 +650,8 @@ fn map_segments(segments: Vec<HelperSegment>, meta: ClipMeta, track: Track) -> V
         .collect()
 }
 
-fn filter_segment_text(raw: &str, no_speech_prob: f32) -> Option<String> {
-    if !no_speech_prob.is_finite() || no_speech_prob >= NO_SPEECH_DROP_THRESHOLD {
+fn filter_segment_text(raw: &str, no_speech: f32, confidence: f32) -> Option<String> {
+    if no_speech >= NO_SPEECH_THRESHOLD && confidence < DOUBTFUL_TEXT_THRESHOLD {
         return None;
     }
     let cleaned = strip_bracketed_tags(raw);
@@ -728,7 +748,14 @@ pub(crate) fn helper_handler() -> Handler {
             let Ok(raw_text) = seg.to_str_lossy() else {
                 continue;
             };
-            let Some(text) = filter_segment_text(&raw_text, seg.no_speech_probability()) else {
+            let tokens = (0..seg.n_tokens()).filter_map(|index| seg.get_token(index));
+            let (sum, count) = tokens.fold((0.0_f32, 0.0_f32), |(sum, count), token| {
+                (sum + token.token_probability(), count + 1.0)
+            });
+            let confidence = sum / count.max(1.0);
+            let Some(text) =
+                filter_segment_text(&raw_text, seg.no_speech_probability(), confidence)
+            else {
                 continue;
             };
             // whisper.cpp timestamps are in 10 ms units.
@@ -855,24 +882,47 @@ mod tests {
     }
 
     #[test]
-    fn filters_bracketed_tags_and_high_no_speech_probability() {
-        assert_eq!(filter_segment_text("[BLANK_AUDIO]", 0.1), None);
+    fn drops_sound_tags_and_text_that_is_probably_not_speech() {
+        let sure = |text: &str| filter_segment_text(text, 0.1, 0.9);
+        assert_eq!(sure("[BLANK_AUDIO]"), None);
         assert_eq!(
-            filter_segment_text("[MUSIC] hello [laughter] world", 0.1),
+            sure("[MUSIC] hello [laughter] world"),
             Some("hello world".into())
         );
-        assert_eq!(filter_segment_text("hello world", 0.6), None);
-        assert_eq!(filter_segment_text("hello world", 0.95), None);
-        assert_eq!(filter_segment_text("hello world", f32::NAN), None);
-        assert_eq!(
-            filter_segment_text("Thank you.", 0.2),
-            Some("Thank you.".into())
-        );
-        assert_eq!(filter_segment_text("   [  ]  ", 0.0), None);
-        assert_eq!(
-            filter_segment_text("a [unclosed", 0.1),
-            Some("a [unclosed".into())
-        );
+        assert_eq!(sure("   [  ]  "), None);
+        assert_eq!(sure("a [unclosed"), Some("a [unclosed".into()));
+        // One doubtful score is not enough to throw away someone's words.
+        assert_eq!(filter_segment_text("Thank you.", 0.9, 0.3), None);
+        assert!(filter_segment_text("Sounds good.", 0.9, 0.7).is_some());
+        assert!(filter_segment_text("Sounds good.", 0.1, 0.3).is_some());
+    }
+
+    #[tokio::test]
+    async fn goes_live_before_anyone_speaks() {
+        let fake = FakeTranscriber::new(|_, _| Ok(Vec::new()));
+        let config = StreamConfig {
+            warm_up: true,
+            ..StreamConfig::default()
+        };
+        let (frames, frame_rx) = mpsc::channel(4);
+        let (event_tx, mut events) = mpsc::channel(8);
+        let task = tokio::spawn(run_stream(
+            fake.clone(),
+            PathBuf::from("unused.bin"),
+            Track::Others,
+            config,
+            frame_rx,
+            event_tx,
+        ));
+        for expected in [SttConnection::Connecting, SttConnection::Live] {
+            match events.recv().await {
+                Some(SttEvent::Status(status)) => assert_eq!(status.connection, expected),
+                other => panic!("expected {expected:?}, got {other:?}"),
+            }
+        }
+        assert_eq!(fake.call_lengths_ms(), [0]);
+        drop(frames);
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test]

@@ -11,6 +11,15 @@ const DEFAULT_ANTHROPIC_BASE: &str = "https://api.anthropic.com";
 const DEFAULT_OPENAI_BASE: &str = "https://api.openai.com/v1";
 const DEFAULT_OLLAMA_BASE: &str = "http://127.0.0.1:11434";
 
+/// HTTP settings for anything that may carry meeting content to a model. The checks below
+/// look at the configured address, and a redirect or a proxy could carry a request on from
+/// there to somewhere else.
+pub fn http_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+}
+
 /// `CloudBlocked` in Local-Only mode. Live audio has no override.
 pub fn check_cloud_stt(mode: PrivacyMode) -> AppResult<()> {
     match mode {
@@ -35,9 +44,10 @@ pub fn check_llm(
         return Ok(());
     }
 
-    if provider == LlmProviderKind::Ollama && is_ollama_cloud_model(model) {
+    // Whatever the provider: Ollama also answers on an OpenAI-compatible address.
+    if is_ollama_cloud_model(model) {
         return Err(AppError::CloudBlocked(format!(
-            "Ollama model \"{}\" runs in the cloud, which is blocked in Local-Only mode. Choose a local model, allow this request once, or switch privacy mode in Settings.",
+            "The model \"{}\" runs in the cloud, which is blocked in Local-Only mode. Choose a local model, allow this request once, or switch privacy mode in Settings.",
             model.trim()
         )));
     }
@@ -67,9 +77,9 @@ pub fn check_embeddings(
         return Ok(());
     }
 
-    if provider == EmbeddingProviderKind::Ollama && is_ollama_cloud_model(model) {
+    if is_ollama_cloud_model(model) {
         return Err(AppError::CloudBlocked(format!(
-            "Ollama embedding model \"{}\" runs in the cloud, which is blocked in Local-Only mode. Choose a local embedding model or switch privacy mode in Settings.",
+            "The embedding model \"{}\" runs in the cloud, which is blocked in Local-Only mode. Choose a local embedding model or switch privacy mode in Settings.",
             model.trim()
         )));
     }
@@ -137,7 +147,32 @@ fn is_ollama_cloud_model(model: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+
     use super::*;
+
+    #[tokio::test]
+    async fn a_redirect_is_not_followed() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.read(&mut [0; 4096]);
+            let _ = socket.write_all(
+                b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        });
+        let response = http_client()
+            .build()
+            .unwrap()
+            .post(format!("http://{address}/"))
+            .body("a transcript")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 307);
+    }
 
     #[test]
     fn cloud_stt_allows_cloud_fast_and_blocks_local_only() {
@@ -346,6 +381,27 @@ mod tests {
                 "expected Ollama embeddings {model} to be blocked"
             );
         }
+
+        // Ollama serves the same models on its OpenAI-compatible address.
+        assert!(matches!(
+            check_llm(
+                PrivacyMode::LocalOnly,
+                LlmProviderKind::OpenaiCompatible,
+                Some("http://127.0.0.1:11434/v1"),
+                "gpt-oss:120b-cloud",
+                false
+            ),
+            Err(AppError::CloudBlocked(_))
+        ));
+        assert!(matches!(
+            check_embeddings(
+                PrivacyMode::LocalOnly,
+                EmbeddingProviderKind::OpenaiCompatible,
+                Some("http://127.0.0.1:11434/v1"),
+                "embed:cloud"
+            ),
+            Err(AppError::CloudBlocked(_))
+        ));
 
         // Local models with similar words not ending in `-cloud` or equal to `cloud` pass.
         for model in [
