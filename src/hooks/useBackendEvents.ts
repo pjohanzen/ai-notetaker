@@ -1,0 +1,138 @@
+import { useEffect } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isAudioFilePath } from "../lib/audio";
+import { emitAudioLevel } from "../lib/levelBus";
+import { useAppStore } from "../stores/appStore";
+import { useRecordingStore } from "../stores/recordingStore";
+import { useTranscriptStore } from "../stores/transcriptStore";
+import { on } from "../types/ipc";
+
+type Unlisten = () => void;
+
+function attach(
+  promise: Promise<Unlisten>,
+  state: { cancelled: boolean; unlisteners: Unlisten[] },
+): void {
+  promise
+    .then((unlisten) => {
+      if (state.cancelled) {
+        unlisten();
+      } else {
+        state.unlisteners.push(unlisten);
+      }
+    })
+    .catch(() => {
+      // Listener unavailable (for example, outside a Tauri webview in unit tests).
+    });
+}
+
+export function useBackendEvents(onDragStateChange: (dragging: boolean) => void): void {
+  useEffect(() => {
+    const lifecycle = { cancelled: false, unlisteners: [] as Unlisten[] };
+
+    attach(
+      on("audio-level", (payload) => {
+        // Direct DOM meter update via subscriber bus: no React state update per level event.
+        emitAudioLevel(payload);
+        // Only updates React state when the displayed whole second changes.
+        useRecordingStore.getState().setElapsedFromMs(payload.elapsed_ms);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("capture-warning", (payload) => {
+        useRecordingStore.getState().addWarning(payload);
+        useAppStore.getState().announce(payload.message);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("recording-state", (payload) => {
+        useRecordingStore.getState().applyRecordingState(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("transcript-segment", (payload) => {
+        useTranscriptStore.getState().upsertSegment(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("stt-status", (payload) => {
+        useTranscriptStore.getState().setSttStatus(payload);
+        if (payload.connection === "failed" && payload.message) {
+          useAppStore.getState().announce(payload.message);
+        }
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("import-progress", (payload) => {
+        void useAppStore.getState().handleImportProgress(payload);
+      }),
+      lifecycle,
+    );
+
+    try {
+      const webview = getCurrentWebview();
+      attach(
+        webview.onDragDropEvent((event) => {
+          if (event.payload.type === "enter") {
+            onDragStateChange(true);
+          } else if (event.payload.type === "leave") {
+            onDragStateChange(false);
+          } else if (event.payload.type === "drop") {
+            onDragStateChange(false);
+            const audioPaths = event.payload.paths.filter(isAudioFilePath);
+            if (audioPaths.length === 0) {
+              useAppStore
+                .getState()
+                .announce("No supported audio files found in dropped items");
+              return;
+            }
+            for (const path of audioPaths) {
+              void useAppStore.getState().importAudio(path);
+            }
+          }
+        }),
+        lifecycle,
+      );
+    } catch {
+      // Not running inside a Tauri webview.
+    }
+
+    try {
+      const win = getCurrentWindow();
+      let allowClose = false;
+      attach(
+        win.onCloseRequested(async (event) => {
+          if (allowClose || !useAppStore.getState().isDirty) {
+            return;
+          }
+          event.preventDefault();
+          await useAppStore.getState().flushRawNotes();
+          allowClose = true;
+          await win.close();
+        }),
+        lifecycle,
+      );
+    } catch {
+      // Not running inside a Tauri window.
+    }
+
+    return () => {
+      lifecycle.cancelled = true;
+      for (const unlisten of lifecycle.unlisteners) {
+        unlisten();
+      }
+      lifecycle.unlisteners = [];
+    };
+  }, [onDragStateChange]);
+}
