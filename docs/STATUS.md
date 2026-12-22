@@ -27,8 +27,9 @@ Labels: `COMPLETED`, `PLANNED`, `WAITING ON EXTERNAL PARTY`, `FUTURE / OPTIONAL`
 | Wave 1: `voiceprints` (speaker embedding, matching, naming) | Helium worker | COMPLETED (`6896924`) |
 | Wave 1: `calendar-briefs` (EventKit, attendee matching, briefs) | Helium worker | COMPLETED (`a1e33b9`) |
 | Wave 2: review, merge, wiring | Lead | COMPLETED |
-| Wave 2: `phase2-ui` | Helium worker | PLANNED |
-| Wave 2: integration and footprint audit | Lead | PLANNED |
+| Wave 2: `phase2-ui` | Helium worker | COMPLETED (`6e0ce8e`) |
+| Wave 2: integration and footprint audit | Lead | COMPLETED |
+| Live microphone, calendar permission, model download and cloud key checks | Manual | WAITING ON EXTERNAL PARTY |
 
 ## Later phases
 

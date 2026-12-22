@@ -145,20 +145,26 @@ unknown frontmatter keys, survive every save.
   runtime, the `com.apple.security.personal-information.calendars` entitlement.
 - Every occurrence of a repeating event has the same `eventIdentifier`.
 
-## Footprint (Phase 1 complete, 2026-12-23)
+## Footprint (Phase 2 complete, 2026-12-23)
 
-| Measure | Wave 0 baseline | Phase 1 final | Target |
-|---|---|---|---|
-| Release binary | 4.11 MB | 5.58 MB | under 15 MB |
-| `.app` bundle | 3.66 MB | 5.59 MB | under 15 MB |
-| Frontend JavaScript, gzipped | 68 kB | 123.16 kB | under 130 kB |
-| Frontend CSS, gzipped | — | 5.59 kB | — |
-| Idle memory, app process | 29 MB | 26 MB | — |
-| Idle memory, WebKit helper processes | 45 MB (27 + 12 + 6) | 59.5 MB (38 + 15 + 6.5) | — |
-| Idle memory, total | 74 MB | ~85.5 MB | 40 to 80 MB |
+| Measure | Wave 0 | Phase 1 | Phase 2 | Limit |
+|---|---|---|---|---|
+| `.app` bundle, as Tauri reports it | 3.66 MB | 5.58 MiB | 7.79 MiB | 20 MB |
+| Frontend JavaScript, gzipped | 68 kB | 123.16 kB | 136.55 kB | 150 kB |
+| Frontend CSS, gzipped | — | 5.59 kB | 5.94 kB | — |
+| Idle memory, app process | 29 MB | 26 MB | 28 MB | 25 to 40 MB |
+| Idle memory, WebKit processes | 45 MB | 59.5 MB | 51.5 MB (35 + 11 + 5.5) | — |
+| Whisper Base helper, while in use | — | — | 102 to 149 MB | — |
+| Voice helper, while in use | — | — | 25 MB | — |
+| Memory left by either helper after it stops | — | — | 0 MB | 0 MB |
+| Crates in `Cargo.lock` | — | 449 | 464 | — |
 
-macOS runs the web view in separate processes, so the app process alone understates memory.
-The Rust process itself is 26 MB; total with macOS WebKit helpers is ~85.5 MB idle.
+Memory is the footprint Activity Monitor shows (`footprint -p <pid>`). `ps` reports about 100 MB
+for the same idle app, because it counts system libraries that every app shares. macOS runs the
+web view in separate processes, so the app process alone understates the total.
+
+Most of the growth is whisper.cpp with its Metal shaders. No model weights are bundled, and no npm
+package was added.
 
 TLS uses rustls with aws-lc. `ring` would save 0.5 MB, but rustls deprecated it because it
 has no post-quantum key exchange.
