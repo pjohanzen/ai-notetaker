@@ -1,33 +1,410 @@
 //! Decides what may leave this Mac. Owned by `offline-stt`.
 //!
-//! Every cloud call passes through here first. The Wave 0 baseline refuses everything.
+//! Every cloud call passes through here first.
+
+use reqwest::Url;
 
 use crate::contracts::{AppError, AppResult, EmbeddingProviderKind, LlmProviderKind, PrivacyMode};
 
+// Defaults match `llm/client.rs`.
+const DEFAULT_ANTHROPIC_BASE: &str = "https://api.anthropic.com";
+const DEFAULT_OPENAI_BASE: &str = "https://api.openai.com/v1";
+const DEFAULT_OLLAMA_BASE: &str = "http://127.0.0.1:11434";
+
 /// `CloudBlocked` in Local-Only mode. Live audio has no override.
-pub fn check_cloud_stt(_mode: PrivacyMode) -> AppResult<()> {
-    Err(AppError::NotImplemented("privacy check".into()))
+pub fn check_cloud_stt(mode: PrivacyMode) -> AppResult<()> {
+    match mode {
+        PrivacyMode::CloudFast => Ok(()),
+        PrivacyMode::LocalOnly => Err(AppError::CloudBlocked(
+            "Cloud transcription is blocked in Local-Only mode. Download a local Whisper model in Settings or switch privacy mode to Cloud Fast.".into(),
+        )),
+    }
 }
 
 /// In Local-Only mode, allows a model that runs on this Mac, or anything when the user
 /// overrode this one request. A provider's name is not proof that it is local: Ollama can
 /// have a remote `base_url`, and forwards models tagged `cloud` to its own servers.
 pub fn check_llm(
-    _mode: PrivacyMode,
-    _provider: LlmProviderKind,
-    _base_url: Option<&str>,
-    _model: &str,
-    _allow_cloud: bool,
+    mode: PrivacyMode,
+    provider: LlmProviderKind,
+    base_url: Option<&str>,
+    model: &str,
+    allow_cloud: bool,
 ) -> AppResult<()> {
-    Err(AppError::NotImplemented("privacy check".into()))
+    if mode == PrivacyMode::CloudFast || allow_cloud {
+        return Ok(());
+    }
+
+    if provider == LlmProviderKind::Ollama && is_ollama_cloud_model(model) {
+        return Err(AppError::CloudBlocked(format!(
+            "Ollama model \"{}\" runs in the cloud, which is blocked in Local-Only mode. Choose a local model, allow this request once, or switch privacy mode in Settings.",
+            model.trim()
+        )));
+    }
+
+    let default_base = match provider {
+        LlmProviderKind::Anthropic => DEFAULT_ANTHROPIC_BASE,
+        LlmProviderKind::OpenaiCompatible => DEFAULT_OPENAI_BASE,
+        LlmProviderKind::Ollama => DEFAULT_OLLAMA_BASE,
+    };
+
+    check_loopback_url(
+        base_url,
+        default_base,
+        "This language model request would leave your Mac, which is blocked in Local-Only mode. Configure a loopback endpoint (localhost, 127.0.0.1, or [::1]), allow this request once, or switch privacy mode in Settings.",
+        "The configured language model endpoint URL is invalid, so it was blocked in Local-Only mode. Enter a valid http:// or https:// loopback URL in Settings.",
+    )
 }
 
 /// Same rule for embeddings, which run in the background and so have no override.
 pub fn check_embeddings(
-    _mode: PrivacyMode,
-    _provider: EmbeddingProviderKind,
-    _base_url: Option<&str>,
-    _model: &str,
+    mode: PrivacyMode,
+    provider: EmbeddingProviderKind,
+    base_url: Option<&str>,
+    model: &str,
 ) -> AppResult<()> {
-    Err(AppError::NotImplemented("privacy check".into()))
+    if mode == PrivacyMode::CloudFast || provider == EmbeddingProviderKind::None {
+        return Ok(());
+    }
+
+    if provider == EmbeddingProviderKind::Ollama && is_ollama_cloud_model(model) {
+        return Err(AppError::CloudBlocked(format!(
+            "Ollama embedding model \"{}\" runs in the cloud, which is blocked in Local-Only mode. Choose a local embedding model or switch privacy mode in Settings.",
+            model.trim()
+        )));
+    }
+
+    let default_base = match provider {
+        EmbeddingProviderKind::OpenaiCompatible => DEFAULT_OPENAI_BASE,
+        EmbeddingProviderKind::Ollama => DEFAULT_OLLAMA_BASE,
+        EmbeddingProviderKind::None => return Ok(()),
+    };
+
+    check_loopback_url(
+        base_url,
+        default_base,
+        "This embedding request would leave your Mac, which is blocked in Local-Only mode. Configure a loopback endpoint (localhost, 127.0.0.1, or [::1]) or switch privacy mode in Settings.",
+        "The configured embedding endpoint URL is invalid, so it was blocked in Local-Only mode. Enter a valid http:// or https:// loopback URL in Settings.",
+    )
+}
+
+fn check_loopback_url(
+    base_url: Option<&str>,
+    default_base: &str,
+    blocked_msg: &str,
+    invalid_msg: &str,
+) -> AppResult<()> {
+    let raw = base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_base);
+
+    let url = Url::parse(raw).map_err(|_| AppError::CloudBlocked(invalid_msg.to_owned()))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(AppError::CloudBlocked(invalid_msg.to_owned()));
+    }
+
+    if is_loopback_url(&url) {
+        Ok(())
+    } else {
+        Err(AppError::CloudBlocked(blocked_msg.to_owned()))
+    }
+}
+
+fn is_loopback_url(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Some(ipv6) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return ipv6
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|addr| addr.is_loopback());
+    }
+    host.parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|addr| addr.is_loopback())
+}
+
+fn is_ollama_cloud_model(model: &str) -> bool {
+    let trimmed = model.trim().to_ascii_lowercase();
+    let tag = trimmed
+        .rsplit_once(':')
+        .map_or(trimmed.as_str(), |(_, tag)| tag);
+    tag == "cloud" || tag.ends_with("-cloud")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_stt_allows_cloud_fast_and_blocks_local_only() {
+        assert!(check_cloud_stt(PrivacyMode::CloudFast).is_ok());
+        assert!(matches!(
+            check_cloud_stt(PrivacyMode::LocalOnly),
+            Err(AppError::CloudBlocked(_))
+        ));
+    }
+
+    #[test]
+    fn llm_allows_everything_in_cloud_fast_or_with_override() {
+        for provider in [
+            LlmProviderKind::Anthropic,
+            LlmProviderKind::OpenaiCompatible,
+            LlmProviderKind::Ollama,
+        ] {
+            assert!(check_llm(PrivacyMode::CloudFast, provider, None, "m:cloud", false).is_ok());
+            assert!(
+                check_llm(
+                    PrivacyMode::CloudFast,
+                    provider,
+                    Some("https://evil.example"),
+                    "m",
+                    false
+                )
+                .is_ok()
+            );
+            assert!(
+                check_llm(
+                    PrivacyMode::LocalOnly,
+                    provider,
+                    Some("https://api.example.com"),
+                    "m:cloud",
+                    true
+                )
+                .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn llm_defaults_in_local_only() {
+        assert!(matches!(
+            check_llm(
+                PrivacyMode::LocalOnly,
+                LlmProviderKind::Anthropic,
+                None,
+                "claude-3",
+                false
+            ),
+            Err(AppError::CloudBlocked(_))
+        ));
+        assert!(matches!(
+            check_llm(
+                PrivacyMode::LocalOnly,
+                LlmProviderKind::OpenaiCompatible,
+                None,
+                "gpt-4o",
+                false
+            ),
+            Err(AppError::CloudBlocked(_))
+        ));
+        assert!(matches!(
+            check_llm(
+                PrivacyMode::LocalOnly,
+                LlmProviderKind::OpenaiCompatible,
+                Some("   "),
+                "gpt-4o",
+                false
+            ),
+            Err(AppError::CloudBlocked(_))
+        ));
+        assert!(
+            check_llm(
+                PrivacyMode::LocalOnly,
+                LlmProviderKind::Ollama,
+                None,
+                "llama3.2:latest",
+                false
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn accepts_loopback_hosts() {
+        for url in [
+            "http://localhost:11434",
+            "http://LOCALHOST:8080/v1",
+            "http://127.0.0.1:11434",
+            "http://127.0.0.2:8000",
+            "http://127.255.255.254:8000",
+            "http://[::1]:11434",
+            "https://[::1]/v1",
+            "http://[0:0:0:0:0:0:0:1]:11434",
+        ] {
+            assert!(
+                check_llm(
+                    PrivacyMode::LocalOnly,
+                    LlmProviderKind::OpenaiCompatible,
+                    Some(url),
+                    "local-model",
+                    false
+                )
+                .is_ok(),
+                "expected {url} to be allowed"
+            );
+            assert!(
+                check_embeddings(
+                    PrivacyMode::LocalOnly,
+                    EmbeddingProviderKind::OpenaiCompatible,
+                    Some(url),
+                    "local-embed",
+                )
+                .is_ok(),
+                "expected {url} to be allowed for embeddings"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_hostile_and_unparseable_addresses() {
+        for url in [
+            "http://localhost.evil.com",
+            "http://localhost.evil.com:11434",
+            "http://127.0.0.1@evil.com",
+            "http://127.0.0.1:pass@evil.com:11434",
+            "http://evil.com#localhost",
+            "http://evil.com?host=127.0.0.1",
+            "http://evil.com/localhost",
+            "http://10.0.0.5:11434",
+            "http://192.168.1.10:11434",
+            "http://0.0.0.0:11434",
+            "http://[::]:11434",
+            "http://127.0.0.1.nip.io",
+            "http://sub.localhost",
+            "http://[::ffff:127.0.0.1]:11434",
+            "ftp://127.0.0.1/model",
+            "file:///etc/passwd",
+            "localhost:11434",
+            "not a url",
+            "http://",
+        ] {
+            assert!(
+                matches!(
+                    check_llm(
+                        PrivacyMode::LocalOnly,
+                        LlmProviderKind::Ollama,
+                        Some(url),
+                        "llama3.2",
+                        false
+                    ),
+                    Err(AppError::CloudBlocked(_))
+                ),
+                "expected LLM {url} to be blocked"
+            );
+            assert!(
+                matches!(
+                    check_embeddings(
+                        PrivacyMode::LocalOnly,
+                        EmbeddingProviderKind::Ollama,
+                        Some(url),
+                        "nomic-embed-text"
+                    ),
+                    Err(AppError::CloudBlocked(_))
+                ),
+                "expected embeddings {url} to be blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn blocks_ollama_cloud_models_even_on_loopback() {
+        for model in [
+            "deepseek-v3.1:671b-cloud",
+            "qwen3-coder:cloud",
+            "gpt-oss:120b-CLOUD",
+            "model:cloud  ",
+            "cloud",
+            "some-model-cloud",
+        ] {
+            assert!(
+                matches!(
+                    check_llm(
+                        PrivacyMode::LocalOnly,
+                        LlmProviderKind::Ollama,
+                        Some("http://127.0.0.1:11434"),
+                        model,
+                        false
+                    ),
+                    Err(AppError::CloudBlocked(_))
+                ),
+                "expected Ollama LLM {model} to be blocked"
+            );
+            assert!(
+                matches!(
+                    check_embeddings(
+                        PrivacyMode::LocalOnly,
+                        EmbeddingProviderKind::Ollama,
+                        Some("http://127.0.0.1:11434"),
+                        model
+                    ),
+                    Err(AppError::CloudBlocked(_))
+                ),
+                "expected Ollama embeddings {model} to be blocked"
+            );
+        }
+
+        // Local models with similar words not ending in `-cloud` or equal to `cloud` pass.
+        for model in [
+            "llama3.2:latest",
+            "cloud-local:7b",
+            "mycloud:latest",
+            "nomic-embed-text:v1.5",
+        ] {
+            assert!(
+                check_llm(
+                    PrivacyMode::LocalOnly,
+                    LlmProviderKind::Ollama,
+                    None,
+                    model,
+                    false
+                )
+                .is_ok(),
+                "expected Ollama LLM {model} to pass"
+            );
+        }
+    }
+
+    #[test]
+    fn embeddings_none_and_defaults_in_local_only() {
+        assert!(
+            check_embeddings(
+                PrivacyMode::LocalOnly,
+                EmbeddingProviderKind::None,
+                Some("https://evil.example"),
+                "anything:cloud"
+            )
+            .is_ok()
+        );
+        assert!(
+            check_embeddings(
+                PrivacyMode::CloudFast,
+                EmbeddingProviderKind::OpenaiCompatible,
+                None,
+                "text-embedding-3-small"
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            check_embeddings(
+                PrivacyMode::LocalOnly,
+                EmbeddingProviderKind::OpenaiCompatible,
+                None,
+                "text-embedding-3-small"
+            ),
+            Err(AppError::CloudBlocked(_))
+        ));
+        assert!(
+            check_embeddings(
+                PrivacyMode::LocalOnly,
+                EmbeddingProviderKind::Ollama,
+                None,
+                "nomic-embed-text"
+            )
+            .is_ok()
+        );
+    }
 }
