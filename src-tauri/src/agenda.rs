@@ -46,6 +46,13 @@ impl Agenda {
             .ok_or_else(|| AppError::NotFound("That event is no longer in your calendar.".into()))
     }
 
+    fn is_watching(&self) -> bool {
+        self.watcher
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+
     fn watch(&self, app: &AppHandle) {
         let mut watcher = self
             .watcher
@@ -120,8 +127,13 @@ pub fn run(app: &AppHandle) {
 }
 
 #[tauri::command(async)]
-pub fn get_calendar_permission() -> PermissionState {
-    calendar::permission()
+pub fn get_calendar_permission(state: State<'_, AppState>) -> PermissionState {
+    let permission = calendar::permission();
+    // Access may have been turned on in System Settings, which sends no notification.
+    if permission == PermissionState::Granted && !state.agenda.is_watching() {
+        state.agenda.changed.notify_one();
+    }
+    permission
 }
 
 #[tauri::command]

@@ -116,7 +116,7 @@ switching tabs keeps unsaved edits)
 
 **6. Upcoming and briefs**
 - Sidebar section above the meetings, hidden while searching: "Upcoming", the next events (at
-  most 5) with start time and title. Unknown access: "Show upcoming meetings from your
+  most 5) with start time and title. Access `not_determined`: "Show upcoming meetings from your
   calendar" with "Allow access". Denied: say so, with a button to System Settings
   (`openPrivacySettings("calendars")`). None: "Nothing in the next 24 hours."
 - Choosing one opens its brief in the main area: title, time, attendees; "Last time" with each
@@ -143,7 +143,7 @@ Citations: markers to buttons, unknown marker dropped, hostile title escaped, cl
 meeting and seeks to 2 s before (and to 0 near the start), no-audio path. Keyword-only and
 ungrounded states. Speaker confirm, dismiss, undo, name as new, name as existing with two of the
 same name. Commitment toggle, and rollback on failure. Brief with and without history, start from
-a brief passes the event id. Calendar unknown, denied and empty. `meeting-insights` leaves
+a brief passes the event id. Calendar not determined, denied and empty. `meeting-insights` leaves
 unsaved raw notes alone. Model row: every state, cancel, error. Settings tabs keep edits.
 
 **Limits.** Total JavaScript at most 150 kB gzipped (124 kB today). No new packages.

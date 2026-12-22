@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 use block2::RcBlock;
 use chrono::{DateTime, SecondsFormat, Utc};
 use objc2::{
-    AnyThread,
+    AnyThread, msg_send,
     rc::Retained,
     runtime::{AnyObject, Bool},
 };
@@ -16,7 +16,7 @@ use objc2_event_kit::{
     EKAuthorizationStatus, EKEntityType, EKEvent, EKEventStatus, EKEventStore, EKParticipant,
     EKParticipantStatus, EKParticipantType,
 };
-use objc2_foundation::{NSDate, NSError};
+use objc2_foundation::{NSDate, NSError, NSString, NSURL};
 use tokio::sync::oneshot;
 
 use crate::contracts::{AppError, AppResult, Attendee, BoxFuture, CalendarEvent, PermissionState};
@@ -136,15 +136,20 @@ fn datetime_to_epoch_secs(dt: DateTime<Utc>) -> f64 {
 
 fn copy_ek_event(event: &EKEvent) -> RawEvent {
     // SAFETY: All getters below are read inside the locked store closure on a live `EKEvent`.
+    // EventKit does not promise a title or dates, and the generated getters panic on nil,
+    // which ends the release app. `msg_send!` with an `Option` accepts nil.
     unsafe {
+        let title: Option<Retained<NSString>> = msg_send![event, title];
+        let start: Option<Retained<NSDate>> = msg_send![event, startDate];
+        let end: Option<Retained<NSDate>> = msg_send![event, endDate];
         let event_identifier = event.eventIdentifier().map(|s| s.to_string());
         let external_identifier = event
             .calendarItemExternalIdentifier()
             .map(|s| s.to_string());
         let is_recurring = event.hasRecurrenceRules() || event.isDetached();
-        let title = event.title().to_string();
-        let starts_at = nsdate_to_utc(event.startDate().timeIntervalSince1970());
-        let ends_at = nsdate_to_utc(event.endDate().timeIntervalSince1970());
+        let title = title.map(|s| s.to_string()).unwrap_or_default();
+        let starts_at = start.and_then(|date| nsdate_to_utc(date.timeIntervalSince1970()));
+        let ends_at = end.and_then(|date| nsdate_to_utc(date.timeIntervalSince1970()));
         let calendar_name = event
             .calendar()
             .map(|c| c.title().to_string())
@@ -178,7 +183,11 @@ fn copy_ek_participant(participant: &EKParticipant) -> RawParticipant {
     // SAFETY: Read inside the locked store closure on a live `EKParticipant`.
     unsafe {
         let name = participant.name().map(|s| s.to_string());
-        let url = participant.URL().absoluteString().map(|s| s.to_string());
+        // Declared as always present, but nil for some invitations. See `copy_ek_event`.
+        let url: Option<Retained<NSURL>> = msg_send![participant, URL];
+        let url = url
+            .and_then(|url| url.absoluteString())
+            .map(|s| s.to_string());
         let is_current_user = participant.isCurrentUser();
         let is_declined = participant.participantStatus() == EKParticipantStatus::Declined;
         let is_room_or_resource = matches!(
@@ -223,13 +232,13 @@ pub(crate) struct RawEvent {
 
 /// Maps `EKAuthorizationStatus` raw values without prompting.
 ///
-/// Full access is `Granted`; not determined is `Unknown`; denied, restricted, and
-/// write-only are `Denied`.
+/// Full access is `Granted`; denied, restricted, and write-only are `Denied`; a status this
+/// version does not know is `Unknown`.
 pub(crate) fn map_authorization_status(raw: isize) -> PermissionState {
     if raw == EKAuthorizationStatus::FullAccess.0 {
         PermissionState::Granted
     } else if raw == EKAuthorizationStatus::NotDetermined.0 {
-        PermissionState::Unknown
+        PermissionState::NotDetermined
     } else if raw == EKAuthorizationStatus::Denied.0
         || raw == EKAuthorizationStatus::Restricted.0
         || raw == EKAuthorizationStatus::WriteOnly.0
@@ -441,7 +450,7 @@ mod tests {
         );
         assert_eq!(
             map_authorization_status(EKAuthorizationStatus::NotDetermined.0),
-            PermissionState::Unknown
+            PermissionState::NotDetermined
         );
         assert_eq!(
             map_authorization_status(EKAuthorizationStatus::Denied.0),

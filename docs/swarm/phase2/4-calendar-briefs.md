@@ -5,7 +5,7 @@
 ## EventKit
 
 - `permission()` maps the status without prompting: full access is `Granted`; not determined is
-  `Unknown`; denied, restricted and write-only are `Denied`.
+  `NotDetermined`; denied, restricted and write-only are `Denied`.
 - `request_permission()` uses `requestFullAccessToEventsWithCompletion`. Return the status read
   after the answer. Do not call it from tests, and do not run code that shows the prompt.
 - Create one `EKEventStore` and keep it. Creating one per call is slow and loses change
