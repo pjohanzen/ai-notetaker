@@ -89,18 +89,20 @@ unknown frontmatter keys, survive every save.
 - `diarize=true` is deprecated. Use `diarize_model=latest`. `v2` is rejected on streaming.
 - macOS process taps need 14.2 or later. The system SQLite includes FTS5.
 
-## Footprint baseline (Wave 0, empty window, 2026-12-23)
+## Footprint (Phase 1 complete, 2026-12-23)
 
-| Measure | Value |
-|---|---|
-| Release binary | 4.1 MB (target: under 15 MB) |
-| Frontend JavaScript, gzipped | 68 kB |
-| Idle memory, app process | 29 MB |
-| Idle memory, WebKit helper processes | 45 MB (content 27, GPU 12, networking 6) |
-| Idle memory, total | 74 MB |
+| Measure | Wave 0 baseline | Phase 1 final | Target |
+|---|---|---|---|
+| Release binary | 4.11 MB | 5.58 MB | under 15 MB |
+| `.app` bundle | 3.66 MB | 5.59 MB | under 15 MB |
+| Frontend JavaScript, gzipped | 68 kB | 123.16 kB | under 130 kB |
+| Frontend CSS, gzipped | — | 5.59 kB | — |
+| Idle memory, app process | 29 MB | 26 MB | — |
+| Idle memory, WebKit helper processes | 45 MB (27 + 12 + 6) | 59.5 MB (38 + 15 + 6.5) | — |
+| Idle memory, total | 74 MB | ~85.5 MB | 40 to 80 MB |
 
 macOS runs the web view in separate processes, so the app process alone understates memory.
-Judge the 40 to 80 MB target on the total.
+The Rust process itself is 26 MB; total with macOS WebKit helpers is ~85.5 MB idle.
 
 TLS uses rustls with aws-lc. `ring` would save 0.5 MB, but rustls deprecated it because it
 has no post-quantum key exchange.
