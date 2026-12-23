@@ -6,6 +6,7 @@ import { emitAudioLevel } from "../lib/levelBus";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useCopilotStore } from "../stores/copilotStore";
+import { useDetectStore } from "../stores/detectStore";
 import { useModelStore } from "../stores/modelStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import { useTranscriptStore } from "../stores/transcriptStore";
@@ -133,6 +134,20 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
     attach(
       on("webhook-delivery", (payload) => {
         useWorkflowStore.getState().upsertDelivery(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("meeting-detected", (payload) => {
+        useDetectStore.getState().setDetection(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("meeting-detection-cleared", (payload) => {
+        useDetectStore.getState().clearDetection(payload.id);
       }),
       lifecycle,
     );

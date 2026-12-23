@@ -1,6 +1,12 @@
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
-import type { AudioRetention } from "../types/ipc";
+import {
+  HOTKEY_PRESET_LABELS,
+  type AudioRetention,
+  type HotkeyPreset,
+} from "../types/ipc";
+
+const HOTKEY_OPTIONS = Object.entries(HOTKEY_PRESET_LABELS) as Array<[HotkeyPreset, string]>;
 
 const RETENTION_OPTIONS: Array<{ value: AudioRetention; label: string }> = [
   { value: "days_7", label: "7 days" },
@@ -13,18 +19,34 @@ interface SettingsGeneralTabProps {
   vaultPath: string | null;
   audioRetention: AudioRetention;
   copilotEnabled: boolean;
+  trayEnabled: boolean;
+  keepRunningInTray: boolean;
+  meetingDetectionEnabled: boolean;
+  globalHotkey: HotkeyPreset | null;
   onPickVault: () => void;
   onAudioRetentionChange: (value: AudioRetention) => void;
   onCopilotEnabledChange: (value: boolean) => void;
+  onTrayEnabledChange: (value: boolean) => void;
+  onKeepRunningInTrayChange: (value: boolean) => void;
+  onMeetingDetectionEnabledChange: (value: boolean) => void;
+  onGlobalHotkeyChange: (value: HotkeyPreset | null) => void;
 }
 
 export function SettingsGeneralTab({
   vaultPath,
   audioRetention,
   copilotEnabled,
+  trayEnabled,
+  keepRunningInTray,
+  meetingDetectionEnabled,
+  globalHotkey,
   onPickVault,
   onAudioRetentionChange,
   onCopilotEnabledChange,
+  onTrayEnabledChange,
+  onKeepRunningInTrayChange,
+  onMeetingDetectionEnabledChange,
+  onGlobalHotkeyChange,
 }: SettingsGeneralTabProps) {
   const calendarPermission = useAgendaStore((s) => s.permission);
   const requestCalendarAccess = useAgendaStore((s) => s.requestAccess);
@@ -117,6 +139,69 @@ export function SettingsGeneralTab({
           Watches the transcript on this Mac for agenda items and related past meetings. Nothing is
           sent anywhere.
         </p>
+      </fieldset>
+
+      <fieldset className="space-y-2 border-t border-line pt-4">
+        <legend className="pr-2 text-sm font-medium text-ink">Menu bar</legend>
+        <label className="flex items-center gap-2 text-sm text-ink">
+          <input
+            type="checkbox"
+            checked={trayEnabled}
+            onChange={(e) => onTrayEnabledChange(e.target.checked)}
+          />
+          <span>Show in the menu bar</span>
+        </label>
+        <label className="flex items-center gap-2 text-sm text-ink">
+          <input
+            type="checkbox"
+            checked={keepRunningInTray}
+            disabled={!trayEnabled}
+            onChange={(e) => onKeepRunningInTrayChange(e.target.checked)}
+          />
+          <span>Keep running in the menu bar when the window closes</span>
+        </label>
+        <p className="text-xs text-muted">
+          {trayEnabled
+            ? "Quit from the menu bar item to stop the app."
+            : "Quit from the menu bar item to stop the app. Turn on Show in the menu bar to use this."}
+        </p>
+      </fieldset>
+
+      <fieldset className="space-y-2 border-t border-line pt-4">
+        <legend className="pr-2 text-sm font-medium text-ink">Meeting detection</legend>
+        <label className="flex items-center gap-2 text-sm text-ink">
+          <input
+            type="checkbox"
+            checked={meetingDetectionEnabled}
+            onChange={(e) => onMeetingDetectionEnabledChange(e.target.checked)}
+          />
+          <span>Suggest recording when a meeting starts</span>
+        </label>
+        <p className="text-xs text-muted">
+          Notices when another app starts using the microphone. Never records by itself, and nothing
+          is sent anywhere.
+        </p>
+        <div className="space-y-1">
+          <label htmlFor="global-hotkey" className="block text-xs font-medium text-ink">
+            Start or stop recording from anywhere
+          </label>
+          <select
+            id="global-hotkey"
+            value={globalHotkey ?? ""}
+            onChange={(e) =>
+              onGlobalHotkeyChange(e.target.value ? (e.target.value as HotkeyPreset) : null)
+            }
+            className="w-full rounded-control border border-line bg-paper px-2 py-1 text-sm text-ink"
+          >
+            <option value="">Off</option>
+            {HOTKEY_OPTIONS.map(([preset, label]) => (
+              <option key={preset} value={preset}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <p className="text-xs text-muted">Works without Accessibility access.</p>
       </fieldset>
     </div>
   );

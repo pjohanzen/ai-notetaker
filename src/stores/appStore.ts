@@ -22,6 +22,7 @@ import {
 } from "../types/ipc";
 import { useAgendaStore } from "./agendaStore";
 import { useCopilotStore } from "./copilotStore";
+import { useDetectStore } from "./detectStore";
 import { useMemoryStore } from "./memoryStore";
 import { useModelStore } from "./modelStore";
 import { usePlayerStore } from "./playerStore";
@@ -259,6 +260,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     void useMemoryStore.getState().loadStatus();
     void useMemoryStore.getState().loadOpenCommitments();
     void useAgendaStore.getState().refreshCalendar();
+    void useDetectStore.getState().loadDetection();
     void get().loadKnownSpeakers();
   },
 
@@ -951,6 +953,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     useModelStore.getState().resetForTests();
     useMemoryStore.getState().resetForTests();
     useAgendaStore.getState().resetForTests();
+    useDetectStore.getState().resetForTests();
     useWorkflowStore.getState().resetForTests();
     useCopilotStore.getState().resetForTests();
     set({

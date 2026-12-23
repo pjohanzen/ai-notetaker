@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { ENHANCED_MARKDOWN_CLASS, renderEnhancedMarkdown } from "../lib/citations";
 import { useAppStore } from "../stores/appStore";
 import { usePlayerStore } from "../stores/playerStore";
+import { CopyMenu } from "./CopyMenu";
 
 export function EnhancedNotes() {
   const activeMeetingId = useAppStore((s) => s.activeMeetingId);
@@ -67,6 +68,9 @@ export function EnhancedNotes() {
       className="min-h-0 flex-1 overflow-y-auto px-6 py-5 lg:px-16"
       onClick={handleClick}
     >
+      <div className="mb-3 max-w-2xl">
+        <CopyMenu meetingId={activeMeetingId} source={{ kind: "enhanced" }} />
+      </div>
       <article
         aria-label="Enhanced notes"
         className={ENHANCED_MARKDOWN_CLASS}

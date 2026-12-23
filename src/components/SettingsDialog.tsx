@@ -8,6 +8,7 @@ import { useModelStore } from "../stores/modelStore";
 import type {
   AudioRetention,
   EmbeddingProviderKind,
+  HotkeyPreset,
   LlmProviderKind,
   ModelId,
   PrivacyMode,
@@ -84,6 +85,12 @@ export function SettingsDialog() {
   const [mcpAllowLocalOnly, setMcpAllowLocalOnly] = useState(initial.mcp_allow_local_only);
   const [voiceStrictness, setVoiceStrictness] = useState<VoiceStrictness>(initial.voice_strictness);
   const [copilotEnabled, setCopilotEnabled] = useState(initial.copilot_enabled);
+  const [trayEnabled, setTrayEnabled] = useState(initial.tray_enabled);
+  const [keepRunningInTray, setKeepRunningInTray] = useState(initial.keep_running_in_tray);
+  const [meetingDetectionEnabled, setMeetingDetectionEnabled] = useState(
+    initial.meeting_detection_enabled,
+  );
+  const [globalHotkey, setGlobalHotkey] = useState<HotkeyPreset | null>(initial.global_hotkey);
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -134,6 +141,10 @@ export function SettingsDialog() {
         mcp_allow_local_only: mcpAllowLocalOnly,
         voice_strictness: voiceStrictness,
         copilot_enabled: copilotEnabled,
+        tray_enabled: trayEnabled,
+        keep_running_in_tray: keepRunningInTray,
+        meeting_detection_enabled: meetingDetectionEnabled,
+        global_hotkey: globalHotkey,
       });
       if (ok) {
         setSettingsOpen(false);
@@ -202,9 +213,17 @@ export function SettingsDialog() {
                 vaultPath={vaultPath}
                 audioRetention={audioRetention}
                 copilotEnabled={copilotEnabled}
+                trayEnabled={trayEnabled}
+                keepRunningInTray={keepRunningInTray}
+                meetingDetectionEnabled={meetingDetectionEnabled}
+                globalHotkey={globalHotkey}
                 onPickVault={() => void handlePickVault()}
                 onAudioRetentionChange={setAudioRetention}
                 onCopilotEnabledChange={setCopilotEnabled}
+                onTrayEnabledChange={setTrayEnabled}
+                onKeepRunningInTrayChange={setKeepRunningInTray}
+                onMeetingDetectionEnabledChange={setMeetingDetectionEnabled}
+                onGlobalHotkeyChange={setGlobalHotkey}
               />
             ) : activeTab === "transcription" ? (
               <LazySettingsTranscriptionTab
