@@ -119,7 +119,7 @@ export function AppShell() {
                   role="tablist"
                   aria-label="Note views"
                   onKeyDown={handleTabKeyDown}
-                  className="flex h-9 shrink-0 items-center gap-4 border-b border-line px-4 pl-[68px]"
+                  className="flex h-9 shrink-0 items-center gap-4 overflow-x-auto border-b border-line px-4 pl-[68px]"
                 >
                   <button
                     type="button"
@@ -129,7 +129,7 @@ export function AppShell() {
                     aria-controls="panel-notes"
                     tabIndex={activeTab === "notes" ? 0 : -1}
                     onClick={() => setActiveTab("notes")}
-                    className={`h-full border-b-2 text-xs font-medium ${
+                    className={`h-full shrink-0 whitespace-nowrap border-b-2 text-xs font-medium ${
                       activeTab === "notes"
                         ? "border-ink text-ink"
                         : "border-transparent text-muted hover:text-ink"
@@ -145,7 +145,7 @@ export function AppShell() {
                     aria-controls="panel-enhanced"
                     tabIndex={activeTab === "enhanced" ? 0 : -1}
                     onClick={() => setActiveTab("enhanced")}
-                    className={`h-full border-b-2 text-xs font-medium ${
+                    className={`h-full shrink-0 whitespace-nowrap border-b-2 text-xs font-medium ${
                       activeTab === "enhanced"
                         ? "border-ink text-ink"
                         : "border-transparent text-muted hover:text-ink"
@@ -161,7 +161,7 @@ export function AppShell() {
                     aria-controls="panel-commitments"
                     tabIndex={activeTab === "commitments" ? 0 : -1}
                     onClick={() => setActiveTab("commitments")}
-                    className={`h-full border-b-2 text-xs font-medium ${
+                    className={`h-full shrink-0 whitespace-nowrap border-b-2 text-xs font-medium ${
                       activeTab === "commitments"
                         ? "border-ink text-ink"
                         : "border-transparent text-muted hover:text-ink"
@@ -178,7 +178,7 @@ export function AppShell() {
                     aria-controls="panel-recipes"
                     tabIndex={activeTab === "recipes" ? 0 : -1}
                     onClick={() => setActiveTab("recipes")}
-                    className={`h-full border-b-2 text-xs font-medium ${
+                    className={`h-full shrink-0 whitespace-nowrap border-b-2 text-xs font-medium ${
                       activeTab === "recipes"
                         ? "border-ink text-ink"
                         : "border-transparent text-muted hover:text-ink"
