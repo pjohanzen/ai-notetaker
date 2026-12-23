@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -260,10 +260,6 @@ pub async fn stop_recording(app: AppHandle) -> AppResult<Meeting> {
 }
 
 /// What the menu bar item and the global shortcut ask for.
-#[allow(
-    dead_code,
-    reason = "for tray-detection (Phase 3.5 Wave 1); removed at Gate 1"
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutsideRequest {
     /// Start, against a calendar event when one is given.
@@ -277,10 +273,6 @@ pub enum OutsideRequest {
 
 /// Starts or stops a recording for the menu bar item or the global shortcut, the same way the
 /// window's buttons do, and tells the window with `recording-changed-outside`. Returns at once.
-#[allow(
-    dead_code,
-    reason = "for tray-detection (Phase 3.5 Wave 1); removed at Gate 1"
-)]
 pub(crate) fn recording_from_outside(app: &AppHandle, request: OutsideRequest) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -307,6 +299,12 @@ pub(crate) fn recording_from_outside(app: &AppHandle, request: OutsideRequest) {
                 error: Some(error),
             },
         };
+        if report.error.is_some()
+            && let Some(window) = app.get_webview_window(crate::MAIN_WINDOW)
+        {
+            // The window says what went wrong and may be hidden: one Dock bounce, never focus.
+            let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+        }
         let _ = app.emit(event::RECORDING_CHANGED_OUTSIDE, report);
     });
 }

@@ -39,10 +39,6 @@ pub(crate) struct VaultDoc {
     pub frontmatter: Mapping,
     pub raw_notes: String,
     pub enhanced_notes: Option<String>,
-    #[allow(
-        dead_code,
-        reason = "for vault-watcher (Phase 3.5 Wave 1); removed at Gate 1"
-    )]
     /// The file opened with a complete `---` block. When it did not, `frontmatter` is empty and
     /// the whole file was read as the body, so nothing was lost but nothing is known either.
     pub has_frontmatter: bool,
@@ -322,10 +318,6 @@ fn write_atomic(path: &Path, bytes: &[u8], ours: bool) -> AppResult<()> {
     Ok(())
 }
 
-#[allow(
-    dead_code,
-    reason = "for vault-watcher (Phase 3.5 Wave 1); removed at Gate 1"
-)]
 impl VaultDoc {
     /// Both raw-note markers were found. Every file this app writes has them, so a file without
     /// them was rewritten by something else and its sections cannot be trusted.

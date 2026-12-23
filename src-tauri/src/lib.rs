@@ -225,10 +225,7 @@ pub fn run() {
             has_visible_windows: false,
             ..
         } => {
-            if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            show_main_window(app);
         }
         // Quitting mid-meeting must still finalize the recording file. Then everything that
         // runs in the background stops, listeners before the item that shows them.
@@ -253,7 +250,16 @@ pub fn run() {
     });
 }
 
-const MAIN_WINDOW: &str = "main";
+pub(crate) const MAIN_WINDOW: &str = "main";
+
+/// Brings the window back and focuses it. Only for a click that asks for it.
+pub(crate) fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
 
 /// Shows an outside edit in the window, and brings memory in step with it. The watcher never
 /// embeds; `notes_edited_outside` never does for a Local-Only meeting.

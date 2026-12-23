@@ -13,6 +13,7 @@ use crate::{
     calendar::{self, BriefSchedule, CalendarWatcher},
     commands::{AppState, blocking},
     contracts::{AppError, AppResult, CalendarEvent, MeetingBrief, PermissionState, event},
+    tray,
 };
 
 const LOOKAHEAD: TimeDelta = TimeDelta::hours(24);
@@ -47,10 +48,6 @@ impl Agenda {
     }
 
     /// The events as last read: the next day, and the last quarter hour.
-    #[allow(
-        dead_code,
-        reason = "for tray-detection (Phase 3.5 Wave 1); removed at Gate 1"
-    )]
     pub fn events_snapshot(&self) -> Vec<CalendarEvent> {
         self.schedule().events().to_vec()
     }
@@ -101,6 +98,7 @@ pub fn run(app: &AppHandle) {
                 if let Err(error) = state.store.clear_calendar_cache() {
                     eprintln!("calendar: could not clear the cached events: {error}");
                 }
+                tray::refresh(&app);
                 state.agenda.changed.notified().await;
                 continue;
             }
@@ -119,7 +117,6 @@ pub fn run(app: &AppHandle) {
                         }
                         state.agenda.schedule().set_events(events);
                         let _ = app.emit(event::CALENDAR_CHANGED, ());
-                        crate::tray::refresh(&app);
                     }
                     Err(AppError::CalendarDenied(_)) => {
                         if let Err(error) = state.store.clear_calendar_cache() {
@@ -135,7 +132,7 @@ pub fn run(app: &AppHandle) {
             for event in due {
                 if let Ok(brief) = calendar::build_brief(&state.store, &event) {
                     let _ = app.emit(event::BRIEF_READY, brief);
-                    if let Some(window) = app.get_webview_window("main") {
+                    if let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) {
                         // Bounces the Dock icon once when the app is in the background.
                         let _ =
                             window.request_user_attention(Some(UserAttentionType::Informational));
@@ -143,8 +140,20 @@ pub fn run(app: &AppHandle) {
                 }
             }
 
+            // The menu's calendar line changes with the clock as well as with the calendar.
+            tray::refresh(&app);
+
             let now = Utc::now();
-            let next_due = state.agenda.schedule().next_due(now);
+            let next_due = {
+                let schedule = state.agenda.schedule();
+                [
+                    schedule.next_due(now),
+                    tray::next_change(schedule.events(), now),
+                ]
+                .into_iter()
+                .flatten()
+                .min()
+            };
             tokio::select! {
                 () = tokio::time::sleep(next_wait(next_due, now)) => {}
                 () = state.agenda.changed.notified() => refreshed = None,
