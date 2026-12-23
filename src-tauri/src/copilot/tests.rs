@@ -626,7 +626,6 @@ fn recall_window_stays_bounded_and_fts_syntax_never_breaks_query() {
 // ---------------------------------------------------------------- storage-dependent (phase3-storage)
 
 #[test]
-#[ignore = "needs phase3-storage"]
 fn prepare_agenda_claims_event_agenda_or_seeds_from_notes() {
     let env = TestEnv::new();
     let event = CalendarEvent {
@@ -681,7 +680,6 @@ fn prepare_agenda_claims_event_agenda_or_seeds_from_notes() {
 }
 
 #[test]
-#[ignore = "needs phase3-storage"]
 fn action_marker_creates_updates_and_deletes_commitment() {
     let env = TestEnv::new();
     let meeting = env
