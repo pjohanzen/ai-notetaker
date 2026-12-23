@@ -62,6 +62,8 @@ there means the orchestrator is limited too, and both pause until T3 resumes the
 | about 03:01 | W1, W4, and Opus itself | Claude provider | — | Claude limit: "You've hit your 5-hour limit · resets 5:10am". W1 had committed the detection half and had 2 menu bar files uncommitted. W4 had written nothing |
 | 05:10 | W1 | Claude Opus 5.5, high | same | Limit reset. T3 resumed it, and Opus added what was left. Completed at 05:13 |
 | 05:11 | W4 | Claude Sonnet 5.6, high | held for Helium, high | T3 had resumed it too. Stopped before it changed a file, so the Claude quota lasts for the integrator. Restarts on its primary model after 05:43 |
+| 05:45 | W4 | held | Helium, high | Gemini quota reset. Tier 2 primary. Full task sent again in a fresh session; same worktree and branch, at `f778b35` |
+| 05:45 | QA-1 | — | Neon, medium | Tier 1 primary. New worktree from `f778b35`. Claude models finished the backend it checks; parts of the first drafts were Neon's own |
 
 ## Stages
 
@@ -78,9 +80,10 @@ there means the orchestrator is limited too, and both pause until T3 resumes the
 | Gate 1, W1 merge, wiring | COMPLETED | `cae897f` | 325 Rust tests, 71 Vitest, clippy, fmt, tsc clean. Opus fixed four things in review: an older refresh could show an old prompt; any refresh closed an open menu; the calendar line did not follow the clock; a failed start was invisible with the window hidden |
 | Gate 1, live check | COMPLETED | — | The real debug binary on a throwaway `HOME`: outside edits reach `--mcp-stdio` in 0.63 to 0.67 s, an edit made while the app was closed in 0.87 s. Local-Only stays hidden and unembedded. 20 of 20 checks |
 | Gate 1, early release build | COMPLETED | — | Release `.app` from `cae897f`: 9.58 MiB (Phase 3: 9.02). Idle on a throwaway `HOME`: Rust process 28 MB, 0.0% CPU, 14 threads, steady from 15 s to 90 s. The live outside-edit check passes on the release binary too: 0.63 to 0.68 s to reach MCP, 1.24 s for an edit made while the app was closed. Measured again on the final build |
-| 2 W4 frontend-perf-layout | PLANNED | — | |
+| 2 W4 frontend-perf-layout | IN PROGRESS | — | Started 05:45 on Helium, high |
 | Gate 2 merge | PLANNED | — | |
-| 3 QA-1 backend, QA-2 frontend visual | PLANNED | — | |
+| 3a QA-1 backend | IN PROGRESS | — | Started 05:45 on Neon, medium. The backend does not depend on W4 |
+| 3b QA-2 frontend visual | PLANNED | — | After Gate 2, on Neon |
 | Final fixes, release build, measurements, docs | PLANNED | — | |
 
 ## Worktrees
@@ -91,7 +94,8 @@ there means the orchestrator is limited too, and both pause until T3 resumes the
 | W1 tray-detection | delegate-task ae5624c5 | `t3/phase3-5-tray-detection` (t3-c925d1c3), fast-forwarded to `915bd13` | COMPLETED on Claude Opus 5.5 (Claude provider), `e9b9289` and `c0e6fbf`, merged |
 | W2 vault-watcher | delegate-task d4ac9e0a | `t3/vault-watcher` (t3-5e6a4a28), fast-forwarded to `915bd13` | COMPLETED on Claude Opus 5.5 (Claude provider), `8a5f542` and `cfce4e3`, merged |
 | W3 export-clipboard | delegate-task 7530bdfb | `t3/phase3-5-export-clipboard` (t3-374c5582), from `02b9be2` | COMPLETED on Claude Sonnet 5.6 (Claude provider), 3 commits to `6e567ab`, merged |
-| W4 frontend-perf-layout | delegate-task 25eb26d0 | `t3/phase3-5-frontend-perf-layout` (t3-336531f7), from `adf989b` | HELD until Helium resets at 05:43 |
+| W4 frontend-perf-layout | delegate-task 25eb26d0 | `t3/phase3-5-frontend-perf-layout` (t3-336531f7), from `adf989b` | IN PROGRESS on Helium since 05:45 |
+| QA-1 backend-qa-hardening | delegate-task 6c16b3be | new worktree from `f778b35` | IN PROGRESS on Neon since 05:45 |
 
 ## Open QA findings
 
@@ -107,9 +111,9 @@ None yet.
 
 ## Next step
 
-1. After 05:43 PST: move W4 to Gemini Helium (high) in its own worktree and branch
-   (`t3_thread_configure`, then `t3_thread_send`), fast-forwarded to `main` first. Start QA-1
-   (`docs/swarm/phase3.5/5-qa-backend.md`) on Gemini Neon (medium) from `main`: the backend is
-   complete, and Claude models finished the code it checks.
-2. Gate 2: review and merge W4. Then QA-2 (`6-qa-frontend-visual.md`) on Neon, not on W4's model.
-3. Fix loops for the findings, at most two for each. Then the final build, measurements and docs.
+1. Wait for W4 (Helium) and QA-1 (Neon); their completion wakes the thread. On a quota stop: read
+   the worktree's diff, then follow "Model routing" and log it.
+2. QA-1's findings: check each one, fix the real ones on `main`, un-ignore their tests, and run the
+   full Rust checks.
+3. Gate 2: review and merge W4. Then QA-2 (`6-qa-frontend-visual.md`) on Neon, not on W4's model.
+4. Fix loops for the findings, at most two for each. Then the final build, measurements and docs.
