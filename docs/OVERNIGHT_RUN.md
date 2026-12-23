@@ -77,6 +77,7 @@ there means the orchestrator is limited too, and both pause until T3 resumes the
 | Gate 1, W2 merge | COMPLETED | `baea48f` | 284 Rust tests. Opus found one bug in review: undoing an outside edit within 10 s of our own write was taken for ours, and the index stayed on the undone text. Fixed, with a test that fails without the fix |
 | Gate 1, W1 merge, wiring | COMPLETED | `cae897f` | 325 Rust tests, 71 Vitest, clippy, fmt, tsc clean. Opus fixed four things in review: an older refresh could show an old prompt; any refresh closed an open menu; the calendar line did not follow the clock; a failed start was invisible with the window hidden |
 | Gate 1, live check | COMPLETED | — | The real debug binary on a throwaway `HOME`: outside edits reach `--mcp-stdio` in 0.63 to 0.67 s, an edit made while the app was closed in 0.87 s. Local-Only stays hidden and unembedded. 20 of 20 checks |
+| Gate 1, early release build | COMPLETED | — | Release `.app` from `cae897f`: 9.58 MiB (Phase 3: 9.02). Idle on a throwaway `HOME`: Rust process 28 MB, 0.0% CPU, 14 threads, steady from 15 s to 90 s. The live outside-edit check passes on the release binary too: 0.63 to 0.68 s to reach MCP, 1.24 s for an edit made while the app was closed. Measured again on the final build |
 | 2 W4 frontend-perf-layout | PLANNED | — | |
 | Gate 2 merge | PLANNED | — | |
 | 3 QA-1 backend, QA-2 frontend visual | PLANNED | — | |
@@ -100,7 +101,7 @@ None yet.
 
 | When | Who | What | Resume |
 |---|---|---|---|
-| 2026-12-24 02:14 to 02:42 PST | W1, W2, W3 (Antigravity Gemini quota) | Workers stopped; the Opus thread kept working (W4 and QA briefs, reviews) | Continued on other models under the new policy. Gemini resets at about 05:43 PST. A scheduled task (1b701d66) wakes this thread at 05:50 as a safety net |
+| 2026-12-24 02:14 to 02:42 PST | W1, W2, W3 (Antigravity Gemini quota) | Workers stopped; the Opus thread kept working (W4 and QA briefs, reviews) | Continued on other models under the new policy. Gemini resets at about 05:43 PST. A scheduled task (1b701d66) wakes this thread at 05:45 |
 | 2026-12-24 about 02:48 to 02:49 PST | W1, W2, W3 (Antigravity Claude quota) | Workers stopped after about 2 minutes; nothing lost | Continued on the Claude provider. Antigravity's Claude models reset at about 07:43 PST |
 | 2026-12-24 about 03:01 to 05:10 PST | W1, W4 and the Opus thread (Claude 5-hour limit) | Full pause. `main` was clean and committed at `adf989b` | T3 Auto-Resume restarted the thread and both workers at 05:10. Nothing skipped |
 
