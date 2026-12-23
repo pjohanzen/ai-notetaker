@@ -92,7 +92,8 @@ there means the orchestrator is limited too, and both pause until T3 resumes the
 | 3a QA-1 backend | COMPLETED | `1efc394` | 20 new tests (345 Rust tests in all), no bug found. Because a report without findings proves little, Opus broke four things on purpose (link schemes, the detection gap, the Local-Only filter for MCP, the debounce limit): four of its tests failed, one for each |
 | 3b QA-2 frontend visual | COMPLETED | `656b696` | 14 new tests, 14 pictures looked at, 3 findings, all fixed in `947c38f` with their tests turned on. 110 Vitest, 345 Rust. Entry 99.74 kB gzip |
 | 3c QA-3 re-check of the fixes | IN PROGRESS | — | Started 06:11 on Neon, medium |
-| Final fixes, release build, measurements, docs | PLANNED | — | |
+| Final build, first pass | COMPLETED | — | Release `.app` from `842514a`: 9.60 MiB. Idle on a throwaway `HOME`: app process 27 to 28 MB, 0.0% CPU, WebKit 50.5 MB. MCP server peak 13 MB. MCP smoke test 17 of 17. Outside edits reach `--mcp-stdio` in 0.62 to 0.66 s, in 0.25 s when made while the app was closed; 50 quick saves settle in 0.6 s. The real-app checks pass: close with unsaved text, close with keep-running on, notes that cannot be saved, a meeting switch that fails. `tauri dev` boots, schema 4. The real data folder did not change. Repeated only if QA-3 leads to app changes |
+| Final checks on the last commit, briefing | IN PROGRESS | — | Waits for QA-3 |
 
 ## Worktrees
 
@@ -129,6 +130,7 @@ QA-2 (frontend), all fixed in `947c38f`:
 ## Next step
 
 1. QA-3 (Neon) re-checks the fixes; its completion wakes the thread. Fix what it proves (round 2,
-   the last one).
-2. Final build, measurements (size, chunks, idle memory, MCP sync, smoke test, boot), the real-app
-   checks once more, docs, morning briefing.
+   the last one), merge its tests.
+2. If that changes app code: release build, size, chunks, idle memory, MCP checks and the real-app
+   checks again. Otherwise the numbers in the "Final build, first pass" row stand.
+3. All checks on the last commit, then the morning briefing.

@@ -206,6 +206,12 @@ about it from `recording-changed-outside`. Closing the window hides it only whil
 shown and "Keep running in menu bar" is on; the Dock icon and the menu bring it back, and Quit
 always quits, finalizing a running recording first.
 
+With the item hidden or "Keep running" off, the close button closes the window and so quits.
+Tauri leaves that to the web view once it listens for the close: its wrapper destroys the window
+after our handler, which needs `core:window:allow-destroy` in the capabilities. The handler only
+stops it while notes are unsaved. With "Keep running" on, the handler prevents the close before
+its first `await`, or the wrapper would destroy the window Rust has just hidden.
+
 A menu refresh is numbered before it reads anything, so an older one never overwrites a newer one.
 It never waits for the main thread: quitting joins the detection thread from there. Setting a menu
 closes the open one, so an unchanged menu is left alone.
@@ -251,6 +257,21 @@ the other app is seen as well.
 last read or saved. If the file holds anything else, another app changed it: the save returns
 `Conflict` and writes nothing, and the window offers Reload or Keep mine. So no timing between
 autosave and the watcher can lose an outside edit.
+
+**Leaving the open notes goes through one door.** `leaveNotes` in `appStore` runs before another
+meeting opens, a recording starts (here or outside the window) or the window closes. It saves
+until nothing is unsaved, because typing goes on while a save runs. While the outside-edit banner
+is open it refuses. When a save fails for another reason it asks, so a missing file cannot keep a
+person stuck. The open meeting changes only once the next one has been read, so text on screen and
+`activeMeetingId` always belong together. Text that comes from disk clears the undo history:
+undoing past it would write the replaced text back.
+
+**The window loads what it shows.** `React.lazy` for Settings and each of its tabs, Enhanced
+notes, Commitments, Recipes, the brief, Memory, Co-Pilot and the two dialogs. The code that needs
+`marked` and `dompurify` is `lib/citations.ts`, which nothing loaded at startup imports; labels
+that need neither are in `lib/citationLabels.ts`. Below Tailwind's `lg` (1024 px) the side panels
+narrow and the top bar's buttons move to a second row when the title would get less than 160 px.
+The tab strip and the notes' footer now start where the notes' text starts, at every width.
 
 **Rich copy is built in Rust from what is saved.** `pulldown-cmark` without its HTML writer: our
 own emitter writes plain semantic tags, escapes any HTML in the notes, keeps only `http`,
@@ -304,25 +325,29 @@ unknown frontmatter keys, survive every save.
   runtime, the `com.apple.security.personal-information.calendars` entitlement.
 - Every occurrence of a repeating event has the same `eventIdentifier`.
 
-## Footprint (Phase 3 complete, 2026-12-24)
+## Footprint (Phase 3.5 complete, 2026-12-24)
 
-| Measure | Wave 0 | Phase 1 | Phase 2 | Phase 3 | Limit |
-|---|---|---|---|---|---|
-| `.app` bundle, as Tauri reports it | 3.66 MB | 5.58 MiB | 7.79 MiB | 9.02 MiB | 22 MB |
-| Frontend JavaScript, gzipped | 68 kB | 123.16 kB | 136.55 kB | 148.06 kB | 150 kB |
-| Frontend CSS, gzipped | — | 5.59 kB | 5.94 kB | 6.06 kB | — |
-| Idle memory, app process | 29 MB | 26 MB | 28 MB | 29 MB | 25 to 40 MB |
-| Idle memory, WebKit processes | 45 MB | 59.5 MB | 51.5 MB (35 + 11 + 5.5) | 57.7 MB (37 + 14 + 6.7) | — |
-| Whisper Base helper, while in use | — | — | 102 to 149 MB | unchanged | — |
-| Voice helper, while in use | — | — | 25 MB | unchanged | — |
-| MCP server (`--mcp-stdio`), peak while a client uses it | — | — | — | 13 MB | — |
-| Memory left by any helper after it stops | — | — | 0 MB | 0 MB | 0 MB |
-| Crates in `Cargo.lock` | — | 449 | 464 | 479 | — |
+| Measure | Wave 0 | Phase 1 | Phase 2 | Phase 3 | Phase 3.5 | Limit |
+|---|---|---|---|---|---|---|
+| `.app` bundle, as Tauri reports it | 3.66 MB | 5.58 MiB | 7.79 MiB | 9.02 MiB | 9.60 MiB | 12 MiB (22 MB before Phase 3.5) |
+| JavaScript loaded at startup, gzipped | 68 kB | 123.16 kB | 136.55 kB | 148.28 kB | 99.74 kB | 115 kB (150 kB before Phase 3.5) |
+| JavaScript loaded on demand, gzipped | — | — | — | — | 73.5 kB in 28 chunks | — |
+| Frontend CSS, gzipped | — | 5.59 kB | 5.94 kB | 6.06 kB | 6.36 kB | — |
+| Idle memory, app process | 29 MB | 26 MB | 28 MB | 29 MB | 28 MB | 25 to 40 MB |
+| Idle memory, WebKit processes | 45 MB | 59.5 MB | 51.5 MB (35 + 11 + 5.5) | 57.7 MB (37 + 14 + 6.7) | 50.5 MB (31 + 14 + 5.5) | — |
+| Whisper Base helper, while in use | — | — | 102 to 149 MB | unchanged | unchanged | — |
+| Voice helper, while in use | — | — | 25 MB | unchanged | unchanged | — |
+| MCP server (`--mcp-stdio`), peak while a client uses it | — | — | — | 13 MB | 13 MB | — |
+| Memory left by any helper after it stops | — | — | 0 MB | 0 MB | 0 MB | 0 MB |
+| Crates in `Cargo.lock` | — | 449 | 464 | 479 | 498 | — |
 
 Phase 3 added `rmcp` (the 15 new crates, about 0.8 MB) and no npm package. The MCP server runs
 only while an MCP client keeps it open; the app itself never starts it except for "Test MCP
-server". The JavaScript bundle is close to its budget: the next phase should split rarely used
-screens (Settings, Recipes) into chunks loaded on demand before adding more UI.
+server".
+
+Phase 3.5 added about 0.6 MiB: the menu bar item, the watcher, the shortcut and the Markdown
+parser. Its largest on-demand chunk, `marked` with `dompurify`, is 34.12 kB and loads with Enhanced
+notes, Recipes or Memory; every other one is under 4 kB.
 
 Memory is the footprint Activity Monitor shows (`footprint -p <pid>`). `ps` reports about 100 MB
 for the same idle app, because it counts system libraries that every app shares. macOS runs the

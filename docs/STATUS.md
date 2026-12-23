@@ -56,8 +56,8 @@ The run's own log, with every model choice and failover, is `docs/OVERNIGHT_RUN.
 | Wave 1: `tray-detection` (menu bar item, global shortcut, detection) | Neon, then Claude Opus 5.5 worker | COMPLETED (`cae897f`) |
 | Wave 1: `vault-watcher` (outside edits, self-write registry) | Neon, then Claude Opus 5.5 worker | COMPLETED (`baea48f`) |
 | Wave 1: `export-clipboard` (rich copy, Markdown copy, `.md` export) | Neon, then Claude Sonnet 5.5 and 5.6 workers | COMPLETED (`d63bee5`) |
-| Wave 2: `frontend-perf-layout` | Worker | PLANNED |
-| Wave 3: backend and frontend QA | Workers | PLANNED |
+| Wave 2: `frontend-perf-layout` (on-demand loading, 820 px layout, settings, copy menu, banners) | Gemini Helium (High) worker | COMPLETED (`9010caa`) |
+| Wave 3: backend QA, frontend and visual QA | Gemini Neon (Medium) workers | COMPLETED (`1efc394`, `656b696`) |
 | Final build, footprint audit, live checks | Lead | PLANNED |
 | Detection with real calls, paste into Docs and Slack, menu bar feel | Manual | WAITING ON EXTERNAL PARTY |
 
@@ -68,4 +68,3 @@ The run's own log, with every model choice and failover, is `docs/OVERNIGHT_RUN.
 | Mobile companion app | FUTURE / OPTIONAL |
 | End-to-end encrypted sync between devices | FUTURE / OPTIONAL |
 | Team workspaces | FUTURE / OPTIONAL |
-| Load Settings and Recipes on demand to keep the bundle under 150 kB | FUTURE / OPTIONAL |
