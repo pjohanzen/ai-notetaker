@@ -140,6 +140,7 @@ fn copy_ek_event(event: &EKEvent) -> RawEvent {
     // which ends the release app. `msg_send!` with an `Option` accepts nil.
     unsafe {
         let title: Option<Retained<NSString>> = msg_send![event, title];
+        let notes: Option<Retained<NSString>> = msg_send![event, notes];
         let start: Option<Retained<NSDate>> = msg_send![event, startDate];
         let end: Option<Retained<NSDate>> = msg_send![event, endDate];
         let event_identifier = event.eventIdentifier().map(|s| s.to_string());
@@ -148,6 +149,7 @@ fn copy_ek_event(event: &EKEvent) -> RawEvent {
             .map(|s| s.to_string());
         let is_recurring = event.hasRecurrenceRules() || event.isDetached();
         let title = title.map(|s| s.to_string()).unwrap_or_default();
+        let notes = notes.map(|s| s.to_string());
         let starts_at = start.and_then(|date| nsdate_to_utc(date.timeIntervalSince1970()));
         let ends_at = end.and_then(|date| nsdate_to_utc(date.timeIntervalSince1970()));
         let calendar_name = event
@@ -175,6 +177,7 @@ fn copy_ek_event(event: &EKEvent) -> RawEvent {
             is_cancelled,
             attendees,
             organizer,
+            notes,
         }
     }
 }
@@ -228,6 +231,8 @@ pub(crate) struct RawEvent {
     pub is_cancelled: bool,
     pub attendees: Vec<RawParticipant>,
     pub organizer: Option<RawParticipant>,
+    /// Free text. Only ever used to seed the co-pilot agenda.
+    pub notes: Option<String>,
 }
 
 /// Maps `EKAuthorizationStatus` raw values without prompting.
@@ -415,6 +420,10 @@ pub(crate) fn map_event(raw: RawEvent) -> Option<CalendarEvent> {
         ends_at,
         calendar_name: raw.calendar_name.trim().to_string(),
         attendees,
+        notes: raw
+            .notes
+            .map(|notes| notes.trim().to_string())
+            .filter(|notes| !notes.is_empty()),
     })
 }
 
@@ -439,7 +448,21 @@ mod tests {
             is_cancelled: false,
             attendees: Vec::new(),
             organizer: None,
+            notes: None,
         }
+    }
+
+    #[test]
+    fn event_notes_are_trimmed_and_blank_notes_dropped() {
+        let mut ev = base_event();
+        ev.notes = Some("\n  - Budget\n  - Hiring  \n".into());
+        assert_eq!(
+            map_event(ev).unwrap().notes.as_deref(),
+            Some("- Budget\n  - Hiring")
+        );
+        let mut blank = base_event();
+        blank.notes = Some(" \n ".into());
+        assert_eq!(map_event(blank).unwrap().notes, None);
     }
 
     #[test]

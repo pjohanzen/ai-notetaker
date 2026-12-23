@@ -30,6 +30,11 @@ export interface Meeting {
   audio_expires_at: string | null;
   status: MeetingStatus;
   vault_path: string;
+  /**
+   * Recorded or imported in Local-Only mode; fixed at creation. Never sent to a webhook
+   * (the UI disables sending), and hidden from MCP clients unless Settings allows it.
+   */
+  local_only: boolean;
 }
 
 export interface TranscriptSegment {
@@ -94,7 +99,21 @@ export interface Settings {
   embedding_provider: EmbeddingProviderKind;
   embedding_base_url: string | null;
   embedding_model: string;
+  /** "Allow local MCP access to Local-Only meetings". Off by default. */
+  mcp_allow_local_only: boolean;
+  voice_strictness: VoiceStrictness;
+  /** Shows the co-pilot rail while recording and runs its local recall. Off by default. */
+  copilot_enabled: boolean;
 }
+
+/** Settings → People. How alike two stretches of speech must sound to be one person. */
+export type VoiceStrictness = "strict" | "balanced" | "relaxed";
+/** The grouping threshold each preset uses, for display. Matching moves by the same 0.06. */
+export const VOICE_STRICTNESS_SAME_VOICE: Record<VoiceStrictness, number> = {
+  strict: 0.74,
+  balanced: 0.68,
+  relaxed: 0.62,
+};
 
 /** "local_only": nothing about a meeting leaves this Mac unless one request is overridden. */
 export type PrivacyMode = "cloud_fast" | "local_only";
@@ -291,6 +310,179 @@ export interface MeetingBrief {
   open_commitments: Commitment[];
 }
 
+// ----------------------------------------------------------------- recipes
+
+/** Built-in recipe ids start with this. They cannot be edited or deleted. */
+export const BUILT_IN_RECIPE_PREFIX = "builtin:";
+export const RECIPE_NAME_MAX_CHARS = 80;
+export const RECIPE_INSTRUCTIONS_MAX_CHARS = 4000;
+
+export type RecipeFormat = "markdown" | "plain_text" | "json";
+
+export interface Recipe {
+  id: string;
+  name: string;
+  instructions: string;
+  output_format: RecipeFormat;
+  built_in: boolean;
+}
+
+export interface RecipeDraft {
+  name: string;
+  instructions: string;
+  output_format: RecipeFormat;
+}
+
+/** A saved output. Never changes the meeting's raw or enhanced notes. */
+export interface RecipeRun {
+  id: string;
+  meeting_id: string;
+  recipe_id: string;
+  recipe_name: string;
+  output_format: RecipeFormat;
+  /** `[MM:SS]` citations point into this meeting's transcript. */
+  output: string;
+  llm_provider: LlmProviderKind;
+  llm_model: string;
+  created_at: string;
+}
+
+// ---------------------------------------------------------------- webhooks
+
+/** `test` carries no meeting content and cannot be subscribed to. */
+export type WebhookEvent = "meeting.enhanced" | "recipe.completed" | "test";
+export type WebhookTrigger = "automatic" | "manual";
+export type DeliveryStatus = "pending" | "delivered" | "failed" | "blocked";
+
+export interface Webhook {
+  id: string;
+  name: string;
+  /** HTTPS, or HTTP to 127.0.0.1, [::1] or localhost only. */
+  url: string;
+  enabled: boolean;
+  /** Sent automatically for these. */
+  event_types: WebhookEvent[];
+  /** Extra headers. Their values stay in the Keychain and never reach the UI. */
+  header_names: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WebhookHeader {
+  name: string;
+  value: string;
+}
+
+export interface WebhookDraft {
+  name: string;
+  url: string;
+  enabled: boolean;
+  event_types: WebhookEvent[];
+  /** null keeps the saved headers; a list replaces them all. */
+  headers: WebhookHeader[] | null;
+}
+
+/** The only time the signing secret reaches the UI: on create and on rotate. */
+export interface WebhookSecret {
+  webhook: Webhook;
+  signing_secret: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  webhook_id: string;
+  meeting_id: string | null;
+  recipe_run_id: string | null;
+  event: WebhookEvent;
+  trigger: WebhookTrigger;
+  status: DeliveryStatus;
+  attempts: number;
+  response_status: number | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// ---------------------------------------------------------------- co-pilot
+
+export const COPILOT_RECALL_INTERVAL_SECS = 45;
+export const COPILOT_MAX_CARDS = 2;
+export const AGENDA_ITEM_MAX_CHARS = 200;
+
+export type AgendaSource = "calendar" | "user";
+/** A meeting's agenda, or a calendar event's before its meeting starts. */
+export type AgendaOwner =
+  | { kind: "meeting"; meeting_id: string }
+  | { kind: "event"; event_id: string };
+
+export interface AgendaItem {
+  id: string;
+  owner: AgendaOwner;
+  position: number;
+  text: string;
+  checked: boolean;
+  /** Meeting time when it was checked during the recording. */
+  checked_at_ms: number | null;
+  source: AgendaSource;
+}
+
+/** Shown as a subtle pill the user confirms or ignores. Never checks anything itself. */
+export interface AgendaSuggestion {
+  meeting_id: string;
+  item_id: string;
+  segment_id: string;
+  timestamp_ms: number;
+  matched_terms: string[];
+}
+
+/** Cmd+Shift+D is a decision; Cmd+Shift+A an action, which creates an open commitment. */
+export type MarkerKind = "decision" | "action";
+
+export interface MeetingMarker {
+  id: string;
+  meeting_id: string;
+  kind: MarkerKind;
+  timestamp_ms: number;
+  text: string;
+  commitment_id: string | null;
+  created_at: string;
+}
+
+/** Quoted from an earlier meeting by local search. Never generated. */
+export interface PriorContextCard {
+  /** Shown as `[Meeting Title @ MM:SS]`. */
+  citation: MemoryCitation;
+  excerpt: string;
+  matched_terms: string[];
+  shared_attendees: number;
+}
+
+export interface CopilotContext {
+  meeting_id: string;
+  /** At most COPILOT_MAX_CARDS, best first. Replaces the cards shown before. */
+  cards: PriorContextCard[];
+}
+
+// --------------------------------------------------------------------- mcp
+
+export interface McpConfig {
+  /** This app's executable: the `command` an MCP client starts. */
+  binary_path: string;
+  /** Ready to paste: `{"mcpServers": {"ai-notetaker": {...}}}`. */
+  config_json: string;
+}
+
+/** From really starting the server and listing its tools. */
+export interface McpTestResult {
+  ok: boolean;
+  protocol_version: string | null;
+  server_name: string | null;
+  server_version: string | null;
+  tools: string[];
+  elapsed_ms: number;
+  message: string | null;
+}
+
 // ------------------------------------------------------------------ errors
 
 export type AppErrorKind =
@@ -312,7 +504,9 @@ export type AppErrorKind =
   | "cloud_blocked"
   | "model_missing"
   | "calendar_denied"
-  | "local_model";
+  | "local_model"
+  /** The meeting is Local-Only and this can never leave the Mac. Offer no override. */
+  | "privacy_locked";
 
 /** What a rejected `api` call throws. */
 export interface AppError {
@@ -405,6 +599,62 @@ export const api = {
   /** The next 24 hours. Rejects with "calendar_denied" without access. */
   upcomingEvents: () => invoke<CalendarEvent[]>("upcoming_events"),
   eventBrief: (eventId: string) => invoke<MeetingBrief>("event_brief", { eventId }),
+
+  mcpConfig: () => invoke<McpConfig>("mcp_config"),
+  /** Starts the real server and lists its tools. Failure is in the result, not thrown. */
+  testMcpServer: () => invoke<McpTestResult>("test_mcp_server"),
+
+  listRecipes: () => invoke<Recipe[]>("list_recipes"),
+  createRecipe: (draft: RecipeDraft) => invoke<Recipe>("create_recipe", { draft }),
+  updateRecipe: (id: string, draft: RecipeDraft) =>
+    invoke<Recipe>("update_recipe", { id, draft }),
+  deleteRecipe: (id: string) => invoke<void>("delete_recipe", { id }),
+  /** Rejects with "cloud_blocked" like `enhanceNotes`. */
+  runRecipe: (meetingId: string, recipeId: string, allowCloud = false) =>
+    invoke<RecipeRun>("run_recipe", { meetingId, recipeId, allowCloud }),
+  listRecipeRuns: (meetingId: string) => invoke<RecipeRun[]>("list_recipe_runs", { meetingId }),
+  deleteRecipeRun: (id: string) => invoke<void>("delete_recipe_run", { id }),
+
+  listWebhooks: () => invoke<Webhook[]>("list_webhooks"),
+  createWebhook: (draft: WebhookDraft) => invoke<WebhookSecret>("create_webhook", { draft }),
+  updateWebhook: (id: string, draft: WebhookDraft) =>
+    invoke<Webhook>("update_webhook", { id, draft }),
+  deleteWebhook: (id: string) => invoke<void>("delete_webhook", { id }),
+  rotateWebhookSecret: (id: string) => invoke<WebhookSecret>("rotate_webhook_secret", { id }),
+  /**
+   * Rejects with "privacy_locked" for a Local-Only meeting (offer nothing), or with
+   * "cloud_blocked" in Local-Only mode (offer to send once with allowCloud).
+   * Resolves as the delivery starts; `webhook-delivery` events report the rest.
+   */
+  sendWebhook: (
+    webhookId: string,
+    meetingId: string,
+    recipeRunId: string | null = null,
+    allowCloud = false,
+  ) =>
+    invoke<WebhookDelivery>("send_webhook", { webhookId, meetingId, recipeRunId, allowCloud }),
+  sendTestWebhook: (webhookId: string) =>
+    invoke<WebhookDelivery>("send_test_webhook", { webhookId }),
+  retryWebhookDelivery: (deliveryId: string, allowCloud = false) =>
+    invoke<WebhookDelivery>("retry_webhook_delivery", { deliveryId, allowCloud }),
+  listWebhookDeliveries: (webhookId: string | null = null, limit = 50) =>
+    invoke<WebhookDelivery[]>("list_webhook_deliveries", { webhookId, limit }),
+
+  agendaItems: (owner: AgendaOwner) => invoke<AgendaItem[]>("agenda_items", { owner }),
+  addAgendaItem: (owner: AgendaOwner, text: string) =>
+    invoke<AgendaItem[]>("add_agenda_item", { owner, text }),
+  updateAgendaItem: (id: string, text: string) =>
+    invoke<AgendaItem[]>("update_agenda_item", { id, text }),
+  setAgendaItemChecked: (id: string, checked: boolean, checkedAtMs: number | null = null) =>
+    invoke<AgendaItem[]>("set_agenda_item_checked", { id, checked, checkedAtMs }),
+  deleteAgendaItem: (id: string) => invoke<AgendaItem[]>("delete_agenda_item", { id }),
+  createMarker: (meetingId: string, kind: MarkerKind, timestampMs: number, text: string) =>
+    invoke<MeetingMarker>("create_marker", { meetingId, kind, timestampMs, text }),
+  updateMarker: (id: string, text: string) => invoke<MeetingMarker>("update_marker", { id, text }),
+  /** Also deletes the commitment an action marker created. */
+  deleteMarker: (id: string) => invoke<void>("delete_marker", { id }),
+  listMarkers: (meetingId: string) => invoke<MeetingMarker[]>("list_markers", { meetingId }),
+  copilotContext: (meetingId: string) => invoke<CopilotContext>("copilot_context", { meetingId }),
 };
 
 interface EventPayloads {
@@ -420,6 +670,10 @@ interface EventPayloads {
   "calendar-changed": null;
   /** A meeting is about to start. */
   "brief-ready": MeetingBrief;
+  "copilot-context": CopilotContext;
+  "agenda-suggestion": AgendaSuggestion;
+  /** Each time a delivery changes. */
+  "webhook-delivery": WebhookDelivery;
 }
 
 export function on<Name extends keyof EventPayloads>(

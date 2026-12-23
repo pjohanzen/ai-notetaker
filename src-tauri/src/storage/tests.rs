@@ -8,8 +8,9 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::contracts::{
-    AnchorDraft, AppError, AudioRetention, EmbeddingProviderKind, LlmProviderKind, MeetingStatus,
-    ModelId, PrivacyMode, SearchSource, SegmentDraft, Settings, SpeakerMatchState, Track,
+    AnchorDraft, AppError, AudioRetention, CalendarEvent, EmbeddingProviderKind, LlmProviderKind,
+    MeetingStatus, ModelId, PrivacyMode, SearchHit, SearchSource, SegmentDraft, Settings,
+    SpeakerMatchState, Track, VoiceStrictness,
 };
 
 struct TestEnv {
@@ -87,7 +88,7 @@ fn migration_fresh_repeated_and_newer_version_rejected() {
         let store = Store::open_with_trasher(&db_path, &audio_dir, Box::new(|_| Ok(()))).unwrap();
         let conn = store.lock_conn();
         let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         let journal: String = conn.pragma_query_one(None, "journal_mode").unwrap();
         assert_eq!(journal.to_ascii_lowercase(), "wal");
         let fk: i64 = conn.pragma_query_one(None, "foreign_keys").unwrap();
@@ -101,7 +102,7 @@ fn migration_fresh_repeated_and_newer_version_rejected() {
         let store = Store::open_with_trasher(&db_path, &audio_dir, Box::new(|_| Ok(()))).unwrap();
         let conn = store.lock_conn();
         let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
     }
 
     // Database newer than app version is rejected, never downgraded.
@@ -144,7 +145,7 @@ fn phase_1_database_upgrades_without_losing_anything() {
     assert_eq!(settings.privacy_mode, PrivacyMode::CloudFast);
     let conn = store.lock_conn();
     let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     assert_eq!(super::db::list_segments(&conn, "m1").unwrap().len(), 1);
 
     // The new search index follows its table, and a meeting takes its rows with it.
@@ -260,6 +261,9 @@ fn settings_round_trip_defaults_and_unknown_keys() {
         embedding_provider: EmbeddingProviderKind::Ollama,
         embedding_base_url: Some("http://127.0.0.1:11434".into()),
         embedding_model: "nomic-embed-text".into(),
+        mcp_allow_local_only: true,
+        voice_strictness: VoiceStrictness::Strict,
+        copilot_enabled: true,
     };
     let saved = env.store.save_settings(&updated).unwrap();
     assert_eq!(saved, updated);
@@ -929,4 +933,182 @@ fn recovers_from_poisoned_mutex() {
     assert!(env.store.conn.is_poisoned());
     // Must still operate without panicking.
     assert_eq!(env.store.settings().unwrap().stt_model, "nova-3");
+}
+
+// ------------------------------------------------------------ phase 3 (wave 0)
+
+fn db_path_of(env: &TestEnv) -> PathBuf {
+    env._root.path().join("data").join("notetaker.sqlite3")
+}
+
+#[test]
+fn meetings_remember_whether_they_were_local_only() {
+    let env = TestEnv::new();
+    let cloud = env
+        .store
+        .create_meeting(Some("Cloud"), MeetingStatus::Ready)
+        .unwrap();
+    env.store
+        .save_settings(&Settings {
+            privacy_mode: PrivacyMode::LocalOnly,
+            ..env.store.settings().unwrap()
+        })
+        .unwrap();
+    let local = env
+        .store
+        .create_meeting(Some("Local"), MeetingStatus::Ready)
+        .unwrap();
+    assert!(!cloud.local_only);
+    assert!(local.local_only);
+    let listed = env.store.list_meetings().unwrap();
+    let flag = |id: &str| listed.iter().find(|m| m.id == id).unwrap().local_only;
+    assert!(!flag(&cloud.id));
+    assert!(flag(&local.id));
+    assert!(env.store.meeting(&local.id).unwrap().meeting.local_only);
+}
+
+#[test]
+fn scoped_search_leaves_out_local_only_meetings() {
+    let env = TestEnv::new();
+    let cloud = env
+        .store
+        .create_meeting(Some("Roadmap cloud"), MeetingStatus::Ready)
+        .unwrap();
+    env.store
+        .save_raw_notes(&cloud.id, "zebra budget review", &[])
+        .unwrap();
+    env.store
+        .save_settings(&Settings {
+            privacy_mode: PrivacyMode::LocalOnly,
+            ..env.store.settings().unwrap()
+        })
+        .unwrap();
+    let local = env
+        .store
+        .create_meeting(Some("Roadmap local"), MeetingStatus::Ready)
+        .unwrap();
+    env.store
+        .save_raw_notes(&local.id, "zebra budget secret", &[])
+        .unwrap();
+    env.store
+        .insert_segments(
+            &local.id,
+            &[seg(Track::Others, "Speaker 1", 0, 900, "zebra")],
+        )
+        .unwrap();
+
+    let ids = |hits: Vec<SearchHit>| {
+        let mut ids: Vec<String> = hits.into_iter().map(|hit| hit.meeting_id).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    assert_eq!(
+        ids(env.store.search_scoped("zebra", 20, false).unwrap()),
+        vec![cloud.id.clone()]
+    );
+    let mut both = vec![cloud.id.clone(), local.id.clone()];
+    both.sort();
+    assert_eq!(ids(env.store.search("zebra", 20).unwrap()), both);
+    assert_eq!(
+        ids(env.store.search_scoped("zebra", 20, true).unwrap()),
+        both
+    );
+}
+
+#[test]
+fn read_only_store_reads_beside_the_app_and_never_writes() {
+    let env = TestEnv::new();
+    let meeting = env
+        .store
+        .create_meeting(Some("Shared"), MeetingStatus::Ready)
+        .unwrap();
+    let path = db_path_of(&env);
+
+    // While the app has the database open.
+    let reader = Store::open_read_only(&path).unwrap();
+    assert_eq!(reader.list_meetings().unwrap().len(), 1);
+    assert!(reader.rename_meeting(&meeting.id, "Changed").is_err());
+    assert!(
+        reader
+            .save_calendar_cache(&[], "2026-12-24T10:00:00Z")
+            .is_err()
+    );
+    drop(reader);
+
+    // And after it closed and checkpointed the write-ahead log away.
+    let TestEnv { _root, store, .. } = env;
+    drop(store);
+    let reader = Store::open_read_only(&path).unwrap();
+    assert_eq!(reader.list_meetings().unwrap()[0].title, "Shared");
+    drop(_root);
+}
+
+#[test]
+fn read_only_store_refuses_a_missing_or_different_database() {
+    let env = TestEnv::new();
+    let missing = env._root.path().join("nowhere.sqlite3");
+    assert!(matches!(
+        Store::open_read_only(&missing),
+        Err(AppError::NotFound(_))
+    ));
+    let path = db_path_of(&env);
+    let conn = Connection::open(&path).unwrap();
+    conn.pragma_update(None, "user_version", 3).unwrap();
+    drop(conn);
+    assert!(matches!(
+        Store::open_read_only(&path),
+        Err(AppError::Storage(_))
+    ));
+}
+
+#[test]
+fn calendar_cache_round_trips_without_event_notes() {
+    let env = TestEnv::new();
+    assert_eq!(env.store.calendar_cache().unwrap(), None);
+    let event = CalendarEvent {
+        id: "ev-1".into(),
+        series_id: Some("series".into()),
+        title: "Design review".into(),
+        starts_at: "2026-12-24T15:00:00Z".into(),
+        ends_at: "2026-12-24T15:30:00Z".into(),
+        calendar_name: "Work".into(),
+        attendees: vec![crate::contracts::Attendee {
+            name: Some("Ana".into()),
+            email: Some("ana@example.com".into()),
+        }],
+        notes: Some("Dial-in PIN 4242".into()),
+    };
+    env.store
+        .save_calendar_cache(std::slice::from_ref(&event), "2026-12-24T14:00:00Z")
+        .unwrap();
+    env.store
+        .save_calendar_cache(std::slice::from_ref(&event), "2026-12-24T14:15:00Z")
+        .unwrap();
+    let cached = env.store.calendar_cache().unwrap().unwrap();
+    assert_eq!(cached.fetched_at, "2026-12-24T14:15:00Z");
+    assert_eq!(cached.events.len(), 1);
+    assert_eq!(cached.events[0].notes, None);
+    assert_eq!(cached.events[0].title, "Design review");
+    let raw: String = env
+        .store
+        .with_conn(|conn| {
+            conn.query_row("SELECT events_json FROM calendar_cache", [], |row| {
+                row.get(0)
+            })
+            .map_err(db::storage_err)
+        })
+        .unwrap();
+    assert!(!raw.contains("4242"));
+
+    env.store.clear_calendar_cache().unwrap();
+    assert_eq!(env.store.calendar_cache().unwrap(), None);
+}
+
+#[test]
+fn default_db_path_is_the_tauri_data_folder() {
+    let path = default_db_path().unwrap();
+    assert!(
+        path.ends_with("Library/Application Support/com.ainotetaker.desktop/notetaker.sqlite3")
+    );
 }

@@ -77,6 +77,7 @@ fn sample_detail() -> MeetingDetail {
             audio_expires_at: None,
             status: MeetingStatus::Ready,
             vault_path: "/tmp/m-1.md".into(),
+            local_only: false,
         },
         raw_notes: String::new(),
         enhanced_notes: None,

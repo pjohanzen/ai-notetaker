@@ -2,12 +2,14 @@
 //!
 //! The public signatures below are the contract.
 
+mod calendar_cache;
 mod db;
 mod memory_repo;
 mod people;
 mod retention;
 mod search;
 mod vault;
+mod workflow_repo;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -21,6 +23,22 @@ use crate::contracts::{
 };
 
 use retention::TrashFn;
+
+/// The app's bundle identifier, which names its data folder.
+pub const APP_IDENTIFIER: &str = "com.ainotetaker.desktop";
+pub const DB_FILE_NAME: &str = "notetaker.sqlite3";
+
+/// Where the app keeps its database, found without Tauri so that a second process (the
+/// MCP server) can find it: `~/Library/Application Support/<identifier>/notetaker.sqlite3`.
+pub fn default_db_path() -> AppResult<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .ok_or_else(|| AppError::Storage("HOME is not set.".into()))?;
+    Ok(PathBuf::from(home)
+        .join("Library/Application Support")
+        .join(APP_IDENTIFIER)
+        .join(DB_FILE_NAME))
+}
 
 pub struct Store {
     conn: Mutex<Connection>,
@@ -44,6 +62,16 @@ impl Store {
             conn: Mutex::new(conn),
             audio_dir: audio_dir.to_path_buf(),
             trash,
+        })
+    }
+
+    /// Opens the app's database for reading only: no migrations, and every write fails.
+    /// For the MCP server, which runs beside the app.
+    pub fn open_read_only(db_path: &Path) -> AppResult<Self> {
+        Ok(Self {
+            conn: Mutex::new(db::open_read_only(db_path)?),
+            audio_dir: PathBuf::new(),
+            trash: Box::new(|_| Err(AppError::Storage("This connection is read-only.".into()))),
         })
     }
 
@@ -146,6 +174,7 @@ impl Store {
             .unwrap_or_else(|| format!("Meeting {}", now_local.format("%Y-%m-%d %H:%M")));
 
         let id = uuid::Uuid::new_v4().to_string();
+        let local_only = settings.privacy_mode == PrivacyMode::LocalOnly;
         let mut meeting = Meeting {
             id: id.clone(),
             title: resolved_title,
@@ -155,13 +184,13 @@ impl Store {
             audio_expires_at: None,
             status,
             vault_path: String::new(),
+            local_only,
         };
 
         let file_path = vault::create_meeting_file(vault_dir, now_local, &meeting)?;
         meeting.vault_path = file_path.to_string_lossy().into_owned();
 
-        let local_only = settings.privacy_mode == PrivacyMode::LocalOnly;
-        if let Err(err) = db::insert_meeting(&conn, &meeting, local_only) {
+        if let Err(err) = db::insert_meeting(&conn, &meeting) {
             let _ = std::fs::remove_file(&file_path);
             return Err(err);
         }
@@ -335,7 +364,18 @@ impl Store {
     /// including FTS5 operators and unbalanced quotes. Blank input returns nothing.
     pub fn search(&self, query: &str, limit: u32) -> AppResult<Vec<SearchHit>> {
         let conn = self.lock_conn();
-        search::search(&conn, query, limit)
+        search::search(&conn, query, limit, true)
+    }
+
+    /// As `search`, leaving out Local-Only meetings unless `include_local_only`.
+    pub fn search_scoped(
+        &self,
+        query: &str,
+        limit: u32,
+        include_local_only: bool,
+    ) -> AppResult<Vec<SearchHit>> {
+        let conn = self.lock_conn();
+        search::search(&conn, query, limit, include_local_only)
     }
 
     /// Deletes the recording and clears `audio_path` and `audio_expires_at`. Only ever
@@ -435,3 +475,5 @@ impl Store {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod workflow_tests;

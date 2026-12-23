@@ -163,14 +163,37 @@ pub(crate) fn link_event(store: &Store, meeting_id: &str, event: &CalendarEvent)
     store.sync_people(meeting_id)
 }
 
+/// Where a brief quotes a past meeting's notes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExcerptSource {
+    /// The meeting's `.md` file, as the app shows it.
+    Vault,
+    /// The copy of the notes in the search index. For the MCP server, which must not read
+    /// the vault: macOS would ask on behalf of whichever app started it.
+    Index,
+}
+
 pub(crate) fn build_brief(store: &Store, event: &CalendarEvent) -> AppResult<MeetingBrief> {
+    build_brief_from(store, event, ExcerptSource::Vault, true)
+}
+
+/// `include_local_only: false` leaves out meetings recorded in Local-Only mode, and the
+/// commitments from them, before choosing.
+pub(crate) fn build_brief_from(
+    store: &Store,
+    event: &CalendarEvent,
+    excerpts: ExcerptSource,
+    include_local_only: bool,
+) -> AppResult<MeetingBrief> {
     let event_start = parse_event_start(&event.starts_at)?;
     let cutoff = event_start.to_rfc3339_opts(SecondsFormat::Secs, true);
     let event_attendees = normalize_attendees(&event.attendees);
 
-    let (selected, open_commitments) = store.with_conn(|conn| {
+    let (selected, open_commitments, excerpt_text) = store.with_conn(|conn| {
         let mut chosen: Vec<CandidateMeeting> = Vec::with_capacity(MAX_PAST_MEETINGS);
         let mut seen: HashSet<String> = HashSet::new();
+        let visible =
+            |id: &str| -> AppResult<bool> { Ok(include_local_only || !is_local_only(conn, id)?) };
 
         // 1. Same series, newest first.
         if let Some(series_id) = event
@@ -180,7 +203,7 @@ pub(crate) fn build_brief(store: &Store, event: &CalendarEvent) -> AppResult<Mee
             .filter(|s| !s.is_empty())
         {
             for candidate in query_same_series(conn, series_id, &cutoff, event_start)? {
-                if seen.insert(candidate.id.clone()) {
+                if visible(&candidate.id)? && seen.insert(candidate.id.clone()) {
                     chosen.push(candidate);
                     if chosen.len() == MAX_PAST_MEETINGS {
                         break;
@@ -192,7 +215,7 @@ pub(crate) fn build_brief(store: &Store, event: &CalendarEvent) -> AppResult<Mee
         // 2. Shared attendees (meeting_attendees + full-name meeting_speakers).
         if chosen.len() < MAX_PAST_MEETINGS && !event_attendees.is_empty() {
             for candidate in query_shared_attendees(conn, &event_attendees, &cutoff, event_start)? {
-                if seen.insert(candidate.id.clone()) {
+                if visible(&candidate.id)? && seen.insert(candidate.id.clone()) {
                     chosen.push(candidate);
                     if chosen.len() == MAX_PAST_MEETINGS {
                         break;
@@ -204,7 +227,7 @@ pub(crate) fn build_brief(store: &Store, event: &CalendarEvent) -> AppResult<Mee
         // 3. Similar title (non-generic titles only).
         if chosen.len() < MAX_PAST_MEETINGS {
             for candidate in query_similar_title(conn, &event.title, &cutoff, event_start)? {
-                if seen.insert(candidate.id.clone()) {
+                if visible(&candidate.id)? && seen.insert(candidate.id.clone()) {
                     chosen.push(candidate);
                     if chosen.len() == MAX_PAST_MEETINGS {
                         break;
@@ -214,14 +237,34 @@ pub(crate) fn build_brief(store: &Store, event: &CalendarEvent) -> AppResult<Mee
         }
 
         let matched_ids: Vec<String> = chosen.iter().map(|m| m.id.clone()).collect();
-        let commitments = query_open_commitments(conn, &matched_ids, &event_attendees)?;
-        Ok((chosen, commitments))
+        let mut commitments = query_open_commitments(conn, &matched_ids, &event_attendees)?;
+        if !include_local_only {
+            let mut kept = Vec::with_capacity(commitments.len());
+            for commitment in commitments {
+                if !is_local_only(conn, &commitment.meeting_id)? {
+                    kept.push(commitment);
+                }
+            }
+            commitments = kept;
+        }
+        let excerpt_text = match excerpts {
+            ExcerptSource::Vault => Vec::new(),
+            ExcerptSource::Index => chosen
+                .iter()
+                .map(|m| indexed_excerpt(conn, &m.id))
+                .collect::<AppResult<Vec<_>>>()?,
+        };
+        Ok((chosen, commitments, excerpt_text))
     })?;
 
+    let mut indexed = excerpt_text.into_iter();
     let past_meetings = selected
         .into_iter()
         .map(|m| PastMeeting {
-            excerpt: read_excerpt(Path::new(&m.vault_path)),
+            excerpt: match excerpts {
+                ExcerptSource::Vault => read_excerpt(Path::new(&m.vault_path)),
+                ExcerptSource::Index => indexed.next().flatten(),
+            },
             meeting_id: m.id,
             title: m.title,
             created_at: m.created_at,
@@ -838,6 +881,31 @@ fn placeholders(count: usize) -> String {
     out
 }
 
+/// An unknown meeting counts as Local-Only, so it is never shown.
+fn is_local_only(conn: &Connection, meeting_id: &str) -> AppResult<bool> {
+    conn.prepare_cached("SELECT local_only FROM meetings WHERE id = ?1")
+        .map_err(storage_err)?
+        .query_row(params![meeting_id], |row| row.get(0))
+        .optional()
+        .map_err(storage_err)
+        .map(|flag| flag.unwrap_or(true))
+}
+
+/// The enhanced notes when there are any, otherwise the raw notes, from the search index.
+fn indexed_excerpt(conn: &Connection, meeting_id: &str) -> AppResult<Option<String>> {
+    let notes: Option<(String, String)> = conn
+        .prepare_cached(
+            "SELECT raw_notes, enhanced_notes FROM notes_fts WHERE meeting_id = ?1 LIMIT 1",
+        )
+        .map_err(storage_err)?
+        .query_row(params![meeting_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()
+        .map_err(storage_err)?;
+    Ok(notes.and_then(|(raw, enhanced)| {
+        clean_and_truncate(&enhanced).or_else(|| clean_and_truncate(&raw))
+    }))
+}
+
 fn read_excerpt(vault_path: &Path) -> Option<String> {
     let content = fs::read_to_string(vault_path).ok()?;
     excerpt_from_markdown(&content)
@@ -1168,6 +1236,7 @@ mod tests {
             ends_at: starts_at.into(),
             calendar_name: "Work".into(),
             attendees,
+            notes: None,
         }
     }
 
@@ -1532,6 +1601,68 @@ mod tests {
         assert!(!enh.contains("https://"));
         assert!(enh.ends_with('…'));
         assert!(enh.chars().count() <= EXCERPT_MAX_CHARS + 1);
+    }
+
+    #[test]
+    fn index_brief_quotes_the_index_and_can_hide_local_only_meetings() {
+        let env = TestEnv::new();
+        let cloud = env.add_meeting("Pricing", "2026-05-01T09:00:00Z", MeetingStatus::Ready);
+        env.store
+            .save_raw_notes(&cloud.id, "- cloud margins", &[])
+            .unwrap();
+        let local = env.add_meeting("Pricing", "2026-05-02T09:00:00Z", MeetingStatus::Ready);
+        env.store
+            .save_raw_notes(&local.id, "- local secret", &[])
+            .unwrap();
+        env.store
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE meetings SET local_only = 1 WHERE id = ?1",
+                    params![local.id],
+                )
+                .map_err(storage_err)?;
+                for (meeting, text) in [
+                    (&cloud.id, "Send cloud deck"),
+                    (&local.id, "Send local deck"),
+                ] {
+                    conn.execute(
+                        "INSERT INTO commitments
+                            (id, meeting_id, owner, text, status, due_hint, timestamp_ms,
+                             created_at, user_owned)
+                         VALUES (?1, ?2, NULL, ?3, 'open', NULL, NULL, '2026-05-02T10:00:00Z', 1)",
+                        params![uuid::Uuid::new_v4().to_string(), meeting, text],
+                    )
+                    .map_err(storage_err)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        // The vault files are gone: an index brief must not need them.
+        fs::remove_file(&cloud.vault_path).unwrap();
+        fs::remove_file(&local.vault_path).unwrap();
+
+        let upcoming = event("u1", None, "Pricing", "2026-06-01T09:00:00Z", Vec::new());
+        let hidden = build_brief_from(&env.store, &upcoming, ExcerptSource::Index, false).unwrap();
+        assert_eq!(hidden.past_meetings.len(), 1);
+        assert_eq!(hidden.past_meetings[0].meeting_id, cloud.id);
+        assert_eq!(
+            hidden.past_meetings[0].excerpt.as_deref(),
+            Some("cloud margins")
+        );
+        let texts: Vec<&str> = hidden
+            .open_commitments
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["Send cloud deck"]);
+
+        let shown = build_brief_from(&env.store, &upcoming, ExcerptSource::Index, true).unwrap();
+        assert_eq!(shown.past_meetings.len(), 2);
+        assert_eq!(
+            shown.past_meetings[0].excerpt.as_deref(),
+            Some("local secret")
+        );
+        assert_eq!(shown.open_commitments.len(), 2);
     }
 
     #[test]

@@ -69,6 +69,10 @@ pub enum AppError {
     CalendarDenied(String),
     #[error("{0}")]
     LocalModel(String),
+    /// The meeting is Local-Only and this can never leave the Mac for it, not even once.
+    /// The UI must not offer an override.
+    #[error("{0}")]
+    PrivacyLocked(String),
 }
 
 /// An API key. `Debug` is redacted so a key cannot reach a log by accident.
@@ -125,6 +129,9 @@ pub struct Meeting {
     pub status: MeetingStatus,
     /// Absolute path of the meeting's `.md` file.
     pub vault_path: String,
+    /// Recorded or imported in Local-Only mode. Fixed when the meeting is created; such a
+    /// meeting is never sent to a webhook and is hidden from MCP clients unless allowed.
+    pub local_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +257,14 @@ pub struct Settings {
     pub embedding_provider: EmbeddingProviderKind,
     pub embedding_base_url: Option<String>,
     pub embedding_model: String,
+    /// Lets MCP clients on this Mac read Local-Only meetings. Off unless the user turns it on.
+    #[serde(default)]
+    pub mcp_allow_local_only: bool,
+    #[serde(default)]
+    pub voice_strictness: VoiceStrictness,
+    /// Shows the live co-pilot rail while recording and runs its local recall. Off by default.
+    #[serde(default)]
+    pub copilot_enabled: bool,
 }
 
 impl Default for Settings {
@@ -266,6 +281,9 @@ impl Default for Settings {
             embedding_provider: EmbeddingProviderKind::None,
             embedding_base_url: None,
             embedding_model: String::new(),
+            mcp_allow_local_only: false,
+            voice_strictness: VoiceStrictness::Balanced,
+            copilot_enabled: false,
         }
     }
 }
@@ -582,6 +600,52 @@ pub const VOICE_MIN_MATCH_MS: i64 = 4_000;
 /// Less speech than this never becomes a stored voiceprint.
 pub const VOICE_MIN_ENROLL_MS: i64 = 8_000;
 
+/// How alike two stretches of speech must sound to be one person (Settings → People).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceStrictness {
+    /// Fewer wrong merges and names; one person may be split in two.
+    Strict,
+    /// The Phase 2 behaviour.
+    #[default]
+    Balanced,
+    /// Fewer split voices; more suggestions to confirm or dismiss.
+    Relaxed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VoiceThresholds {
+    /// Grouping inside one meeting: stretches at or above this are one voice.
+    pub same_voice: f32,
+    /// Matching a stored voiceprint: named without asking (with `VOICE_MIN_LEAD`).
+    pub auto: f32,
+    /// Matching a stored voiceprint: suggested for a yes or no.
+    pub suggest: f32,
+}
+
+impl VoiceStrictness {
+    /// Strict and Relaxed move every threshold by 0.06 from Balanced.
+    pub const fn thresholds(self) -> VoiceThresholds {
+        match self {
+            Self::Strict => VoiceThresholds {
+                same_voice: 0.74,
+                auto: 0.84,
+                suggest: 0.71,
+            },
+            Self::Balanced => VoiceThresholds {
+                same_voice: 0.68,
+                auto: VOICE_AUTO_THRESHOLD,
+                suggest: VOICE_SUGGEST_THRESHOLD,
+            },
+            Self::Relaxed => VoiceThresholds {
+                same_voice: 0.62,
+                auto: 0.72,
+                suggest: 0.59,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeakerMatchState {
@@ -634,7 +698,7 @@ pub struct Attendee {
     pub email: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CalendarEvent {
     /// Identifies one occurrence, stable across refreshes.
     pub id: String,
@@ -646,6 +710,18 @@ pub struct CalendarEvent {
     pub calendar_name: String,
     /// Everyone invited except the user.
     pub attendees: Vec<Attendee>,
+    /// The event's own notes, used only to seed the co-pilot agenda. Never sent to the UI,
+    /// never stored, never served over MCP: they often hold dial-in codes.
+    #[serde(skip)]
+    pub notes: Option<String>,
+}
+
+/// The next day of events as the app last read them. The MCP server reads this instead of
+/// EventKit. Internal: not sent over IPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarCache {
+    pub events: Vec<CalendarEvent>,
+    pub fetched_at: String,
 }
 
 /// Built only from stored meetings; no LLM is involved, so nothing in it is generated.
@@ -675,6 +751,340 @@ pub struct PastMeeting {
     pub excerpt: Option<String>,
 }
 
+// ------------------------------------------------------------------ recipes
+
+/// Ids of the built-in recipes start with this. They are defined in code, never stored,
+/// and cannot be edited or deleted.
+pub const BUILT_IN_RECIPE_PREFIX: &str = "builtin:";
+pub const RECIPE_NAME_MAX_CHARS: usize = 80;
+pub const RECIPE_INSTRUCTIONS_MAX_CHARS: usize = 4_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipeFormat {
+    Markdown,
+    PlainText,
+    /// One JSON value, checked before the run is saved.
+    Json,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Recipe {
+    pub id: String,
+    pub name: String,
+    /// What to write. The app adds the grounding rules and the citation format itself.
+    pub instructions: String,
+    pub output_format: RecipeFormat,
+    pub built_in: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RecipeDraft {
+    pub name: String,
+    pub instructions: String,
+    pub output_format: RecipeFormat,
+}
+
+/// A saved output. Running a recipe never changes the meeting's raw or enhanced notes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecipeRun {
+    pub id: String,
+    pub meeting_id: String,
+    pub recipe_id: String,
+    /// The recipe's name when it ran.
+    pub recipe_name: String,
+    pub output_format: RecipeFormat,
+    /// `[MM:SS]` citations point into this meeting's transcript; any others were removed.
+    pub output: String,
+    pub llm_provider: LlmProviderKind,
+    pub llm_model: String,
+    pub created_at: String,
+}
+
+/// What a finished run stores. Internal: not sent over IPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRecipeRun {
+    pub meeting_id: String,
+    pub recipe_id: String,
+    pub recipe_name: String,
+    pub output_format: RecipeFormat,
+    pub output: String,
+    pub llm_provider: LlmProviderKind,
+    pub llm_model: String,
+}
+
+// ----------------------------------------------------------------- webhooks
+
+/// `v1=` followed by the lowercase hex HMAC-SHA256 of `"{timestamp}.{body}"`.
+pub const WEBHOOK_SIGNATURE_HEADER: &str = "X-AINotetaker-Signature";
+/// Unix seconds when the request was signed. Receivers should reject old ones.
+pub const WEBHOOK_TIMESTAMP_HEADER: &str = "X-AINotetaker-Timestamp";
+/// The [`WebhookEvent`] name, for example `meeting.enhanced`.
+pub const WEBHOOK_EVENT_HEADER: &str = "X-AINotetaker-Event";
+
+/// The payload sent. Every delivery also carries its id, trigger and send time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WebhookEvent {
+    /// The meeting, its enhanced notes and its open commitments.
+    #[serde(rename = "meeting.enhanced")]
+    MeetingEnhanced,
+    /// The meeting, one recipe output and the open commitments.
+    #[serde(rename = "recipe.completed")]
+    RecipeCompleted,
+    /// "Send Test Payload". Carries no meeting content. Cannot be subscribed to.
+    #[serde(rename = "test")]
+    Test,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookTrigger {
+    /// Sent because the webhook subscribes to the event.
+    Automatic,
+    /// Sent by the user, as a send, a test or a retry.
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryStatus {
+    /// Being sent, or waiting for a retry.
+    Pending,
+    /// The receiver answered 2xx.
+    Delivered,
+    Failed,
+    /// Privacy stopped it before any request was made.
+    Blocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Webhook {
+    pub id: String,
+    pub name: String,
+    /// HTTPS, or HTTP to 127.0.0.1, ::1 or localhost only.
+    pub url: String,
+    pub enabled: bool,
+    /// Sent automatically for these. Manual sends and tests ignore the list.
+    pub event_types: Vec<WebhookEvent>,
+    /// Extra headers sent with every delivery. Their values stay in the Keychain.
+    pub header_names: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// An extra header. `Debug` hides the value: headers usually carry tokens.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct WebhookHeader {
+    pub name: String,
+    pub value: String,
+}
+
+impl fmt::Debug for WebhookHeader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebhookHeader")
+            .field("name", &self.name)
+            .field("value", &"redacted")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WebhookDraft {
+    pub name: String,
+    pub url: String,
+    pub enabled: bool,
+    pub event_types: Vec<WebhookEvent>,
+    /// `None` keeps the saved headers. `Some` replaces all of them; empty removes them.
+    pub headers: Option<Vec<WebhookHeader>>,
+}
+
+/// Returned only when a webhook is created or its secret rotated: the one time the signing
+/// secret reaches the UI. `Debug` hides it.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct WebhookSecret {
+    pub webhook: Webhook,
+    pub signing_secret: String,
+}
+
+impl fmt::Debug for WebhookSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebhookSecret")
+            .field("webhook", &self.webhook)
+            .field("signing_secret", &"redacted")
+            .finish()
+    }
+}
+
+/// What storage keeps for a webhook, apart from its id, secret and timestamps. Internal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookFields {
+    pub name: String,
+    pub url: String,
+    pub enabled: bool,
+    pub event_types: Vec<WebhookEvent>,
+    pub header_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebhookDelivery {
+    pub id: String,
+    pub webhook_id: String,
+    /// `None` for tests, and after the meeting was deleted.
+    pub meeting_id: Option<String>,
+    pub recipe_run_id: Option<String>,
+    pub event: WebhookEvent,
+    pub trigger: WebhookTrigger,
+    pub status: DeliveryStatus,
+    /// Requests made so far, retries included.
+    pub attempts: u32,
+    pub response_status: Option<u16>,
+    /// Why it failed or was blocked, in words the user can act on. Never a secret.
+    pub error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// A delivery about to be attempted, or one privacy blocked. Internal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDelivery {
+    pub webhook_id: String,
+    pub meeting_id: Option<String>,
+    pub recipe_run_id: Option<String>,
+    pub event: WebhookEvent,
+    pub trigger: WebhookTrigger,
+    pub status: DeliveryStatus,
+    pub error: Option<String>,
+}
+
+/// The outcome of an attempt, written over the delivery's previous state. Internal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryUpdate {
+    pub status: DeliveryStatus,
+    pub attempts: u32,
+    pub response_status: Option<u16>,
+    pub error: Option<String>,
+}
+
+// ----------------------------------------------------------------- co-pilot
+
+/// Prior-context recall runs at most this often, and only after new final transcript.
+pub const COPILOT_RECALL_INTERVAL_SECS: u64 = 45;
+/// Prior Context cards shown at once.
+pub const COPILOT_MAX_CARDS: usize = 2;
+pub const AGENDA_ITEM_MAX_CHARS: usize = 200;
+/// Items seeded from one calendar event's notes.
+pub const AGENDA_SEED_MAX_ITEMS: usize = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgendaSource {
+    /// Taken from the calendar event's notes.
+    Calendar,
+    User,
+}
+
+/// Whose agenda: a meeting, or a calendar event before its meeting starts. Starting a
+/// recording for the event moves its items to the meeting.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgendaOwner {
+    Meeting { meeting_id: String },
+    Event { event_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgendaItem {
+    pub id: String,
+    pub owner: AgendaOwner,
+    /// 0-based, in the order shown.
+    pub position: u32,
+    pub text: String,
+    pub checked: bool,
+    /// Meeting time when it was checked off, when that happened during the recording.
+    pub checked_at_ms: Option<i64>,
+    pub source: AgendaSource,
+}
+
+/// A final segment seems to cover an unchecked item. The UI shows a pill the user confirms
+/// or ignores; nothing is checked off by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgendaSuggestion {
+    pub meeting_id: String,
+    pub item_id: String,
+    pub segment_id: String,
+    pub timestamp_ms: i64,
+    /// Words the item and the segment share.
+    pub matched_terms: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerKind {
+    /// Cmd+Shift+D.
+    Decision,
+    /// Cmd+Shift+A. Creates an open commitment at once.
+    Action,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MeetingMarker {
+    pub id: String,
+    pub meeting_id: String,
+    pub kind: MarkerKind,
+    pub timestamp_ms: i64,
+    pub text: String,
+    /// The open commitment an action marker created. Deleting the marker deletes it.
+    pub commitment_id: Option<String>,
+    pub created_at: String,
+}
+
+/// A passage quoted from an earlier meeting. Found by local keyword search; never generated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PriorContextCard {
+    /// Shown as `[Meeting Title @ MM:SS]`.
+    pub citation: MemoryCitation,
+    pub excerpt: String,
+    pub matched_terms: Vec<String>,
+    /// Attendees that meeting shares with the one being recorded.
+    pub shared_attendees: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CopilotContext {
+    /// The meeting being recorded.
+    pub meeting_id: String,
+    /// At most [`COPILOT_MAX_CARDS`], best first. Replaces the cards shown before.
+    pub cards: Vec<PriorContextCard>,
+}
+
+// ---------------------------------------------------------------------- mcp
+
+/// `ai-notetaker --mcp-stdio` serves MCP over stdin and stdout, and exits when stdin closes.
+pub const MCP_STDIO_FLAG: &str = "--mcp-stdio";
+/// The key under `mcpServers` in the copied client config.
+pub const MCP_SERVER_NAME: &str = "ai-notetaker";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct McpConfig {
+    /// This app's executable: the `command` an MCP client starts.
+    pub binary_path: String,
+    /// Ready to paste into an MCP client: `{"mcpServers": {"ai-notetaker": {...}}}`.
+    pub config_json: String,
+}
+
+/// From really starting `--mcp-stdio` and asking it for its tools. Never assumed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct McpTestResult {
+    pub ok: bool,
+    pub protocol_version: Option<String>,
+    pub server_name: Option<String>,
+    pub server_version: Option<String>,
+    pub tools: Vec<String>,
+    pub elapsed_ms: u64,
+    /// What went wrong, when `ok` is false.
+    pub message: Option<String>,
+}
+
 // ------------------------------------------------------------------ events
 
 /// Speakers, commitments or the memory index of a meeting were updated in the background.
@@ -698,6 +1108,12 @@ pub mod event {
     pub const CALENDAR_CHANGED: &str = "calendar-changed";
     /// Payload: a [`super::MeetingBrief`] for a meeting that is about to start.
     pub const BRIEF_READY: &str = "brief-ready";
+    /// Payload: [`super::CopilotContext`].
+    pub const COPILOT_CONTEXT: &str = "copilot-context";
+    /// Payload: [`super::AgendaSuggestion`].
+    pub const AGENDA_SUGGESTION: &str = "agenda-suggestion";
+    /// Payload: [`super::WebhookDelivery`], each time a delivery changes.
+    pub const WEBHOOK_DELIVERY: &str = "webhook-delivery";
 }
 
 /// Peaks are linear, 0.0 to 1.0, over the interval since the previous event.
@@ -780,6 +1196,86 @@ mod tests {
         let json = serde_json::to_value(AppError::MissingApiKey("Add a key".into())).unwrap();
         assert_eq!(json["kind"], "missing_api_key");
         assert_eq!(json["message"], "Add a key");
+    }
+
+    #[test]
+    fn phase3_names_match_the_typescript_contract() {
+        let name = |value: serde_json::Value| value.as_str().unwrap().to_owned();
+        assert_eq!(
+            name(serde_json::to_value(WebhookEvent::MeetingEnhanced).unwrap()),
+            "meeting.enhanced"
+        );
+        assert_eq!(
+            name(serde_json::to_value(WebhookEvent::RecipeCompleted).unwrap()),
+            "recipe.completed"
+        );
+        assert_eq!(
+            name(serde_json::to_value(RecipeFormat::PlainText).unwrap()),
+            "plain_text"
+        );
+        assert_eq!(
+            name(serde_json::to_value(VoiceStrictness::Relaxed).unwrap()),
+            "relaxed"
+        );
+        let owner = serde_json::to_value(AgendaOwner::Event {
+            event_id: "e1".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            owner,
+            serde_json::json!({"kind": "event", "event_id": "e1"})
+        );
+        let json = serde_json::to_value(AppError::PrivacyLocked("no".into())).unwrap();
+        assert_eq!(json["kind"], "privacy_locked");
+    }
+
+    #[test]
+    fn voice_presets_move_every_threshold_together() {
+        let balanced = VoiceStrictness::default().thresholds();
+        assert_eq!(VoiceStrictness::default(), VoiceStrictness::Balanced);
+        assert_eq!(balanced.same_voice, 0.68);
+        assert_eq!(balanced.auto, VOICE_AUTO_THRESHOLD);
+        assert_eq!(balanced.suggest, VOICE_SUGGEST_THRESHOLD);
+        let strict = VoiceStrictness::Strict.thresholds();
+        let relaxed = VoiceStrictness::Relaxed.thresholds();
+        assert_eq!(strict.same_voice, 0.74);
+        assert_eq!(relaxed.same_voice, 0.62);
+        for (high, low) in [(strict, balanced), (balanced, relaxed)] {
+            for (a, b) in [
+                (high.same_voice, low.same_voice),
+                (high.auto, low.auto),
+                (high.suggest, low.suggest),
+            ] {
+                assert!((a - b - 0.06).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn webhook_secrets_never_reach_debug_output() {
+        let header = WebhookHeader {
+            name: "Authorization".into(),
+            value: "Bearer hidden-token".into(),
+        };
+        assert!(!format!("{header:?}").contains("hidden-token"));
+    }
+
+    #[test]
+    fn calendar_notes_are_never_serialized() {
+        let event = CalendarEvent {
+            id: "e".into(),
+            series_id: None,
+            title: "Sync".into(),
+            starts_at: "2026-12-24T10:00:00Z".into(),
+            ends_at: "2026-12-24T10:30:00Z".into(),
+            calendar_name: "Work".into(),
+            attendees: Vec::new(),
+            notes: Some("PIN 1234".into()),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(!json.contains("PIN"));
+        let back: CalendarEvent = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.notes, None);
     }
 
     #[test]

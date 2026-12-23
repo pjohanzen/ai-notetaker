@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use tokio::sync::Notify;
 
@@ -88,6 +88,10 @@ pub fn run(app: &AppHandle) {
         let mut refreshed: Option<tokio::time::Instant> = None;
         loop {
             if calendar::permission() != PermissionState::Granted {
+                // Nothing read with calendar access outlives it.
+                if let Err(error) = state.store.clear_calendar_cache() {
+                    eprintln!("calendar: could not clear the cached events: {error}");
+                }
                 state.agenda.changed.notified().await;
                 continue;
             }
@@ -97,9 +101,22 @@ pub fn run(app: &AppHandle) {
                 let events = blocking(move || {
                     calendar::events_between(now - TimeDelta::minutes(15), now + LOOKAHEAD)
                 });
-                if let Ok(events) = events.await {
-                    state.agenda.schedule().set_events(events);
-                    let _ = app.emit(event::CALENDAR_CHANGED, ());
+                match events.await {
+                    Ok(events) => {
+                        // For the MCP server, which never asks EventKit itself.
+                        let fetched_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+                        if let Err(error) = state.store.save_calendar_cache(&events, &fetched_at) {
+                            eprintln!("calendar: could not cache events for MCP: {error}");
+                        }
+                        state.agenda.schedule().set_events(events);
+                        let _ = app.emit(event::CALENDAR_CHANGED, ());
+                    }
+                    Err(AppError::CalendarDenied(_)) => {
+                        if let Err(error) = state.store.clear_calendar_cache() {
+                            eprintln!("calendar: could not clear the cached events: {error}");
+                        }
+                    }
+                    Err(_) => {}
                 }
                 refreshed = Some(tokio::time::Instant::now());
             }

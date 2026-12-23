@@ -33,6 +33,10 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 
+# --- local-mcp. The official MCP SDK, server side over stdin/stdout only: no macros, no
+# --- HTTP transport, no client. Adds about 0.8 MB to the release binary.
+rmcp = { version = "3.17.0", default-features = false, features = ["server", "transport-io"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # offline-stt. SHA-256 comes from the crypto library rustls already links.
 whisper-rs = { version = "0.16.0", default-features = false, features = ["metal"] }

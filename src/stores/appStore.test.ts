@@ -22,6 +22,7 @@ function meeting(id: string, title = "Meeting"): Meeting {
     audio_expires_at: "2026-01-19T09:00:00Z",
     status: "ready",
     vault_path: `/vault/${id}.md`,
+    local_only: false,
   };
 }
 

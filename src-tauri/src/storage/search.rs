@@ -125,7 +125,13 @@ struct RankedHit {
     score: f64,
 }
 
-pub(crate) fn search(conn: &Connection, query: &str, limit: u32) -> AppResult<Vec<SearchHit>> {
+/// `include_local_only: false` leaves out meetings recorded in Local-Only mode.
+pub(crate) fn search(
+    conn: &Connection,
+    query: &str,
+    limit: u32,
+    include_local_only: bool,
+) -> AppResult<Vec<SearchHit>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
@@ -141,16 +147,20 @@ pub(crate) fn search(conn: &Connection, query: &str, limit: u32) -> AppResult<Ve
     let raw_query = format!("raw_notes : ({fts_terms})");
     let enhanced_query = format!("enhanced_notes : ({fts_terms})");
 
-    let title_hits = query_notes_column(conn, &title_query, 1, SearchSource::Title, fetch_cap)?;
-    let mut notes_hits = query_notes_column(conn, &raw_query, 2, SearchSource::Notes, fetch_cap)?;
+    let scope = Scope {
+        fetch_cap,
+        include_local_only,
+    };
+    let title_hits = query_notes_column(conn, &title_query, 1, SearchSource::Title, scope)?;
+    let mut notes_hits = query_notes_column(conn, &raw_query, 2, SearchSource::Notes, scope)?;
     notes_hits.extend(query_notes_column(
         conn,
         &enhanced_query,
         3,
         SearchSource::Notes,
-        fetch_cap,
+        scope,
     )?);
-    let transcript_hits = query_transcript(conn, &fts_terms, fetch_cap)?;
+    let transcript_hits = query_transcript(conn, &fts_terms, scope)?;
 
     // Lower bm25() values in SQLite FTS5 indicate higher relevance.
     // bm25() scores are only comparable within the same FTS table, so order by
@@ -187,12 +197,18 @@ pub(crate) fn search(conn: &Connection, query: &str, limit: u32) -> AppResult<Ve
     Ok(results)
 }
 
+#[derive(Clone, Copy)]
+struct Scope {
+    fetch_cap: i64,
+    include_local_only: bool,
+}
+
 fn query_notes_column(
     conn: &Connection,
     match_expr: &str,
     col_idx: i64,
     source: SearchSource,
-    fetch_cap: i64,
+    scope: Scope,
 ) -> AppResult<Vec<RankedHit>> {
     let mut stmt = conn
         .prepare_cached(
@@ -201,7 +217,7 @@ fn query_notes_column(
                     bm25(notes_fts)
              FROM notes_fts
              JOIN meetings m ON m.id = notes_fts.meeting_id
-             WHERE notes_fts MATCH ?1
+             WHERE notes_fts MATCH ?1 AND (?8 OR m.local_only = 0)
              ORDER BY bm25(notes_fts) ASC, m.created_at DESC
              LIMIT ?7",
         )
@@ -216,7 +232,8 @@ fn query_notes_column(
                 SNIPPET_END,
                 SNIPPET_ELLIPSIS,
                 SNIPPET_TOKENS,
-                fetch_cap,
+                scope.fetch_cap,
+                scope.include_local_only,
             ],
             |row| {
                 Ok(RankedHit {
@@ -244,7 +261,7 @@ fn query_notes_column(
 fn query_transcript(
     conn: &Connection,
     match_expr: &str,
-    fetch_cap: i64,
+    scope: Scope,
 ) -> AppResult<Vec<RankedHit>> {
     let mut stmt = conn
         .prepare_cached(
@@ -254,7 +271,7 @@ fn query_transcript(
              FROM transcript_fts
              JOIN transcript_segments s ON s.rowid = transcript_fts.rowid
              JOIN meetings m ON m.id = s.meeting_id
-             WHERE transcript_fts MATCH ?1
+             WHERE transcript_fts MATCH ?1 AND (?7 OR m.local_only = 0)
              ORDER BY bm25(transcript_fts) ASC, m.created_at DESC
              LIMIT ?6",
         )
@@ -268,7 +285,8 @@ fn query_transcript(
                 SNIPPET_END,
                 SNIPPET_ELLIPSIS,
                 SNIPPET_TOKENS,
-                fetch_cap,
+                scope.fetch_cap,
+                scope.include_local_only,
             ],
             |row| {
                 Ok(RankedHit {

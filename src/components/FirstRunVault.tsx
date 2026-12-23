@@ -34,6 +34,9 @@ export function FirstRunVault() {
         embedding_provider: "none" as const,
         embedding_base_url: null,
         embedding_model: "",
+        mcp_allow_local_only: false,
+        voice_strictness: "balanced" as const,
+        copilot_enabled: false,
       };
       await saveSettings({ ...baseSettings, vault_path: selected });
     } catch (err) {

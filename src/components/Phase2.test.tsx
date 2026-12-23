@@ -52,6 +52,9 @@ const BASE_SETTINGS: Settings = {
   embedding_provider: "none",
   embedding_base_url: null,
   embedding_model: "",
+  mcp_allow_local_only: false,
+  voice_strictness: "balanced",
+  copilot_enabled: false,
 };
 
 const BASE_MEETING: Meeting = {
@@ -63,6 +66,7 @@ const BASE_MEETING: Meeting = {
   audio_expires_at: "2026-01-19T09:00:00Z",
   status: "ready",
   vault_path: "/vault/m1.md",
+  local_only: false,
 };
 
 function makeDetail(overrides: Partial<MeetingDetail> = {}): MeetingDetail {

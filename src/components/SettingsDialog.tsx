@@ -31,6 +31,9 @@ const DEFAULT_SETTINGS: Settings = {
   embedding_provider: "none",
   embedding_base_url: null,
   embedding_model: "",
+  mcp_allow_local_only: false,
+  voice_strictness: "balanced",
+  copilot_enabled: false,
 };
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [

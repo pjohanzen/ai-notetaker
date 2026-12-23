@@ -1,7 +1,7 @@
 # Architecture
 
 A local-first macOS desktop app built with Tauri v2: no server, no sidecar binaries. Local
-models run in a short-lived second copy of the app itself.
+models, and the MCP server, run in short-lived second copies of the app itself.
 
 ```
  mic ─────► HAL input ──┐                                ┌─► stereo AAC .m4a (L = me, R = others)
@@ -22,6 +22,10 @@ models run in a short-lived second copy of the app itself.
 | `src-tauri/src/{commands,session,lib,main}.rs` | IPC commands, live session, startup |
 | `src-tauri/src/{insights,agenda}.rs` | Phase 2 commands and background work |
 | `src-tauri/src/helper.rs`, `audio/reader.rs`, `storage/people.rs` | Shared by several Phase 2 tracks |
+| `src-tauri/src/{privacy,secrets}.rs` | What may leave the Mac; the Keychain (Phase 3: webhook gates and accounts) |
+| `src-tauri/src/llm/mod.rs`, `calendar/mod.rs`, `calendar/brief.rs` | Prompt grounding; briefs, also from the index for MCP |
+| `src-tauri/src/storage/{mod,db,search,calendar_cache}.rs` | Store, migrations, settings, scoped search, calendar cache |
+| Public signatures in `src-tauri/src/{mcp,recipes,webhooks,copilot}/mod.rs`, `*/commands.rs` and `storage/workflow_repo.rs` | Phase 3 contract: the owning worker fills in bodies and keeps every signature |
 | `src-tauri/migrations/` | SQLite schema, one file per version, never edited after release |
 | `src-tauri/build.rs`, `.cargo/config.toml`, `scripts/env.sh` | Native build settings |
 | `src-tauri/Cargo.toml` | Crates and features (exception: see its macOS bindings block) |
@@ -103,6 +107,78 @@ never leaves the Mac, and deleting the speaker deletes it.
 
 **Calendar access is read-only in practice and local.** EventKit reads what Calendar.app
 already has, so there is no OAuth. Briefs quote stored notes; no model writes them.
+
+## Phase 3 decisions
+
+**The MCP server is the same binary.** `ai-notetaker --mcp-stdio` is dispatched in
+`run_as_helper`, before Tauri starts: no window, no WebView, no port, and it exits when the
+client closes stdin. It uses the official `rmcp` crate 3.17.0 with `server` and `transport-io`
+only: no macros, no HTTP transport, no client. A size probe measured +0.83 MB in a release
+build (403,232 to 1,231,360 bytes). The same probe completed both lifecycles: a 2024-11-05
+`initialize` handshake, and the 2026-07-28 `server/discover` exchange with `_meta`.
+
+**The MCP process reads the database and nothing else.** `Store::open_read_only` opens SQLite
+read-only with `query_only`, never migrates, and refuses a database of another schema version.
+It never opens vault files, the Keychain, EventKit, recordings or the network. macOS attributes
+a child process's Calendar or Documents access to the app that started it, so Claude Desktop
+would be the one asking. Notes are read from the copy in `notes_fts`, which the app refreshes
+when it saves or opens a meeting: an edit made in another editor reaches MCP after the app next
+opens that meeting. Search is keyword-only, because embeddings need a network call or a key.
+
+**Upcoming events come from a cache.** On each calendar refresh the app writes the next day of
+events to `calendar_cache`, and clears it when access is lost. Event notes are never stored:
+they often hold dial-in codes. `get_upcoming_brief` reports how old the cache is.
+
+**Local-Only meetings are hidden from MCP clients** unless Settings → Integrations allows them
+(`mcp_allow_local_only`, off by default). The setting is read on every tool call and applied in
+SQL, so a speaker or commitment seen only in a hidden meeting is hidden too. MCP never returns
+recording or vault paths, voiceprints or secrets, and it has no tool that writes or deletes.
+
+**Webhook secrets stay in the Keychain.** Each webhook has two Keychain items, its signing
+secret (`webhook.<id>.signing`) and its header values as one JSON object (`webhook.<id>.headers`).
+SQLite holds only the account name and the header names, because headers like
+`Authorization` are secrets too. The signing secret reaches the UI once, when the webhook is
+created or its secret rotated. Deliveries are signed `v1=` plus the hex HMAC-SHA256 of
+`"{timestamp}.{body}"`, with the `aws-lc-rs` the app already links.
+
+**A Local-Only meeting is never sent to a webhook.** `privacy::check_webhook` returns
+`PrivacyLocked` for one, whatever the mode, the address or an override, and the UI offers no
+override. In Local-Only mode another meeting goes only to a webhook on this Mac, or out once
+when the user confirms that one manual send; automatic sends never override. Addresses are
+HTTPS, or plain HTTP to 127.0.0.1, `[::1]` or localhost. Requests follow no redirect and use no
+proxy. A payload never carries audio, paths or the transcript. A retry rebuilds the payload
+from the meeting as it is now, so a delivery log keeps no payload and a deleted meeting is never
+sent again.
+
+**Recipes are prompts over one meeting, saved beside it.** The four built-in recipes live in
+code, so they cannot be edited. A run is grounded the way enhancement is (`llm::grounding`),
+goes through `insights::complete`, so the same Local-Only gates apply, keeps only citations
+that point into the transcript, and is saved as a `recipe_runs` row. It never changes the raw
+or enhanced notes.
+
+**The co-pilot is local and quiet.** Recall is keyword search (FTS5) over earlier meetings,
+ranked up for shared attendees. It runs at most every 45 s, only after new final transcript,
+only while the co-pilot is on, and shows at most two quoted cards. No model is called, so it
+works the same in Local-Only mode. Agenda suggestions are pills the user confirms; nothing is
+checked off by itself. The hotkeys (Cmd+Shift+D, Cmd+Shift+A) are handled inside the window,
+not system-wide, so no plugin and no Accessibility permission are needed. An event's notes are
+read only to seed its agenda and are never sent to the UI or stored.
+
+**A deleted commitment stays deleted.** Deleting one, or rewriting its text, records a tombstone
+of the meeting and the normalized text; extraction skips tombstoned text, so enhancing again
+cannot bring it back. This is a storage change, because deletion and extraction both live in
+`storage/memory_repo.rs`.
+
+**Voice strictness moves every voice threshold together.** Balanced is the Phase 2 behaviour.
+
+| Preset | Grouping (`same_voice`) | Auto-name | Suggest |
+|---|---|---|---|
+| Strict | 0.74 | 0.84 | 0.71 |
+| Balanced | 0.68 | 0.78 | 0.65 |
+| Relaxed | 0.62 | 0.72 | 0.59 |
+
+The 0.10 lead over the runner-up stays. A change applies to the next analysis; meetings already
+analysed keep their speakers.
 
 ## Vault file format
 

@@ -1,4 +1,4 @@
-//! Decides what may leave this Mac. Owned by `offline-stt`.
+//! Decides what may leave this Mac. Owned by the architect.
 //!
 //! Every cloud call passes through here first.
 
@@ -98,6 +98,70 @@ pub fn check_embeddings(
     )
 }
 
+/// Where a webhook may point: HTTPS anywhere, or plain HTTP to this Mac only. A user name or
+/// password in the URL is refused; credentials belong in a header, kept in the Keychain.
+pub fn check_webhook_url(raw: &str) -> AppResult<Url> {
+    let invalid = || {
+        AppError::InvalidInput("Enter the full webhook address, starting with https://.".to_owned())
+    };
+    let url = Url::parse(raw.trim()).map_err(|_| invalid())?;
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err(invalid());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(AppError::InvalidInput(
+            "Put credentials in a header, not in the webhook address.".to_owned(),
+        ));
+    }
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" if is_loopback_url(&url) => Ok(url),
+        "http" => Err(AppError::InvalidInput(
+            "Webhooks must use https://. Plain http:// works only for 127.0.0.1, [::1] or localhost."
+                .to_owned(),
+        )),
+        _ => Err(invalid()),
+    }
+}
+
+/// What a webhook delivery would carry, for [`check_webhook`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebhookContent {
+    /// "Send Test Payload": no meeting content at all.
+    Test,
+    Meeting {
+        local_only: bool,
+    },
+}
+
+/// A Local-Only meeting is never sent to a webhook: not to this Mac, not with an override.
+/// That is `PrivacyLocked`. In Local-Only mode another meeting goes only to a webhook on this
+/// Mac, or out once when the user confirmed this one manual send (`allow_cloud`).
+/// Automatic sends must pass `allow_cloud: false`. Tests carry no meeting content.
+pub fn check_webhook(
+    mode: PrivacyMode,
+    content: WebhookContent,
+    url: &str,
+    allow_cloud: bool,
+) -> AppResult<()> {
+    let url = check_webhook_url(url)?;
+    match content {
+        WebhookContent::Test => Ok(()),
+        WebhookContent::Meeting { local_only: true } => Err(AppError::PrivacyLocked(
+            "This meeting is Local-Only, so it is never sent to a webhook.".to_owned(),
+        )),
+        WebhookContent::Meeting { local_only: false } => {
+            if mode == PrivacyMode::CloudFast || allow_cloud || is_loopback_url(&url) {
+                Ok(())
+            } else {
+                Err(AppError::CloudBlocked(
+                    "Local-Only mode is on, so this meeting was not sent to the webhook. Send it once, use a webhook on this Mac, or switch privacy mode in Settings.".to_owned(),
+                ))
+            }
+        }
+    }
+}
+
 fn check_loopback_url(
     base_url: Option<&str>,
     default_base: &str,
@@ -150,6 +214,73 @@ mod tests {
     use std::io::{Read, Write};
 
     use super::*;
+
+    #[test]
+    fn webhook_urls_need_https_unless_they_stay_on_this_mac() {
+        for ok in [
+            "https://hooks.example.com/notes",
+            "http://127.0.0.1:5678/webhook/abc",
+            "http://localhost:5678/webhook",
+            "http://[::1]:8080/",
+            "https://127.0.0.1/",
+        ] {
+            assert!(check_webhook_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://hooks.example.com/notes",
+            "http://192.168.1.20/hook",
+            "http://localhost.example.com/",
+            "ftp://example.com/",
+            "file:///etc/passwd",
+            "https://user:pass@example.com/",
+            "not a url",
+            "",
+        ] {
+            assert!(
+                matches!(check_webhook_url(bad), Err(AppError::InvalidInput(_))),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_only_meetings_never_reach_a_webhook() {
+        let meeting = WebhookContent::Meeting { local_only: true };
+        for mode in [PrivacyMode::CloudFast, PrivacyMode::LocalOnly] {
+            for allow_cloud in [false, true] {
+                for url in ["https://example.com/h", "http://127.0.0.1:5678/h"] {
+                    assert!(matches!(
+                        check_webhook(mode, meeting, url, allow_cloud),
+                        Err(AppError::PrivacyLocked(_))
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn local_only_mode_sends_other_meetings_only_locally_or_once() {
+        let meeting = WebhookContent::Meeting { local_only: false };
+        let remote = "https://example.com/h";
+        let local = "http://127.0.0.1:5678/h";
+        assert!(check_webhook(PrivacyMode::CloudFast, meeting, remote, false).is_ok());
+        assert!(matches!(
+            check_webhook(PrivacyMode::LocalOnly, meeting, remote, false),
+            Err(AppError::CloudBlocked(_))
+        ));
+        assert!(check_webhook(PrivacyMode::LocalOnly, meeting, remote, true).is_ok());
+        assert!(check_webhook(PrivacyMode::LocalOnly, meeting, local, false).is_ok());
+        assert!(check_webhook(PrivacyMode::LocalOnly, WebhookContent::Test, remote, false).is_ok());
+        assert!(matches!(
+            check_webhook(
+                PrivacyMode::CloudFast,
+                WebhookContent::Test,
+                "http://example.com",
+                false
+            ),
+            Err(AppError::InvalidInput(_))
+        ));
+    }
 
     #[tokio::test]
     async fn a_redirect_is_not_followed() {

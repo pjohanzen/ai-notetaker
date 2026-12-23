@@ -12,13 +12,15 @@ use crate::{
         AnchorDraft, ApiKey, AppError, AppResult, AudioRetention, ImportProgress, ImportStage,
         Meeting, MeetingDetail, MeetingStatus, ModelId, ModelInfo, PermissionReport,
         PermissionState, PrivacyPane, RecordingState, SearchHit, SecretId, SecretsStatus, Settings,
-        SttBatchRequest, event,
+        SttBatchRequest, WebhookEvent, event,
     },
+    copilot,
     helper::ModelHelper,
     insights, llm, secrets,
     session::{Session, SttEngine},
     storage::Store,
     stt::{self, models::ModelStore},
+    webhooks,
 };
 
 const MAX_ENHANCED_TOKENS: u32 = 8_192;
@@ -50,7 +52,7 @@ impl AppState {
         self.audio_dir.join(format!("{meeting_id}.m4a"))
     }
 
-    async fn ensure_not_recording(&self, meeting_id: &str) -> AppResult<()> {
+    pub(crate) async fn ensure_not_recording(&self, meeting_id: &str) -> AppResult<()> {
         match self.session.lock().await.as_ref() {
             Some(session) if session.meeting_id == meeting_id => Err(AppError::Busy(
                 "Stop the recording before doing that.".into(),
@@ -225,6 +227,9 @@ pub async fn start_recording(
     {
         // Recording matters more than the attendee list.
         eprintln!("calendar: could not link the event: {error}");
+    }
+    if let Err(error) = copilot::prepare_agenda(&state.store, &meeting.id, event.as_ref()) {
+        eprintln!("copilot: could not prepare the agenda: {error}");
     }
     let started = Session::start(
         &app,
@@ -412,5 +417,6 @@ pub async fn enhance_notes(
         state.store.purge_audio(&id)?;
     }
     insights::follow_up_enhancement(&app, id.clone(), allow_cloud);
+    webhooks::dispatch_automatic(&app, WebhookEvent::MeetingEnhanced, &id, None);
     state.store.meeting(&id)
 }

@@ -36,6 +36,14 @@ pub(crate) fn final_segments(detail: &MeetingDetail) -> Vec<&TranscriptSegment> 
 }
 
 pub(crate) fn build_prompt(detail: &MeetingDetail) -> AppResult<Prompt> {
+    Ok(Prompt {
+        system: SYSTEM_PROMPT.to_owned(),
+        user: grounding(detail)?,
+    })
+}
+
+/// Meeting context, raw notes with their anchor times, and the transcript.
+pub(crate) fn grounding(detail: &MeetingDetail) -> AppResult<String> {
     let segments = final_segments(detail);
     if segments.is_empty() {
         return Err(AppError::InvalidInput(
@@ -90,10 +98,7 @@ pub(crate) fn build_prompt(detail: &MeetingDetail) -> AppResult<Prompt> {
         user.push_str(&format!("{stamp} {speaker}: {text}\n"));
     }
 
-    Ok(Prompt {
-        system: SYSTEM_PROMPT.to_owned(),
-        user,
-    })
+    Ok(user)
 }
 
 fn collapse_newlines(text: &str) -> String {
@@ -115,6 +120,7 @@ mod tests {
             audio_expires_at: None,
             status: MeetingStatus::Ready,
             vault_path: "/tmp/m-1.md".into(),
+            local_only: false,
         }
     }
 

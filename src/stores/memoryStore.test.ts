@@ -25,6 +25,9 @@ const SETTINGS: Settings = {
   embedding_provider: "none",
   embedding_base_url: null,
   embedding_model: "",
+  mcp_allow_local_only: false,
+  voice_strictness: "balanced",
+  copilot_enabled: false,
 };
 
 const meeting = (id: string): Meeting => ({
@@ -36,6 +39,7 @@ const meeting = (id: string): Meeting => ({
   audio_expires_at: null,
   status: "ready",
   vault_path: `/vault/${id}.md`,
+  local_only: false,
 });
 
 const commitment = (id: string, meetingId: string): Commitment => ({

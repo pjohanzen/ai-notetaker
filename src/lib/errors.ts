@@ -63,5 +63,7 @@ function humanizeAppError(kind: AppErrorKind, raw: string, context: string): str
       return detail || "Calendar access is off. Enable it in System Settings and try again.";
     case "local_model":
       return detail || "The local model stopped. Try again.";
+    case "privacy_locked":
+      return detail || "This meeting is Local-Only, so it never leaves this Mac.";
   }
 }

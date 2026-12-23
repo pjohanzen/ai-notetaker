@@ -3,16 +3,20 @@ pub mod audio;
 pub mod calendar;
 mod commands;
 pub mod contracts;
+mod copilot;
 pub mod helper;
 mod insights;
 pub mod llm;
+mod mcp;
 pub mod memory;
 pub mod privacy;
+mod recipes;
 pub mod secrets;
 mod session;
 pub mod speakers;
 pub mod storage;
 pub mod stt;
+mod webhooks;
 
 use std::sync::Arc;
 
@@ -25,12 +29,14 @@ use helper::{HelperKind, ModelHelper};
 use storage::Store;
 use stt::models::ModelStore;
 
-/// Serves a local model and returns true when this process was started as a helper. Must
-/// run before anything creates a window.
+/// Serves a local model, or MCP over stdin and stdout, and returns true when this process
+/// was started for that. Must run before anything creates a window.
 pub fn run_as_helper() -> bool {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() != Some(helper::HELPER_FLAG) {
-        return false;
+    match args.next().as_deref() {
+        Some(helper::HELPER_FLAG) => {}
+        Some(contracts::MCP_STDIO_FLAG) => std::process::exit(mcp::run_stdio()),
+        _ => return false,
     }
     let handler = match args.next().as_deref().and_then(HelperKind::from_name) {
         Some(HelperKind::Whisper) => stt::whisper::helper_handler(),
@@ -55,7 +61,7 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             std::fs::create_dir_all(&audio_dir)?;
 
-            let store = Store::open(&data_dir.join("notetaker.sqlite3"), &audio_dir)?;
+            let store = Store::open(&data_dir.join(storage::DB_FILE_NAME), &audio_dir)?;
             for (task, result) in [
                 ("recover interrupted meetings", store.recover_interrupted()),
                 (
@@ -78,6 +84,7 @@ pub fn run() {
                 agenda: Agenda::default(),
                 insights: Mutex::new(()),
             });
+            app.manage(copilot::CopilotHub::default());
             insights::index_backlog(app.handle());
             agenda::run(app.handle());
             Ok(())
@@ -126,6 +133,34 @@ pub fn run() {
             agenda::request_calendar_permission,
             agenda::upcoming_events,
             agenda::event_brief,
+            mcp::commands::mcp_config,
+            mcp::commands::test_mcp_server,
+            recipes::commands::list_recipes,
+            recipes::commands::create_recipe,
+            recipes::commands::update_recipe,
+            recipes::commands::delete_recipe,
+            recipes::commands::run_recipe,
+            recipes::commands::list_recipe_runs,
+            recipes::commands::delete_recipe_run,
+            webhooks::commands::list_webhooks,
+            webhooks::commands::create_webhook,
+            webhooks::commands::update_webhook,
+            webhooks::commands::delete_webhook,
+            webhooks::commands::rotate_webhook_secret,
+            webhooks::commands::send_webhook,
+            webhooks::commands::send_test_webhook,
+            webhooks::commands::retry_webhook_delivery,
+            webhooks::commands::list_webhook_deliveries,
+            copilot::commands::agenda_items,
+            copilot::commands::add_agenda_item,
+            copilot::commands::update_agenda_item,
+            copilot::commands::set_agenda_item_checked,
+            copilot::commands::delete_agenda_item,
+            copilot::commands::create_marker,
+            copilot::commands::update_marker,
+            copilot::commands::delete_marker,
+            copilot::commands::list_markers,
+            copilot::commands::copilot_context,
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start");

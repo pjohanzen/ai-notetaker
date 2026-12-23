@@ -19,12 +19,24 @@ change in your report.
 - No secrets in code, tests, logs or error messages.
 - No new crates or npm packages. No FFmpeg, no bundled binaries, no `features = ["full"]`.
 - Constant memory for audio: nothing grows with meeting length.
-- No network calls to real services, from code you run or from tests.
+- No network calls to real services, from code you run or from tests. A webhook test talks
+  to a server the test itself binds to `127.0.0.1:0`.
+- Tests never touch the real app data folder
+  (`~/Library/Application Support/com.ainotetaker.desktop`) or the real Keychain. Use
+  temporary directories, and pass secrets into the code under test as values.
 - Check an API in the installed source before using it. Crate source is under
   `$CARGO_HOME/registry/src/`, npm source under `node_modules/`. Do not write signatures
   from memory.
-- Phase 2 only. No MCP server, webhooks or CRM links, live co-pilot, sync, OAuth, cloud
-  backend or cloud voice API.
+- Phase 3 only. No companion mobile app, end-to-end encrypted sync or team workspaces
+  (Phase 4), and no OAuth, cloud backend, cloud voice API, background daemon or open port.
+- Phase 3 tracks run at the same time. In your worktree, the `Store` methods of
+  `storage/workflow_repo.rs` and the other tracks' modules still return `NotImplemented`.
+  Test your own logic with plain values. Write any test that needs another track's code
+  anyway, mark it `#[ignore = "needs <track>"]`, and the architect runs it after merging.
+- You may add injected parameters (`AppHandle`, `State<...>`) to a Tauri command in your
+  scope. Never change a command's name, the arguments the UI passes, or its return type.
+- Every SQL statement is parameterized. Never build SQL from input with `format!`; FTS5
+  match text is built only from alphanumeric terms, each quoted.
 - Local models run only in the helper process (`src-tauri/src/helper.rs`), never in the
   app process. Model weights are never committed or bundled.
 - `Store`'s lock is not reentrant. Inside `with_conn`, use the connection only; calling

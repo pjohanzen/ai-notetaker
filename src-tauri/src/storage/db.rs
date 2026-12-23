@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::contracts::{
     AnchorDraft, AppError, AppResult, AudioRetention, EmbeddingProviderKind, LlmProviderKind,
@@ -12,10 +12,11 @@ use crate::contracts::{
 };
 
 /// Applied in order; the database's `user_version` is how many it has.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("../../migrations/0001_init.sql"),
     include_str!("../../migrations/0002_phase2_memory_calendar.sql"),
     include_str!("../../migrations/0003_local_only_meetings.sql"),
+    include_str!("../../migrations/0004_phase3_workflows.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,6 +34,9 @@ const KEY_WHISPER_MODEL: &str = "whisper_model";
 const KEY_EMBEDDING_PROVIDER: &str = "embedding_provider";
 const KEY_EMBEDDING_BASE_URL: &str = "embedding_base_url";
 const KEY_EMBEDDING_MODEL: &str = "embedding_model";
+const KEY_MCP_ALLOW_LOCAL_ONLY: &str = "mcp_allow_local_only";
+const KEY_VOICE_STRICTNESS: &str = "voice_strictness";
+const KEY_COPILOT_ENABLED: &str = "copilot_enabled";
 
 pub(crate) fn storage_err(err: impl std::fmt::Display) -> AppError {
     AppError::Storage(err.to_string())
@@ -83,6 +87,35 @@ pub(crate) fn open_and_migrate(db_path: &Path) -> AppResult<Connection> {
     }
     tx.commit().map_err(storage_err)?;
 
+    Ok(conn)
+}
+
+/// For a second process, such as the MCP server: never migrates and never writes. The app
+/// must have created and migrated the database first.
+pub(crate) fn open_read_only(db_path: &Path) -> AppResult<Connection> {
+    if !db_path.is_file() {
+        return Err(AppError::NotFound(
+            "AI Notetaker has no meetings database yet. Open the app once, then try again.".into(),
+        ));
+    }
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| AppError::Storage(format!("Could not open {}: {e}", db_path.display())))?;
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(storage_err)?;
+    conn.pragma_update(None, "query_only", true)
+        .map_err(storage_err)?;
+    conn.pragma_update(None, "cache_size", CACHE_SIZE_KIB)
+        .map_err(storage_err)?;
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(storage_err)?;
+    if version != SCHEMA_VERSION {
+        return Err(AppError::Storage(
+            "The meetings database belongs to a different version of AI Notetaker. Open the app once so it can update, then try again.".into(),
+        ));
+    }
     Ok(conn)
 }
 
@@ -236,6 +269,14 @@ pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
                 }
             }
             KEY_EMBEDDING_MODEL => settings.embedding_model = value,
+            // Anything but "true" keeps Local-Only meetings away from MCP clients.
+            KEY_MCP_ALLOW_LOCAL_ONLY => settings.mcp_allow_local_only = value.trim() == "true",
+            KEY_VOICE_STRICTNESS => {
+                if let Some(strictness) = setting_from_name(&value) {
+                    settings.voice_strictness = strictness;
+                }
+            }
+            KEY_COPILOT_ENABLED => settings.copilot_enabled = value.trim() == "true",
             // Unknown keys are ignored so older/newer versions stay compatible.
             _ => {}
         }
@@ -309,6 +350,9 @@ pub(crate) fn normalize_and_validate_settings(settings: &Settings) -> AppResult<
         embedding_provider: settings.embedding_provider,
         embedding_base_url: trimmed_url(&settings.embedding_base_url),
         embedding_model,
+        mcp_allow_local_only: settings.mcp_allow_local_only,
+        voice_strictness: settings.voice_strictness,
+        copilot_enabled: settings.copilot_enabled,
     })
 }
 
@@ -336,6 +380,15 @@ pub(crate) fn write_settings(conn: &mut Connection, settings: &Settings) -> AppR
             setting_name(settings.embedding_provider)?,
         ),
         (KEY_EMBEDDING_MODEL, settings.embedding_model.clone()),
+        (
+            KEY_MCP_ALLOW_LOCAL_ONLY,
+            settings.mcp_allow_local_only.to_string(),
+        ),
+        (
+            KEY_VOICE_STRICTNESS,
+            setting_name(settings.voice_strictness)?,
+        ),
+        (KEY_COPILOT_ENABLED, settings.copilot_enabled.to_string()),
     ] {
         set_or_delete(&tx, key, Some(&value))?;
     }
@@ -393,13 +446,15 @@ fn meeting_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Meeting> {
         audio_expires_at: row.get(5)?,
         status,
         vault_path: row.get(7)?,
+        local_only: row.get(8)?,
     })
 }
 
 pub(crate) fn get_meeting(conn: &Connection, id: &str) -> AppResult<Meeting> {
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path
+            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
+                    local_only
              FROM meetings WHERE id = ?1",
         )
         .map_err(storage_err)?;
@@ -412,7 +467,8 @@ pub(crate) fn get_meeting(conn: &Connection, id: &str) -> AppResult<Meeting> {
 pub(crate) fn list_meetings(conn: &Connection) -> AppResult<Vec<Meeting>> {
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path
+            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
+                    local_only
              FROM meetings ORDER BY created_at DESC, id DESC",
         )
         .map_err(storage_err)?;
@@ -424,11 +480,7 @@ pub(crate) fn list_meetings(conn: &Connection) -> AppResult<Vec<Meeting>> {
     Ok(meetings)
 }
 
-pub(crate) fn insert_meeting(
-    conn: &Connection,
-    meeting: &Meeting,
-    local_only: bool,
-) -> AppResult<()> {
+pub(crate) fn insert_meeting(conn: &Connection, meeting: &Meeting) -> AppResult<()> {
     conn.prepare_cached(
         "INSERT INTO meetings
             (id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
@@ -445,7 +497,7 @@ pub(crate) fn insert_meeting(
         meeting.audio_expires_at,
         status_to_str(meeting.status),
         meeting.vault_path,
-        local_only,
+        meeting.local_only,
     ])
     .map_err(storage_err)?;
     Ok(())
@@ -492,7 +544,8 @@ pub(crate) fn delete_meeting_row(conn: &Connection, id: &str) -> AppResult<()> {
 pub(crate) fn list_with_audio_expiry(conn: &Connection) -> AppResult<Vec<Meeting>> {
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path
+            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
+                    local_only
              FROM meetings WHERE audio_expires_at IS NOT NULL",
         )
         .map_err(storage_err)?;
@@ -507,7 +560,8 @@ pub(crate) fn list_with_audio_expiry(conn: &Connection) -> AppResult<Vec<Meeting
 pub(crate) fn list_interrupted_meetings(conn: &Connection) -> AppResult<Vec<Meeting>> {
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path
+            "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
+                    local_only
              FROM meetings WHERE status IN ('recording', 'processing')",
         )
         .map_err(storage_err)?;

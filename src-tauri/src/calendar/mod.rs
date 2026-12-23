@@ -1,5 +1,5 @@
-//! macOS Calendar through EventKit, and briefs for upcoming meetings. Owned by
-//! `calendar-briefs`.
+//! macOS Calendar through EventKit, and briefs for upcoming meetings. Owned by the
+//! architect since Phase 3.
 //!
 //! The public signatures below are the contract.
 
@@ -37,6 +37,22 @@ pub fn events_between(from: DateTime<Utc>, to: DateTime<Utc>) -> AppResult<Vec<C
 /// title, and the commitments still open from them.
 pub fn build_brief(store: &Store, event: &CalendarEvent) -> AppResult<MeetingBrief> {
     brief::build_brief(store, event)
+}
+
+/// As `build_brief`, for a process other than the app (the MCP server): quotes notes from
+/// the search index instead of the vault files, and leaves out Local-Only meetings unless
+/// `include_local_only`.
+pub fn build_index_brief(
+    store: &Store,
+    event: &CalendarEvent,
+    include_local_only: bool,
+) -> AppResult<MeetingBrief> {
+    brief::build_brief_from(
+        store,
+        event,
+        brief::ExcerptSource::Index,
+        include_local_only,
+    )
 }
 
 impl Store {

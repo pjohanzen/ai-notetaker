@@ -1,4 +1,4 @@
-//! Grounded note enhancement. Owned by `llm-enhance` (Wave 2).
+//! Grounded note enhancement. Owned by the architect since Phase 3.
 //!
 //! Public signatures in this file are the module contract shared with `commands.rs`.
 
@@ -21,6 +21,13 @@ pub fn provider(kind: LlmProviderKind) -> AppResult<Box<dyn LlmProvider>> {
 /// `InvalidInput` when there is no transcript to ground in.
 pub fn build_prompt(detail: &MeetingDetail) -> AppResult<Prompt> {
     prompt::build_prompt(detail)
+}
+
+/// The grounding `build_prompt` sends: title and date, raw notes with `[MM:SS]` anchor
+/// times, and the final transcript as `[MM:SS] Speaker: text` lines. For other prompts over
+/// one meeting, such as recipes. `InvalidInput` when there is no transcript.
+pub fn grounding(detail: &MeetingDetail) -> AppResult<String> {
+    prompt::grounding(detail)
 }
 
 /// Checks a response before it is saved: removes citations that point outside the

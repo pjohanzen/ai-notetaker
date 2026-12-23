@@ -14,6 +14,7 @@ use crate::{
         SttConnection, SttEvent, SttProvider, SttStatusEvent, SttStreamRequest, Track,
         TranscriptSegment, event,
     },
+    copilot::{self, LiveCopilot},
     helper::ModelHelper,
     secrets,
     storage::Store,
@@ -89,6 +90,7 @@ pub struct Session {
     capture: Capture,
     collector: JoinHandle<()>,
     flush_timeout: Duration,
+    copilot: Option<LiveCopilot>,
 }
 
 impl Session {
@@ -136,14 +138,24 @@ impl Session {
         }
         drop(events_tx);
 
-        let collector =
-            tauri::async_runtime::spawn(collect(app.clone(), store, meeting.id.clone(), events_rx));
+        // The recording never depends on the co-pilot.
+        let copilot = copilot::start(app, Arc::clone(&store), &meeting.id)
+            .inspect_err(|error| eprintln!("copilot: not running for this recording: {error}"))
+            .ok();
+        let collector = tauri::async_runtime::spawn(collect(
+            app.clone(),
+            store,
+            meeting.id.clone(),
+            events_rx,
+            copilot.clone(),
+        ));
 
         Ok(Self {
             meeting_id: meeting.id.clone(),
             capture,
             collector,
             flush_timeout: engine.flush_timeout(),
+            copilot,
         })
     }
 
@@ -162,6 +174,7 @@ impl Session {
             capture,
             mut collector,
             flush_timeout,
+            copilot,
         } = self;
         let summary = tauri::async_runtime::spawn_blocking(move || capture.stop())
             .await
@@ -172,6 +185,9 @@ impl Session {
             .is_err()
         {
             collector.abort();
+        }
+        if let Some(copilot) = copilot {
+            copilot.stop();
         }
 
         let duration_sec = u32::try_from(summary.duration_ms / 1000).unwrap_or(0);
@@ -196,12 +212,13 @@ async fn transcribe_track(
     provider.stream(request, frames, events).await
 }
 
-/// Stores final segments and forwards everything to the UI.
+/// Stores final segments and forwards everything to the UI and the co-pilot.
 async fn collect(
     app: AppHandle,
     store: Arc<Store>,
     meeting_id: String,
     mut events: mpsc::Receiver<SttEvent>,
+    copilot: Option<LiveCopilot>,
 ) {
     while let Some(message) = events.recv().await {
         match message {
@@ -212,6 +229,9 @@ async fn collect(
                 match store.insert_segments(&meeting_id, std::slice::from_ref(&draft)) {
                     Ok(stored) => {
                         for segment in stored {
+                            if let Some(copilot) = &copilot {
+                                copilot.observe(&segment);
+                            }
                             let _ = app.emit(event::TRANSCRIPT_SEGMENT, segment);
                         }
                     }
