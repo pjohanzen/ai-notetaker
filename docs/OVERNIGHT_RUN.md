@@ -44,9 +44,9 @@ Neon, so Neon to Helium is no failover while that quota is out. It resets at abo
 | before 02:10 | Stage 0b plan challenger | — | Neon, medium | Tier 1 primary. Completed |
 | 02:10 | W1, W2, W3 | — | Neon, medium | Only model allowed then. All three stopped on the quota, 02:14 to 02:16, with uncommitted work |
 | 02:41 | W3 | Neon, medium | Helium, high | Tier 2 primary under the new policy. Refused at once: "Individual quota reached … Resets in 3h1m51s". No file changed |
-| 02:43 | W3 | Helium, high | Antigravity Claude Sonnet 5.5, high | Quota (Gemini, shared). Handed over: the missing tests and 5 fixes from Opus's review |
-| 02:54 | W2 | Neon, medium | Antigravity Claude Opus 5.5, high | Quota. Tier 1 fallback: high-reasoning model. Handed over: a stale-read race, the reconcile cost, live tests, format |
-| 02:54 | W1 | Neon, medium | Antigravity Claude Opus 5.5, high | Quota. Tier 1 fallback. Handed over: 7 detection fixes and all of the menu bar item and shortcut |
+| 02:42 | W3 | Helium, high | Antigravity Claude Sonnet 5.5, high | Quota (Gemini, shared). Handed over: the missing tests and 5 fixes from Opus's review |
+| 02:46 | W2 | Neon, medium | Antigravity Claude Opus 5.5, high | Quota. Tier 1 fallback: high-reasoning model. Handed over: a stale-read race, the reconcile cost, live tests, format |
+| 02:46 | W1 | Neon, medium | Antigravity Claude Opus 5.5, high | Quota. Tier 1 fallback. Handed over: 7 detection fixes and all of the menu bar item and shortcut |
 
 ## Stages
 
@@ -55,7 +55,7 @@ Neon, so Neon to Helium is no failover while that quota is out. It resets at abo
 | 0a Audit, crates, plan | COMPLETED | `5251588` | `docs/swarm/phase3.5/PLAN.md` |
 | 0b Neon plan challenger | COMPLETED | — | 15 findings, 14 taken as proposed, 1 with a stronger fix (save base check). Table in PLAN.md |
 | 0c Wave 0 baseline | COMPLETED | `02b9be2` | Contracts, ipc.ts, 4 settings keys, stubs, wiring, conflict-checked raw save, tray images, 3 briefs. 232 Rust tests, 71 Vitest, clippy and tsc clean |
-| 1 W1 tray-detection, W2 vault-watcher, W3 export-clipboard | IN PROGRESS | — | Started 02:10 PST on Neon, stopped on its quota at 02:14 to 02:16, continued from 02:43 on other models (see the log) |
+| 1 W1 tray-detection, W2 vault-watcher, W3 export-clipboard | IN PROGRESS | — | Started 02:10 PST on Neon, stopped on its quota at 02:14 to 02:16, continued from 02:42 on other models (see the log) |
 | 1b Storage fix (Opus) | COMPLETED | `915bd13` | Found while reviewing W2: metadata writes hid outside edits from the watcher and overwrote outside titles. 234 Rust tests |
 | Gate 1 merge and wiring | PLANNED | — | |
 | 2 W4 frontend-perf-layout | PLANNED | — | |
@@ -80,7 +80,7 @@ None yet.
 
 | When | Who | What | Resume |
 |---|---|---|---|
-| 2026-12-24 02:14 to 02:43 PST | W1, W2, W3 (Antigravity Gemini quota) | Workers stopped; the Opus thread kept working (W4 and QA briefs, reviews) | Continued on other models under the new policy. Gemini resets at about 05:43 PST. A scheduled task (1b701d66) wakes this thread at 05:50 as a safety net |
+| 2026-12-24 02:14 to 02:42 PST | W1, W2, W3 (Antigravity Gemini quota) | Workers stopped; the Opus thread kept working (W4 and QA briefs, reviews) | Continued on other models under the new policy. Gemini resets at about 05:43 PST. A scheduled task (1b701d66) wakes this thread at 05:50 as a safety net |
 
 ## Next step
 
