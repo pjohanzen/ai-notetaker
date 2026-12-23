@@ -1,11 +1,41 @@
 import { useState } from "react";
 import { useAppStore } from "../stores/appStore";
 import { useModelStore } from "../stores/modelStore";
-import type { Speaker } from "../types/ipc";
+import type { Speaker, VoiceStrictness } from "../types/ipc";
 import { LocalModelRow } from "./LocalModelRow";
 import { formatMeetingCount } from "./SpeakerPicker";
 
-export function SettingsPeopleTab() {
+const VOICE_STRICTNESS_OPTIONS: Array<{
+  value: VoiceStrictness;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "strict",
+    label: "Strict",
+    description: "Fewer automatic matches, with less chance of mixing up similar voices.",
+  },
+  {
+    value: "balanced",
+    label: "Balanced",
+    description: "Default balance of automatic matches and accuracy.",
+  },
+  {
+    value: "relaxed",
+    label: "Relaxed",
+    description: "More automatic matches, and similar voices may be mixed up.",
+  },
+];
+
+interface SettingsPeopleTabProps {
+  voiceStrictness: VoiceStrictness;
+  onVoiceStrictnessChange: (value: VoiceStrictness) => void;
+}
+
+export function SettingsPeopleTab({
+  voiceStrictness,
+  onVoiceStrictnessChange,
+}: SettingsPeopleTabProps) {
   const knownSpeakers = useAppStore((s) => s.knownSpeakers);
   const speakerError = useAppStore((s) => s.speakerError);
   const renameSpeaker = useAppStore((s) => s.renameSpeaker);
@@ -93,6 +123,29 @@ export function SettingsPeopleTab() {
             {listError}
           </p>
         )}
+      </fieldset>
+
+      <fieldset className="space-y-3 border-t border-line pt-4">
+        <legend className="pr-2 text-sm font-medium text-ink">Voice matching</legend>
+        <div className="space-y-2">
+          {VOICE_STRICTNESS_OPTIONS.map((option) => (
+            <label key={option.value} className="flex items-start gap-2 text-sm text-ink">
+              <input
+                type="radio"
+                name="voice_strictness"
+                value={option.value}
+                checked={voiceStrictness === option.value}
+                onChange={() => onVoiceStrictnessChange(option.value)}
+                className="mt-1 shrink-0"
+              />
+              <span className="space-y-0.5">
+                <span className="block font-medium text-ink">{option.label}</span>
+                <span className="block text-xs text-muted">{option.description}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <p className="text-xs text-muted">Applies to the next recording.</p>
       </fieldset>
 
       <fieldset className="space-y-3 border-t border-line pt-4">

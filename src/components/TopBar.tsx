@@ -22,6 +22,7 @@ export function TopBar() {
   const activeRail = useAppStore((s) => s.activeRail);
   const toggleTranscript = useAppStore((s) => s.toggleTranscript);
   const toggleMemory = useAppStore((s) => s.toggleMemory);
+  const toggleCopilot = useAppStore((s) => s.toggleCopilot);
   const transcriptOpen = activeRail === "transcript" && activeMeeting !== null;
   const vaultMissing = useAppStore((s) => s.bootstrapped && s.settings !== null && !s.settings.vault_path);
 
@@ -95,7 +96,7 @@ export function TopBar() {
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5">
         {isRecording ? (
           <>
             <LevelMeters active />
@@ -113,7 +114,7 @@ export function TopBar() {
             type="button"
             disabled={isRecordingActionPending}
             onClick={() => void stopRecording()}
-            className="rounded-control bg-record px-3 py-1 text-xs font-medium text-on-record hover:opacity-90 disabled:opacity-50"
+            className="whitespace-nowrap rounded-control bg-record px-2.5 py-1 text-xs font-medium text-on-record hover:opacity-90 disabled:opacity-50"
           >
             Stop
           </button>
@@ -122,7 +123,7 @@ export function TopBar() {
             type="button"
             disabled={isRecordingActionPending || vaultMissing}
             onClick={() => void startRecording(null)}
-            className="rounded-control border border-line bg-raised px-3 py-1 text-xs font-medium text-ink hover:bg-rail disabled:opacity-40"
+            className="whitespace-nowrap rounded-control border border-line bg-raised px-2.5 py-1 text-xs font-medium text-ink hover:bg-rail disabled:opacity-40"
           >
             Start
           </button>
@@ -133,7 +134,7 @@ export function TopBar() {
             type="button"
             disabled={!activeMeeting || isEnhancing}
             onClick={() => activeMeeting && void enhanceNotes(activeMeeting.id)}
-            className="rounded-control border border-line bg-paper px-3 py-1 text-xs text-ink hover:bg-rail disabled:opacity-40"
+            className="whitespace-nowrap rounded-control border border-line bg-paper px-2.5 py-1 text-xs text-ink hover:bg-rail disabled:opacity-40"
           >
             {isEnhancing ? "Enhancing…" : "Enhance notes"}
           </button>
@@ -152,7 +153,7 @@ export function TopBar() {
                 : "Turn on Local-Only mode"
           }
           onClick={() => void togglePrivacyMode()}
-          className={`flex items-center gap-1.5 rounded-control border px-2.5 py-1 text-xs disabled:opacity-40 ${
+          className={`flex items-center gap-1 whitespace-nowrap rounded-control border px-2 py-1 text-xs disabled:opacity-40 ${
             isLocalOnly
               ? "border-ink bg-ink text-paper"
               : "border-line bg-paper text-muted hover:text-ink"
@@ -169,7 +170,7 @@ export function TopBar() {
           aria-pressed={transcriptOpen}
           disabled={!activeMeeting}
           onClick={toggleTranscript}
-          className={`rounded-control border border-line px-2.5 py-1 text-xs disabled:opacity-40 ${
+          className={`whitespace-nowrap rounded-control border border-line px-2 py-1 text-xs disabled:opacity-40 ${
             transcriptOpen ? "bg-rail text-ink" : "bg-paper text-muted hover:text-ink"
           }`}
         >
@@ -180,11 +181,22 @@ export function TopBar() {
           type="button"
           aria-pressed={activeRail === "memory"}
           onClick={toggleMemory}
-          className={`rounded-control border border-line px-2.5 py-1 text-xs ${
+          className={`whitespace-nowrap rounded-control border border-line px-2 py-1 text-xs ${
             activeRail === "memory" ? "bg-rail text-ink" : "bg-paper text-muted hover:text-ink"
           }`}
         >
           Memory
+        </button>
+
+        <button
+          type="button"
+          aria-pressed={activeRail === "copilot"}
+          onClick={toggleCopilot}
+          className={`whitespace-nowrap rounded-control border border-line px-2 py-1 text-xs ${
+            activeRail === "copilot" ? "bg-rail text-ink" : "bg-paper text-muted hover:text-ink"
+          }`}
+        >
+          Co-Pilot
         </button>
       </div>
     </header>

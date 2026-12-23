@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAutosave } from "../hooks/useAutosave";
 import { useBackendEvents } from "../hooks/useBackendEvents";
+import { useMarkerShortcuts } from "../hooks/useMarkerShortcuts";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore, type NotesTab } from "../stores/appStore";
 import { useMemoryStore } from "../stores/memoryStore";
 import { AudioPlayer } from "./AudioPlayer";
 import { CommitmentsTab } from "./CommitmentsTab";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { CopilotPanel } from "./CopilotPanel";
 import { EnhancedNotes } from "./EnhancedNotes";
 import { FirstRunVault } from "./FirstRunVault";
 import { InlineStatusBar } from "./InlineStatusBar";
@@ -14,12 +16,13 @@ import { MeetingBriefView } from "./MeetingBriefView";
 import { MemoryPanel } from "./MemoryPanel";
 import { NotesEditor } from "./NotesEditor";
 import { PermissionDialog } from "./PermissionDialog";
+import { RecipesTab } from "./RecipesTab";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 import { TranscriptRail } from "./TranscriptRail";
 
-const TAB_ORDER: NotesTab[] = ["notes", "enhanced", "commitments"];
+const TAB_ORDER: NotesTab[] = ["notes", "enhanced", "commitments", "recipes"];
 
 export function AppShell() {
   const bootstrapped = useAppStore((s) => s.bootstrapped);
@@ -52,6 +55,7 @@ export function AppShell() {
 
   useBackendEvents(handleDragStateChange);
   useAutosave();
+  useMarkerShortcuts();
 
   useEffect(() => {
     void bootstrap();
@@ -166,6 +170,22 @@ export function AppShell() {
                     Commitments{" "}
                     <span className="tabular-nums text-muted">({openCommitmentCount})</span>
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id="tab-recipes"
+                    aria-selected={activeTab === "recipes"}
+                    aria-controls="panel-recipes"
+                    tabIndex={activeTab === "recipes" ? 0 : -1}
+                    onClick={() => setActiveTab("recipes")}
+                    className={`h-full border-b-2 text-xs font-medium ${
+                      activeTab === "recipes"
+                        ? "border-ink text-ink"
+                        : "border-transparent text-muted hover:text-ink"
+                    }`}
+                  >
+                    Recipes
+                  </button>
                 </div>
 
                 {activeTab === "notes" ? (
@@ -186,7 +206,7 @@ export function AppShell() {
                   >
                     <EnhancedNotes />
                   </div>
-                ) : (
+                ) : activeTab === "commitments" ? (
                   <div
                     role="tabpanel"
                     id="panel-commitments"
@@ -195,6 +215,15 @@ export function AppShell() {
                   >
                     <CommitmentsTab />
                   </div>
+                ) : (
+                  <div
+                    role="tabpanel"
+                    id="panel-recipes"
+                    aria-labelledby="tab-recipes"
+                    className="flex min-h-0 flex-1 flex-col"
+                  >
+                    <RecipesTab />
+                  </div>
                 )}
               </>
             )}
@@ -202,6 +231,8 @@ export function AppShell() {
 
           {!needsVault && activeRail === "memory" ? (
             <MemoryPanel />
+          ) : !needsVault && activeRail === "copilot" ? (
+            <CopilotPanel />
           ) : !needsVault && activeMeeting && selectedEventId === null ? (
             <TranscriptRail />
           ) : null}

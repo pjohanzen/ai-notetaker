@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   findCitations,
+  formatMemoryCitationLabel,
   parseCitation,
   renderEnhancedMarkdown,
   renderMemoryMarkdown,
+  renderPlainTextWithCitations,
 } from "./citations";
 
 describe("citations", () => {
@@ -122,5 +124,38 @@ describe("citations", () => {
       .querySelector(".memory-citation");
     expect(button?.textContent).toBe("[Harbour pricing review with Northwi… @ 00:22]");
     expect(button?.getAttribute("aria-label")).toBe(`Open ${title} @ 00:22`);
+  });
+
+  it("renders plain text with [MM:SS] citation buttons and escapes hostile HTML", () => {
+    const html = renderPlainTextWithCitations(
+      'Note <img src=x onerror="alert(1)"> <script>x()</script> at [01:05].',
+    );
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    expect(doc.querySelector("img")).toBeNull();
+    expect(doc.querySelector("script")).toBeNull();
+    expect(doc.querySelector("[onerror]")).toBeNull();
+    expect(html).toContain("&lt;img");
+    expect(html).toContain("&lt;script&gt;");
+    expect(doc.body.textContent).toContain('<img src=x onerror="alert(1)">');
+    expect(doc.body.textContent).toContain("<script>x()</script>");
+
+    const buttons = [...doc.querySelectorAll("button.citation")];
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]?.textContent).toBe("[01:05]");
+    expect(buttons[0]?.getAttribute("data-ms")).toBe("65000");
+  });
+
+  it("formats memory citation labels consistently", () => {
+    const label = formatMemoryCitationLabel({
+      meeting_id: "m1",
+      meeting_title: "Design review",
+      created_at: "2026-01-05T09:00:00Z",
+      start_ms: 90_000,
+      has_audio: true,
+    });
+    expect(label).toEqual({
+      display: "[Design review @ 01:30]",
+      aria: "Open Design review @ 01:30",
+    });
   });
 });

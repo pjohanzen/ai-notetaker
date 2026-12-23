@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { commitmentDetails } from "../lib/commitments";
 import { formatEventTime, formatMeetingDate } from "../lib/time";
 import { useAgendaStore } from "../stores/agendaStore";
@@ -5,6 +6,7 @@ import { useAppStore } from "../stores/appStore";
 import { useMemoryStore } from "../stores/memoryStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import type { Attendee, PastMeeting } from "../types/ipc";
+import { AgendaList } from "./AgendaList";
 
 function formatAttendee(attendee: Attendee): string {
   if (attendee.name && attendee.email) {
@@ -36,6 +38,12 @@ export function MeetingBriefView() {
   const isRecordingActionPending = useAppStore((s) => s.isRecordingActionPending);
   const toggleCommitmentStatus = useMemoryStore((s) => s.toggleCommitmentStatus);
   const commitmentError = useMemoryStore((s) => s.commitmentError);
+
+  const eventId = brief?.event.id ?? null;
+  const agendaOwner = useMemo(
+    () => (eventId ? ({ kind: "event", event_id: eventId } as const) : null),
+    [eventId],
+  );
 
   if (loading) {
     return (
@@ -134,6 +142,11 @@ export function MeetingBriefView() {
               ))}
             </ul>
           )}
+        </section>
+
+        <section className="space-y-3 border-t border-line pt-4">
+          <h2 className="text-xs font-medium text-muted">Agenda</h2>
+          {agendaOwner ? <AgendaList owner={agendaOwner} /> : null}
         </section>
 
         <section className="space-y-3 border-t border-line pt-4">

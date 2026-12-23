@@ -5,9 +5,11 @@ import { isAudioFilePath } from "../lib/audio";
 import { emitAudioLevel } from "../lib/levelBus";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
+import { useCopilotStore } from "../stores/copilotStore";
 import { useModelStore } from "../stores/modelStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import { useTranscriptStore } from "../stores/transcriptStore";
+import { useWorkflowStore } from "../stores/workflowStore";
 import { on } from "../types/ipc";
 
 type Unlisten = () => void;
@@ -54,6 +56,9 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
     attach(
       on("recording-state", (payload) => {
         useRecordingStore.getState().applyRecordingState(payload);
+        if (payload.meeting_id === null) {
+          useCopilotStore.getState().clearSuggestions();
+        }
       }),
       lifecycle,
     );
@@ -107,6 +112,27 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
       on("brief-ready", (payload) => {
         useAgendaStore.getState().setReadyBrief(payload);
         useAppStore.getState().announce(`${payload.event.title} is starting soon`);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("copilot-context", (payload) => {
+        useCopilotStore.getState().applyCopilotContext(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("agenda-suggestion", (payload) => {
+        useCopilotStore.getState().applyAgendaSuggestion(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("webhook-delivery", (payload) => {
+        useWorkflowStore.getState().upsertDelivery(payload);
       }),
       lifecycle,
     );

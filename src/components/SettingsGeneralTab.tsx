@@ -12,15 +12,19 @@ const RETENTION_OPTIONS: Array<{ value: AudioRetention; label: string }> = [
 interface SettingsGeneralTabProps {
   vaultPath: string | null;
   audioRetention: AudioRetention;
+  copilotEnabled: boolean;
   onPickVault: () => void;
   onAudioRetentionChange: (value: AudioRetention) => void;
+  onCopilotEnabledChange: (value: boolean) => void;
 }
 
 export function SettingsGeneralTab({
   vaultPath,
   audioRetention,
+  copilotEnabled,
   onPickVault,
   onAudioRetentionChange,
+  onCopilotEnabledChange,
 }: SettingsGeneralTabProps) {
   const calendarPermission = useAgendaStore((s) => s.permission);
   const requestCalendarAccess = useAgendaStore((s) => s.requestAccess);
@@ -97,6 +101,22 @@ export function SettingsGeneralTab({
             </button>
           ) : null}
         </div>
+      </fieldset>
+
+      <fieldset className="space-y-3 border-t border-line pt-4">
+        <legend className="pr-2 text-sm font-medium text-ink">Co-Pilot</legend>
+        <label className="flex items-center gap-2 text-sm text-ink">
+          <input
+            type="checkbox"
+            checked={copilotEnabled}
+            onChange={(e) => onCopilotEnabledChange(e.target.checked)}
+          />
+          <span>Live co-pilot</span>
+        </label>
+        <p className="text-xs text-muted">
+          Watches the transcript on this Mac for agenda items and related past meetings. Nothing is
+          sent anywhere.
+        </p>
       </fieldset>
     </div>
   );
