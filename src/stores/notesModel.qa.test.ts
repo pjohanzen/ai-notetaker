@@ -85,7 +85,8 @@ function extractOwnerId(text: string): string | null {
   return m ? m[1]! : null;
 }
 
-async function flushMicrotasks(rounds = 32): Promise<void> {
+/** Enough for the longest chain of queued saves: nobody can type between two promise callbacks. */
+async function flushMicrotasks(rounds = 200): Promise<void> {
   for (let i = 0; i < rounds; i++) {
     await Promise.resolve();
   }
@@ -117,7 +118,6 @@ async function runSequence(seed: number, stepCount: number): Promise<FailureRepo
   let outsideSeq = 0;
   let windowClosed = false;
   let windowCloseAllowedByLeaveAnyway = false;
-  let reloadInFlightCount = 0;
 
   const pendingOps: PendingOp[] = [];
   const steps: string[] = [];
@@ -473,8 +473,8 @@ async function runSequence(seed: number, stepCount: number): Promise<FailureRepo
         useAppStore.getState().setConfirmDialog(null);
       });
     } else {
-      // Type in active meeting (skip while reloadInFlightCount > 0: covered by QA-3 finding 1)
-      if (state.activeMeetingId && reloadInFlightCount === 0) {
+      // Type in active meeting, also while a Reload is still reading
+      if (state.activeMeetingId) {
         for (let w = 0; w < 2; w++) {
           actions.push(() => {
             const cur = useAppStore.getState();
@@ -550,27 +550,23 @@ async function runSequence(seed: number, stepCount: number): Promise<FailureRepo
         }
       });
 
-      // Reload / Keep mine when conflict banner is open.
-      // Skip overlapping Reload + Keep mine (covered by QA-3 finding 3).
-      if (state.activeMeetingId && state.externalConflict && reloadInFlightCount === 0) {
+      // Reload / Keep mine when conflict banner is open, also one right after the other.
+      if (state.activeMeetingId && state.externalConflict) {
         actions.push(() => {
           const activeId = useAppStore.getState().activeMeetingId;
           if (!activeId) return;
           steps.push(`reload(${activeId})`);
           unsavedTyped.delete(activeId);
-          reloadInFlightCount += 1;
-          void useAppStore
-            .getState()
-            .reloadActiveMeetingFromDisk()
-            .finally(() => {
-              reloadInFlightCount -= 1;
-            });
+          void useAppStore.getState().reloadActiveMeetingFromDisk();
         });
         actions.push(() => {
           const activeId = useAppStore.getState().activeMeetingId;
           if (!activeId) return;
           steps.push(`keepMine(${activeId})`);
           keepMineAuthorized.set(activeId, (keepMineAuthorized.get(activeId) ?? 0) + 1);
+          // Takes back a Reload that has not been applied yet.
+          const mine = useAppStore.getState().rawNotes;
+          if (mine.startsWith("typed:")) unsavedTyped.set(activeId, mine);
           void useAppStore.getState().keepMyRawNotes();
         });
       }
@@ -697,14 +693,14 @@ async function runSequence(seed: number, stepCount: number): Promise<FailureRepo
 }
 
 describe("QA-3: randomized event-order model for typed notes", () => {
-  it("preserves Rules 1-4 across 2000 randomized event sequences (excluding skipped findings 1-3)", async () => {
+  it("preserves Rules 1-4 across 2000 randomized event sequences", async () => {
     const SEQUENCES = 2000;
     const BASE_SEED = 0x51a3c0de;
     const shortestByKey = new Map<string, FailureReport>();
     const countsByKey = new Map<string, number>();
 
     for (let i = 0; i < SEQUENCES; i++) {
-      const stepCount = 8 + (i % 20); // 8 to 27 steps
+      const stepCount = 8 + (i % 40); // 8 to 47 steps
       const failure = await runSequence(BASE_SEED + i, stepCount);
       if (failure) {
         const key = `${failure.rule}: ${failure.detail.slice(0, 48)}`;
@@ -730,5 +726,5 @@ describe("QA-3: randomized event-order model for typed notes", () => {
       }
       expect.fail(blocks.join("\n\n"));
     }
-  });
+  }, 30_000);
 });

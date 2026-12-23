@@ -770,6 +770,7 @@ describe("Phase 3.5 UI and stores", () => {
         saves.push([args?.id, args?.rawNotes, args?.baseRawNotes]);
         return undefined;
       }
+      if (cmd === "get_meeting" && args?.id !== "m1") return makeDetail(String(args?.id), "");
       if (cmd === "start_recording") {
         return new Promise<Meeting>((resolve) => {
           started = resolve;
