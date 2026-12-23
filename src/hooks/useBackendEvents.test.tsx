@@ -203,7 +203,8 @@ describe("useBackendEvents", () => {
     expect(destroySpy).toHaveBeenCalledTimes(1);
 
     // Two versions of the notes: the banner's choice comes first.
-    useAppStore.setState({ externalConflict: true, isDirty: true, confirmDialog: null });
+    useAppStore.getState().updateRawNotes("typed after that", []);
+    useAppStore.setState({ externalConflict: true, confirmDialog: null });
     await closeHandler!({ preventDefault });
     expect(preventDefault).toHaveBeenCalledTimes(2);
     expect(useAppStore.getState().noticeError).toBe("Choose Reload or Keep mine first.");
