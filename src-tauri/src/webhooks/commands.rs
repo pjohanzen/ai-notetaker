@@ -397,6 +397,11 @@ pub async fn retry_webhook_delivery(
     allow_cloud: bool,
 ) -> AppResult<WebhookDelivery> {
     let delivery = state.store.delivery(&delivery_id)?;
+    if delivery.status == DeliveryStatus::Pending {
+        return Err(AppError::Busy(
+            "This delivery is still being sent. Wait for it to finish, then retry.".into(),
+        ));
+    }
     let webhook = state.store.webhook(&delivery.webhook_id)?;
     let settings = state.store.settings()?;
     let sent_at = now_rfc3339();
@@ -747,7 +752,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs phase3-storage"]
     fn webhook_crud_and_delivery_log_lifecycle() {
         let (_dir, store) = test_store();
 

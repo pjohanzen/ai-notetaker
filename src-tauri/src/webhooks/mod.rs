@@ -17,9 +17,6 @@ use tauri::AppHandle;
 
 use crate::contracts::WebhookEvent;
 
-#[allow(unused_imports)]
-pub use signing::{sign, verify};
-
 /// After notes are enhanced or a recipe finishes: sends to every enabled webhook subscribed
 /// to `event`, in the background. Privacy is checked per webhook with no override; a
 /// blocked send is logged as a `blocked` delivery. Never fails the caller.

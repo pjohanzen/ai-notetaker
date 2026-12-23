@@ -140,7 +140,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs phase3-storage"]
     fn custom_recipe_crud_and_run_persistence_do_not_touch_notes() {
         let (_dir, store) = test_store();
 

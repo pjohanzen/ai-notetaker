@@ -1,6 +1,6 @@
 //! HMAC-SHA256 signing and verification for outbound webhooks using `aws-lc-rs`.
 
-use aws_lc_rs::{constant_time, hmac, rand};
+use aws_lc_rs::{hmac, rand};
 
 use crate::contracts::{AppError, AppResult};
 
@@ -13,8 +13,9 @@ pub fn sign(secret: &[u8], timestamp: i64, body: &[u8]) -> String {
     format!("{SIGNATURE_PREFIX}{}", hex_encode(tag.as_ref()))
 }
 
-/// Verifies a `v1=<hex>` signature over `"{timestamp}.{body}"` in constant time.
-#[allow(dead_code)]
+/// Verifies a `v1=<hex>` signature over `"{timestamp}.{body}"` in constant time. The app only
+/// signs; this is the receiver's check, kept to prove the format in tests.
+#[cfg(test)]
 pub fn verify(secret: &[u8], timestamp: i64, body: &[u8], signature: &str) -> bool {
     let Some(hex) = signature.strip_prefix(SIGNATURE_PREFIX) else {
         return false;
@@ -23,7 +24,7 @@ pub fn verify(secret: &[u8], timestamp: i64, body: &[u8], signature: &str) -> bo
         return false;
     };
     let expected = compute_tag(secret, timestamp, body);
-    constant_time::verify_slices_are_equal(expected.as_ref(), &provided).is_ok()
+    aws_lc_rs::constant_time::verify_slices_are_equal(expected.as_ref(), &provided).is_ok()
 }
 
 /// Generates a fresh 32-byte signing secret encoded as 64 lowercase hex characters.
@@ -54,7 +55,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn hex_decode_32(hex: &str) -> Option<[u8; 32]> {
     if hex.len() != 64 {
         return None;
@@ -69,7 +70,7 @@ fn hex_decode_32(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn hex_nibble(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
