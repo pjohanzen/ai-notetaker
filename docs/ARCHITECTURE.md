@@ -206,6 +206,10 @@ about it from `recording-changed-outside`. Closing the window hides it only whil
 shown and "Keep running in menu bar" is on; the Dock icon and the menu bring it back, and Quit
 always quits, finalizing a running recording first.
 
+A menu refresh is numbered before it reads anything, so an older one never overwrites a newer one.
+It never waits for the main thread: quitting joins the detection thread from there. Setting a menu
+closes the open one, so an unchanged menu is left alone.
+
 **The global shortcut needs no permission.** `global-hotkey` 0.11 registers letter keys with
 Carbon `RegisterEventHotKey`. It would use an event tap, which needs Accessibility, only for
 media keys, and the three presets (⌃⌥R, ⌃⌥⌘R, ⌥⇧⌘R) are letter keys. The Tauri plugin is not
@@ -233,8 +237,15 @@ the title it finds in the file. A meeting is found by its frontmatter `id`, then
 the two note sections are taken from a file, never status, duration, recording path or expiry.
 A file without complete frontmatter or its markers is left alone, a deleted one is reported and
 nothing is deleted, and a symlink is never followed. `notes_fts` is updated in the same call, so
-MCP sees the edit at once; memory chunks follow through the insights queue. A Local-Only meeting
+MCP sees the edit within a second; memory chunks follow through the insights queue. A Local-Only meeting
 is never followed by an embedding run.
+
+Only the watcher and `open_meeting` (the window opening a meeting) put an outside edit into the
+index, and both see to what follows. Every other read (`Store::meeting`: copy, recipes, webhooks,
+enhancement) returns the file's text and leaves the index alone. If such a read updated the index,
+the watcher would find nothing left to report, and memory and the open window would miss the edit.
+Taking in an outside edit also forgets our own recent writes of that file, so undoing the edit in
+the other app is seen as well.
 
 **A raw-notes save names what it replaces.** `save_raw_notes` takes the raw notes the window
 last read or saved. If the file holds anything else, another app changed it: the save returns

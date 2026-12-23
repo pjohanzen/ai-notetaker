@@ -46,6 +46,21 @@ Labels: `COMPLETED`, `PLANNED`, `WAITING ON EXTERNAL PARTY`, `FUTURE / OPTIONAL`
 | Claude Desktop, Gemini for Mac and n8n against a real install | Manual | WAITING ON EXTERNAL PARTY |
 | A live recording with the co-pilot on, and a recipe with a real model | Manual | WAITING ON EXTERNAL PARTY |
 
+## Phase 3.5
+
+The run's own log, with every model choice and failover, is `docs/OVERNIGHT_RUN.md`.
+
+| Item | Owner | Status |
+|---|---|---|
+| Wave 0: plan, challenger review, contracts, conflict-checked saves | Opus, Gemini Neon challenger | COMPLETED (`02b9be2`) |
+| Wave 1: `tray-detection` (menu bar item, global shortcut, detection) | Neon, then Claude Opus 5.5 worker | COMPLETED (`cae897f`) |
+| Wave 1: `vault-watcher` (outside edits, self-write registry) | Neon, then Claude Opus 5.5 worker | COMPLETED (`baea48f`) |
+| Wave 1: `export-clipboard` (rich copy, Markdown copy, `.md` export) | Neon, then Claude Sonnet 5.5 and 5.6 workers | COMPLETED (`d63bee5`) |
+| Wave 2: `frontend-perf-layout` | Worker | PLANNED |
+| Wave 3: backend and frontend QA | Workers | PLANNED |
+| Final build, footprint audit, live checks | Lead | PLANNED |
+| Detection with real calls, paste into Docs and Slack, menu bar feel | Manual | WAITING ON EXTERNAL PARTY |
+
 ## Later phases
 
 | Item | Status |
