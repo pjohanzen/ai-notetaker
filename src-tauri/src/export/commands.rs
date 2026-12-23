@@ -75,9 +75,20 @@ pub(crate) fn resolve_note(
     }
 }
 
-/// Builds the suggested `.md` file name for `export_note`.
+/// Builds the suggested `.md` file name for `export_note`. A long title is shortened first, so
+/// the label that tells one export of a meeting from another is not the part cut off.
 pub(crate) fn export_file_name(meeting_title: &str, source_label: &str) -> String {
-    let title_stem = safe_file_stem(meeting_title);
+    let mut title_stem = safe_file_stem(meeting_title);
+    let longest_stem = safe_file_stem(&"x".repeat(1024)).len();
+    let room = longest_stem.saturating_sub(" - ".len() + source_label.len());
+    if title_stem.len() > room && room > 0 {
+        let cut = (0..=room)
+            .rev()
+            .find(|&at| title_stem.is_char_boundary(at))
+            .unwrap_or(0);
+        title_stem.truncate(cut);
+        title_stem.truncate(title_stem.trim_end().len());
+    }
     let combined = format!("{title_stem} - {source_label}");
     let stem = safe_file_stem(&combined);
     format!("{stem}.md")
@@ -89,6 +100,20 @@ pub(crate) fn export_markdown_body(text: &str) -> String {
         text.to_owned()
     } else {
         format!("{text}\n")
+    }
+}
+
+/// What each copy format puts on the pasteboard.
+pub(crate) fn copy_payload(text: String, format: CopyFormat) -> PasteboardPayload {
+    match format {
+        CopyFormat::Rich => {
+            let rich = render_rich(&text);
+            PasteboardPayload::Rich {
+                html: rich.html,
+                plain: rich.plain,
+            }
+        }
+        CopyFormat::Markdown => PasteboardPayload::Plain(text),
     }
 }
 
@@ -115,18 +140,7 @@ pub async fn copy_note(
     let resolved = commands::blocking(move || resolve_note(&store, &meeting_id, &source)).await?;
 
     // Store lock is released before converting or touching the pasteboard.
-    let payload = match format {
-        CopyFormat::Rich => {
-            let rich = render_rich(&resolved.text);
-            PasteboardPayload::Rich {
-                html: rich.html,
-                plain: rich.plain,
-            }
-        }
-        CopyFormat::Markdown => PasteboardPayload::Plain(resolved.text),
-    };
-
-    write_general_pasteboard(&app, payload).await
+    write_general_pasteboard(&app, copy_payload(resolved.text, format)).await
 }
 
 /// Saves the Markdown, citations included, where the user picks in the Save panel. `None` when

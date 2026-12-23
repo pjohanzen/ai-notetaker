@@ -100,8 +100,17 @@ fn clean_citations<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
     let mut before = Before::LineStart;
     // Set when a removal settled the space itself, so the next text must not bring its own.
     let mut trim_next = false;
+    // Set when the space a removal needs belongs after the markup that is about to close.
+    let mut space_next = false;
 
     for (index, event) in events.iter().enumerate() {
+        if space_next && !matches!(event, Event::End(end) if is_inline_end(end)) {
+            space_next = false;
+            before = Before::Char(' ');
+            if let Some(frame) = stack.last_mut() {
+                frame.events.push(Event::Text(CowStr::Borrowed(" ")));
+            }
+        }
         let carries_trim = match event {
             Event::Text(_) => true,
             Event::Start(tag) => is_inline_tag(tag),
@@ -133,21 +142,24 @@ fn clean_citations<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
             }
             Event::Text(text) => {
                 trim_next = false;
-                let Some(frame) = stack.last_mut() else {
-                    continue;
-                };
-                if code_depth > 0 {
-                    frame.has_content |= !text.is_empty();
-                    before = after_text(text, before);
-                    frame.events.push(event.clone());
-                    continue;
-                }
                 let body: &str = if pending_trim {
                     text.trim_start_matches(is_horiz_space)
                 } else {
                     text
                 };
-                let stripped = strip_text(body, before, events, index);
+                let stripped = (code_depth == 0).then(|| strip_text(body, before, events, index));
+                if stripped.as_ref().is_some_and(|s| s.trim_previous) {
+                    trim_previous_text(&mut stack);
+                }
+                let Some(frame) = stack.last_mut() else {
+                    continue;
+                };
+                let Some(stripped) = stripped else {
+                    frame.has_content |= !text.is_empty();
+                    before = after_text(text, before);
+                    frame.events.push(event.clone());
+                    continue;
+                };
                 if !stripped.removed && body.len() == text.len() {
                     // Untouched: keep it exactly as it was.
                     frame.has_content |= text.chars().any(|ch| !ch.is_whitespace());
@@ -156,6 +168,7 @@ fn clean_citations<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
                     continue;
                 }
                 trim_next = stripped.trim_next;
+                space_next = stripped.space_next;
                 frame.stripped_citation |= stripped.removed;
                 if !stripped.text.is_empty() {
                     frame.has_content |= stripped.text.chars().any(|ch| !ch.is_whitespace());
@@ -215,6 +228,28 @@ fn clean_citations<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
         .next()
         .map(|root| root.events)
         .unwrap_or_default()
+}
+
+/// Drops the space an earlier text left in front of a citation that stood in markup of its
+/// own, as in `a **[01:02]**.`
+fn trim_previous_text(stack: &mut [Frame<'_>]) {
+    for frame in stack.iter_mut().rev() {
+        for event in frame.events.iter_mut().rev() {
+            match event {
+                Event::Start(tag) if is_inline_tag(tag) => {}
+                Event::End(end) if is_inline_end(end) => {}
+                Event::Text(text) => {
+                    let kept: Box<str> = text.trim_end_matches(is_horiz_space).into();
+                    *text = CowStr::Boxed(kept);
+                    return;
+                }
+                _ => return,
+            }
+        }
+        if !frame.start.as_ref().is_some_and(is_inline_tag) {
+            return;
+        }
+    }
 }
 
 /// Closes the innermost element: keeps it, or drops it when a citation was its only content.
@@ -298,18 +333,27 @@ fn match_citation_at(bytes: &[u8], start: usize) -> Option<usize> {
 struct Stripped {
     text: String,
     removed: bool,
+    /// The next text must lose its leading spaces.
     trim_next: bool,
+    /// The previous text must lose its trailing spaces.
+    trim_previous: bool,
+    /// A space is owed after the inline markup that closes here.
+    space_next: bool,
 }
 
 /// Removes the citations in one text event. The spaces are tidied only where one was removed:
 /// the whitespace in front of it goes, and so does the whitespace behind it when it opened a
 /// line; otherwise one space stays, unless the text after it is `. , ; : ! ?` or `)`, or ends
-/// the line. Two words are never joined: a citation between them leaves a space.
+/// the line. Two words are never joined: a citation between them leaves a space. When the
+/// citation ends its text, the rest of the line is in later events, so part of the tidying is
+/// passed back to the caller.
 fn strip_text(text: &str, before: Before, events: &[Event<'_>], index: usize) -> Stripped {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut removed = false;
     let mut trim_next = false;
+    let mut trim_previous = false;
+    let mut space_next = false;
     let mut segment = 0;
     let mut i = 0;
 
@@ -338,19 +382,43 @@ fn strip_text(text: &str, before: Before, events: &[Event<'_>], index: usize) ->
             j += 1;
         }
         let mut space_after = j > end;
+        let mut ahead = None;
         let right = match text[j..].chars().next() {
             Some('\n') => After::Boundary,
             Some(ch) => After::Char(ch),
             None => {
-                let ahead = look_ahead(events, index);
-                space_after |= ahead.leading_space;
-                trim_next |= ahead.is_text && matches!(ahead.after, After::Char(_));
-                ahead.after
+                let found = look_ahead(events, index);
+                space_after |= found.leading_space;
+                let after = found.after;
+                ahead = Some(found);
+                after
             }
         };
 
-        if needs_separator(left, right, space_before, space_after) {
-            out.push(' ');
+        let spaced_left = matches!(left, Before::Char(ch) if ch.is_whitespace());
+        let hugs_left = match right {
+            After::Boundary => true,
+            After::Char(ch) => is_closing_punctuation(ch),
+        };
+        trim_previous |= out.is_empty() && spaced_left && hugs_left;
+
+        let separate = needs_separator(left, right, space_before, space_after);
+        match ahead {
+            Some(ahead) if ahead.is_text => {
+                if spaced_left || hugs_left || matches!(left, Before::LineStart) {
+                    trim_next = true;
+                } else if !ahead.leading_space && separate {
+                    // Otherwise the next text's own space separates the words.
+                    if ahead.closes {
+                        space_next = true;
+                    } else {
+                        out.push(' ');
+                    }
+                }
+            }
+            Some(ahead) if ahead.closes && separate => space_next = true,
+            _ if separate => out.push(' '),
+            _ => {}
         }
         i = j;
         segment = j;
@@ -360,14 +428,20 @@ fn strip_text(text: &str, before: Before, events: &[Event<'_>], index: usize) ->
         text: out,
         removed,
         trim_next,
+        trim_previous,
+        space_next,
     }
+}
+
+fn is_closing_punctuation(ch: char) -> bool {
+    matches!(ch, '.' | ',' | ';' | ':' | '!' | '?' | ')')
 }
 
 fn needs_separator(left: Before, right: After, space_before: bool, space_after: bool) -> bool {
     let (Before::Char(l), After::Char(r)) = (left, right) else {
         return false;
     };
-    if l.is_whitespace() || matches!(r, '.' | ',' | ';' | ':' | '!' | '?' | ')') {
+    if l.is_whitespace() || is_closing_punctuation(r) {
         return false;
     }
     space_before || space_after || (l.is_alphanumeric() && r.is_alphanumeric())
@@ -379,6 +453,8 @@ struct Ahead {
     leading_space: bool,
     /// What was found is a text event, which the caller may need to trim.
     is_text: bool,
+    /// Inline markup closes right after the text.
+    closes: bool,
 }
 
 /// What follows the end of a text event, looking through the inline markup around it.
@@ -387,6 +463,7 @@ fn look_ahead(events: &[Event<'_>], index: usize) -> Ahead {
         after: After::Boundary,
         leading_space: false,
         is_text: false,
+        closes: matches!(events.get(index + 1), Some(Event::End(end)) if is_inline_end(end)),
     };
     for event in events.iter().skip(index + 1) {
         match event {
@@ -404,6 +481,7 @@ fn look_ahead(events: &[Event<'_>], index: usize) -> Ahead {
                         after: After::Char(ch),
                         leading_space,
                         is_text: true,
+                        ..boundary
                     },
                 };
             }
@@ -588,11 +666,7 @@ fn events_to_html(events: &[Event<'_>]) -> String {
                     TagEnd::Strong => out.push_str("</strong>"),
                     TagEnd::Emphasis => out.push_str("</em>"),
                     TagEnd::Strikethrough => out.push_str("</del>"),
-                    TagEnd::Link => {
-                        if links.pop() == Some(true) {
-                            out.push_str("</a>");
-                        }
-                    }
+                    TagEnd::Link if links.pop() == Some(true) => out.push_str("</a>"),
                     _ => {}
                 }
             }
@@ -728,6 +802,12 @@ impl PlainWriter {
     }
 
     fn start_item(&mut self) {
+        // An item with no text of its own, only a nested list: the child takes the next line.
+        if self.at_block_start && self.line_open && self.containers.last() == Some(&Container::Item)
+        {
+            self.out.truncate(self.out.trim_end_matches(' ').len());
+            self.end_line();
+        }
         let continuing = self.at_block_start && self.line_open;
         if !continuing {
             self.end_line();
