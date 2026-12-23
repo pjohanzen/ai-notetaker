@@ -80,6 +80,9 @@ function detectionText(detection: MeetingDetection): string {
 export function InlineStatusBar() {
   const noticeError = useAppStore((s) => s.noticeError);
   const dismissNoticeError = useAppStore((s) => s.dismissNoticeError);
+  const externalConflict = useAppStore((s) => s.externalConflict);
+  const reloadActiveMeetingFromDisk = useAppStore((s) => s.reloadActiveMeetingFromDisk);
+  const keepMyRawNotes = useAppStore((s) => s.keepMyRawNotes);
   const insightWarning = useAppStore((s) => s.insightWarning);
   const dismissInsightWarning = useAppStore((s) => s.dismissInsightWarning);
   const secretsStatus = useAppStore((s) => s.secretsStatus);
@@ -116,6 +119,7 @@ export function InlineStatusBar() {
 
   if (
     !noticeError &&
+    !externalConflict &&
     !insightWarning &&
     warnings.length === 0 &&
     !missingDeepgram &&
@@ -138,6 +142,30 @@ export function InlineStatusBar() {
           >
             Dismiss
           </button>
+        </div>
+      ) : null}
+
+      {externalConflict ? (
+        <div className="flex items-center justify-between gap-3 py-0.5 text-ink" role="status">
+          <span className="min-w-0 truncate">
+            This meeting&apos;s notes were changed in another app.
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void reloadActiveMeetingFromDisk()}
+              className={SMALL_BUTTON}
+            >
+              Reload
+            </button>
+            <button
+              type="button"
+              onClick={() => void keepMyRawNotes()}
+              className={SMALL_BUTTON}
+            >
+              Keep mine
+            </button>
+          </div>
         </div>
       ) : null}
 

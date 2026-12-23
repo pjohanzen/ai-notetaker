@@ -152,6 +152,20 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
       lifecycle,
     );
 
+    attach(
+      on("vault-meeting-updated", (payload) => {
+        void useAppStore.getState().handleVaultMeetingUpdated(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("recording-changed-outside", (payload) => {
+        void useAppStore.getState().handleOutsideRecording(payload);
+      }),
+      lifecycle,
+    );
+
     try {
       const webview = getCurrentWebview();
       attach(
@@ -185,13 +199,28 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
       let allowClose = false;
       attach(
         win.onCloseRequested(async (event) => {
+          const settings = useAppStore.getState().settings;
+          const keepRunningInTray = Boolean(
+            settings?.tray_enabled && settings?.keep_running_in_tray,
+          );
+          if (keepRunningInTray) {
+            // Must run synchronously before any await: Tauri's JS wrapper calls destroy()
+            // whenever isPreventDefault() is false after this handler resolves.
+            event.preventDefault();
+            await useAppStore.getState().flushRawNotes();
+            return;
+          }
           if (allowClose || !useAppStore.getState().isDirty) {
             return;
           }
           event.preventDefault();
           await useAppStore.getState().flushRawNotes();
           allowClose = true;
-          await win.close();
+          try {
+            await win.close();
+          } finally {
+            allowClose = false;
+          }
         }),
         lifecycle,
       );

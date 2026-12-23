@@ -12,6 +12,7 @@ import {
   type MeetingInsights,
   type MeetingSpeaker,
   type MemoryCitation,
+  type OutsideRecording,
   type PermissionReport,
   type PrivacyPane,
   type SecretId,
@@ -19,6 +20,7 @@ import {
   type Settings,
   type Speaker,
   type SpeakerTarget,
+  type VaultMeetingUpdated,
 } from "../types/ipc";
 import { useAgendaStore } from "./agendaStore";
 import { useCopilotStore } from "./copilotStore";
@@ -61,6 +63,8 @@ interface AppStoreState {
   activeMeetingId: string | null;
   activeMeeting: Meeting | null;
   rawNotes: string;
+  savedRawNotes: string;
+  externalConflict: boolean;
   enhancedNotes: string | null;
   anchors: AnchorDraft[];
   speakers: MeetingSpeaker[];
@@ -94,10 +98,14 @@ interface AppStoreState {
 
   updateRawNotes: (rawNotes: string, anchors: AnchorDraft[]) => void;
   flushRawNotes: () => Promise<boolean>;
+  reloadActiveMeetingFromDisk: () => Promise<void>;
+  keepMyRawNotes: () => Promise<boolean>;
 
   enhanceNotes: (id: string, allowCloud?: boolean) => Promise<void>;
   startRecording: (title?: string | null, eventId?: string | null) => Promise<void>;
   stopRecording: () => Promise<void>;
+  handleOutsideRecording: (payload: OutsideRecording) => Promise<void>;
+  handleVaultMeetingUpdated: (payload: VaultMeetingUpdated) => Promise<void>;
   importAudio: (path: string) => Promise<void>;
   handleImportProgress: (progress: ImportProgress) => Promise<void>;
   handleMeetingInsights: (payload: MeetingInsights) => Promise<void>;
@@ -143,6 +151,9 @@ let saveChain: Promise<boolean> = Promise.resolve(true);
 let openMeetingSeq = 0;
 let insightsSeq = 0;
 let knownSpeakersSeq = 0;
+let vaultSyncSeq = 0;
+
+const CONFLICT_GUARD_MESSAGE = "Choose Reload or Keep mine first.";
 
 function sortMeetingsNewestFirst(meetings: Meeting[]): Meeting[] {
   return meetings.slice().sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -160,6 +171,83 @@ function missingPermissionsFromReport(report: PermissionReport): PrivacyPane[] {
   return missing;
 }
 
+function recordingErrorState(error: unknown): Partial<AppStoreState> {
+  if (isAppError(error) && error.kind === "microphone_denied") {
+    return {
+      isRecordingActionPending: false,
+      permissionDialog: {
+        missing: ["microphone"],
+        message: error.message || "Microphone access is required to record your voice.",
+      },
+    };
+  }
+  if (isAppError(error) && error.kind === "system_audio_denied") {
+    return {
+      isRecordingActionPending: false,
+      permissionDialog: {
+        missing: ["system_audio"],
+        message: error.message || "System audio access is required to capture other participants.",
+      },
+    };
+  }
+  return {
+    isRecordingActionPending: false,
+    noticeError: formatAppError(error, "Could not start recording").message,
+  };
+}
+
+function openStartedMeeting(
+  started: Meeting,
+  eventId: string | null,
+  set: (partial: Partial<AppStoreState> | ((s: AppStoreState) => Partial<AppStoreState>)) => void,
+  get: () => AppStoreState,
+  fetchMetadata: boolean,
+): void {
+  useAgendaStore.getState().closeBrief();
+  if (eventId) useAgendaStore.getState().dismissReadyBrief(eventId);
+  void useMemoryStore.getState().loadMeetingCommitments(started.id);
+  useRecordingStore.getState().applyRecordingState({ meeting_id: started.id, elapsed_ms: 0 });
+  useTranscriptStore.getState().clearSttStatus();
+  useTranscriptStore.getState().setMeetingTranscript(started.id, []);
+  set((state) => ({
+    isRecordingActionPending: false,
+    meetings: upsertMeeting(state.meetings, started),
+    activeMeetingId: started.id,
+    activeMeeting: started,
+    rawNotes: "",
+    savedRawNotes: "",
+    externalConflict: false,
+    enhancedNotes: null,
+    anchors: [],
+    speakers: [],
+    attendees: [],
+    isDirty: false,
+    saveStatus: "idle",
+    saveError: null,
+    speakerError: null,
+    activeTab: "notes",
+    permissionDialog: null,
+    liveAnnouncement: "Recording started",
+  }));
+
+  if (fetchMetadata) {
+    // Populate calendar attendees without touching any notes the user starts typing.
+    void api
+      .getMeeting(started.id)
+      .then((detail) => {
+        if (get().activeMeetingId === started.id) {
+          set({
+            attendees: Array.isArray(detail.attendees) ? detail.attendees : [],
+            speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
+          });
+        }
+      })
+      .catch(() => {
+        // Non-fatal: recording is already running.
+      });
+  }
+}
+
 export const useAppStore = create<AppStoreState>((set, get) => ({
   bootstrapped: false,
   loadingMeetings: false,
@@ -173,6 +261,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   activeMeetingId: null,
   activeMeeting: null,
   rawNotes: "",
+  savedRawNotes: "",
+  externalConflict: false,
   enhancedNotes: null,
   anchors: [],
   speakers: [],
@@ -287,6 +377,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
 
+    if (current.externalConflict && current.activeMeetingId !== id) {
+      set({ noticeError: CONFLICT_GUARD_MESSAGE });
+      return;
+    }
+
     if (current.isDirty && current.activeMeetingId) {
       await get().flushRawNotes();
     }
@@ -313,6 +408,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         activeMeetingId: detail.meeting.id,
         activeMeeting: detail.meeting,
         rawNotes: detail.raw_notes,
+        savedRawNotes: detail.raw_notes,
+        externalConflict: false,
         enhancedNotes: detail.enhanced_notes,
         anchors: toAnchorDrafts(detail.anchors),
         speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
@@ -364,6 +461,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           activeMeetingId: deletedActive ? null : state.activeMeetingId,
           activeMeeting: deletedActive ? null : state.activeMeeting,
           rawNotes: deletedActive ? "" : state.rawNotes,
+          savedRawNotes: deletedActive ? "" : state.savedRawNotes,
+          externalConflict: deletedActive ? false : state.externalConflict,
           enhancedNotes: deletedActive ? null : state.enhancedNotes,
           anchors: deletedActive ? [] : state.anchors,
           speakers: deletedActive ? [] : state.speakers,
@@ -405,6 +504,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   flushRawNotes: () => {
     const state = get();
+    if (state.externalConflict) {
+      return Promise.resolve(false);
+    }
     if (!state.activeMeetingId || !state.isDirty) {
       return saveChain;
     }
@@ -417,14 +519,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ saveStatus: "saving", saveError: null });
 
     const run = async (): Promise<boolean> => {
+      const before = get();
+      if (before.activeMeetingId !== meetingId || before.externalConflict) {
+        return false;
+      }
+      const baseRawNotes = before.savedRawNotes;
+
       try {
-        await api.saveRawNotes(meetingId, rawNotes, anchors);
+        await api.saveRawNotes(meetingId, rawNotes, anchors, baseRawNotes);
         set((latest) => {
           if (latest.activeMeetingId !== meetingId) {
             return {};
           }
           const stillLatest = latest.notesVersion === version;
           return {
+            // Advance to the text that was sent, never what may have been typed since.
+            savedRawNotes: rawNotes,
             isDirty: stillLatest ? false : latest.isDirty,
             saveStatus: stillLatest ? "saved" : latest.saveStatus,
             saveError: null,
@@ -433,9 +543,96 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return true;
       } catch (error) {
         const message = formatAppError(error, "Could not save notes").message;
+        const isConflict = isAppError(error) && error.kind === "conflict";
         set((latest) =>
           latest.activeMeetingId === meetingId
-            ? { saveStatus: "error", saveError: message }
+            ? {
+                saveStatus: "error",
+                saveError: message,
+                externalConflict: isConflict ? true : latest.externalConflict,
+                liveAnnouncement: isConflict ? message : latest.liveAnnouncement,
+              }
+            : {},
+        );
+        return false;
+      }
+    };
+
+    const next = saveChain.then(run, run);
+    saveChain = next;
+    return next;
+  },
+
+  reloadActiveMeetingFromDisk: async () => {
+    const meetingId = get().activeMeetingId;
+    if (!meetingId) return;
+    const seq = ++openMeetingSeq;
+    try {
+      const detail = await api.getMeeting(meetingId);
+      if (seq !== openMeetingSeq || get().activeMeetingId !== meetingId) {
+        return;
+      }
+      if (useRecordingStore.getState().meetingId !== meetingId) {
+        useTranscriptStore.getState().setMeetingTranscript(detail.meeting.id, detail.segments);
+      }
+      set((state) => ({
+        meetings: upsertMeeting(state.meetings, detail.meeting),
+        activeMeeting: detail.meeting,
+        rawNotes: detail.raw_notes,
+        savedRawNotes: detail.raw_notes,
+        enhancedNotes: detail.enhanced_notes,
+        anchors: toAnchorDrafts(detail.anchors),
+        speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
+        attendees: Array.isArray(detail.attendees) ? detail.attendees : [],
+        notesVersion: state.notesVersion + 1,
+        isDirty: false,
+        externalConflict: false,
+        saveStatus: "idle",
+        saveError: null,
+        noticeError: null,
+        liveAnnouncement: "Reloaded notes from disk",
+      }));
+    } catch (error) {
+      set({ noticeError: formatAppError(error, "Could not reload notes").message });
+    }
+  },
+
+  keepMyRawNotes: () => {
+    const state = get();
+    if (!state.activeMeetingId) {
+      return Promise.resolve(false);
+    }
+
+    const meetingId = state.activeMeetingId;
+    const rawNotes = state.rawNotes;
+    const anchors = state.anchors;
+    const version = state.notesVersion;
+
+    set({ saveStatus: "saving", saveError: null, noticeError: null });
+
+    const run = async (): Promise<boolean> => {
+      try {
+        await api.saveRawNotes(meetingId, rawNotes, anchors, null);
+        set((latest) => {
+          if (latest.activeMeetingId !== meetingId) {
+            return {};
+          }
+          const stillLatest = latest.notesVersion === version;
+          return {
+            savedRawNotes: rawNotes,
+            externalConflict: false,
+            isDirty: stillLatest ? false : latest.isDirty,
+            saveStatus: stillLatest ? "saved" : latest.saveStatus,
+            saveError: null,
+            liveAnnouncement: "Kept your notes",
+          };
+        });
+        return true;
+      } catch (error) {
+        const message = formatAppError(error, "Could not save notes").message;
+        set((latest) =>
+          latest.activeMeetingId === meetingId
+            ? { saveStatus: "error", saveError: message, noticeError: message }
             : {},
         );
         return false;
@@ -449,6 +646,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   enhanceNotes: async (id, allowCloud = false) => {
     if (get().isEnhancing) return;
+    if (get().externalConflict && get().activeMeetingId === id) {
+      set({ noticeError: CONFLICT_GUARD_MESSAGE });
+      return;
+    }
     if (get().activeMeetingId === id && get().isDirty) {
       const saved = await get().flushRawNotes();
       if (!saved) return;
@@ -495,6 +696,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   startRecording: async (title = null, eventId = null) => {
     if (get().isRecordingActionPending) return;
+    if (get().externalConflict) {
+      set({ noticeError: CONFLICT_GUARD_MESSAGE });
+      return;
+    }
     set({ isRecordingActionPending: true, noticeError: null });
 
     try {
@@ -502,78 +707,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         await get().flushRawNotes();
       }
       const meeting = await api.startRecording(title, eventId);
-      useAgendaStore.getState().closeBrief();
-      if (eventId) useAgendaStore.getState().dismissReadyBrief(eventId);
-      void useMemoryStore.getState().loadMeetingCommitments(meeting.id);
-      useRecordingStore.getState().applyRecordingState({ meeting_id: meeting.id, elapsed_ms: 0 });
-      useTranscriptStore.getState().clearSttStatus();
-      useTranscriptStore.getState().setMeetingTranscript(meeting.id, []);
-      set((state) => ({
-        isRecordingActionPending: false,
-        meetings: upsertMeeting(state.meetings, meeting),
-        activeMeetingId: meeting.id,
-        activeMeeting: meeting,
-        rawNotes: "",
-        enhancedNotes: null,
-        anchors: [],
-        speakers: [],
-        attendees: [],
-        isDirty: false,
-        saveStatus: "idle",
-        speakerError: null,
-        activeTab: "notes",
-        permissionDialog: null,
-        liveAnnouncement: "Recording started",
-      }));
-
-      if (eventId) {
-        // Populate calendar attendees without touching any notes the user starts typing.
-        void api
-          .getMeeting(meeting.id)
-          .then((detail) => {
-            if (get().activeMeetingId === meeting.id) {
-              set({
-                attendees: Array.isArray(detail.attendees) ? detail.attendees : [],
-                speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
-              });
-            }
-          })
-          .catch(() => {
-            // Non-fatal: recording is already running.
-          });
-      }
+      openStartedMeeting(meeting, eventId, set, get, eventId !== null);
     } catch (error) {
-      if (isAppError(error) && error.kind === "microphone_denied") {
-        set({
-          isRecordingActionPending: false,
-          permissionDialog: {
-            missing: ["microphone"],
-            message: error.message || "Microphone access is required to record your voice.",
-          },
-        });
-        return;
-      }
-      if (isAppError(error) && error.kind === "system_audio_denied") {
-        set({
-          isRecordingActionPending: false,
-          permissionDialog: {
-            missing: ["system_audio"],
-            message: error.message || "System audio access is required to capture other participants.",
-          },
-        });
-        return;
-      }
-      if (isAppError(error) && error.kind === "vault_missing") {
-        set({
-          isRecordingActionPending: false,
-          noticeError: formatAppError(error, "Could not start recording").message,
-        });
-        return;
-      }
-      set({
-        isRecordingActionPending: false,
-        noticeError: formatAppError(error, "Could not start recording").message,
-      });
+      set(recordingErrorState(error));
     }
   },
 
@@ -598,6 +734,141 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         isRecordingActionPending: false,
         noticeError: formatAppError(error, "Could not stop recording").message,
       });
+    }
+  },
+
+  handleOutsideRecording: async (payload) => {
+    if (payload.error) {
+      set(recordingErrorState(payload.error));
+      return;
+    }
+
+    if (payload.recording && payload.meeting) {
+      const started = payload.meeting;
+      if (get().activeMeetingId && get().isDirty) {
+        await get().flushRawNotes();
+      }
+      if (get().externalConflict && get().activeMeetingId !== started.id) {
+        set((state) => ({
+          meetings: upsertMeeting(state.meetings, started),
+          noticeError: CONFLICT_GUARD_MESSAGE,
+        }));
+        return;
+      }
+      openStartedMeeting(started, null, set, get, true);
+      return;
+    }
+
+    // Stopped outside the window.
+    useCopilotStore.getState().clearSuggestions();
+    if (payload.meeting) {
+      const stopped = payload.meeting;
+      set((state) => ({
+        meetings: upsertMeeting(state.meetings, stopped),
+        activeMeeting: state.activeMeetingId === stopped.id ? stopped : state.activeMeeting,
+        liveAnnouncement: "Recording stopped",
+      }));
+    } else {
+      set({ liveAnnouncement: "Recording stopped" });
+    }
+    await get().refreshMeetings();
+    const openId = get().activeMeetingId;
+    if (openId && (!payload.meeting || payload.meeting.id === openId)) {
+      const openSeq = openMeetingSeq;
+      try {
+        const detail = await api.getMeeting(openId);
+        if (openSeq !== openMeetingSeq || get().activeMeetingId !== openId) return;
+        set((state) => ({
+          meetings: upsertMeeting(state.meetings, detail.meeting),
+          activeMeeting: detail.meeting,
+          speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
+          attendees: Array.isArray(detail.attendees) ? detail.attendees : [],
+        }));
+      } catch {
+        // Keep existing view if refresh fails.
+      }
+    }
+  },
+
+  handleVaultMeetingUpdated: async (payload) => {
+    set((state) => ({
+      meetings: upsertMeeting(state.meetings, payload.meeting),
+    }));
+
+    if (get().activeMeetingId !== payload.meeting_id) {
+      return;
+    }
+
+    if (payload.change === "missing") {
+      set({
+        noticeError: "This meeting's file was moved or deleted outside the app.",
+      });
+      return;
+    }
+
+    if (payload.title_changed) {
+      set((state) =>
+        state.activeMeetingId === payload.meeting_id
+          ? { activeMeeting: payload.meeting }
+          : {},
+      );
+    }
+
+    const rawDirty = payload.raw_changed && get().isDirty;
+    if (rawDirty) {
+      set({
+        externalConflict: true,
+        liveAnnouncement: "This meeting's notes were changed in another app.",
+      });
+    }
+
+    const needReread = payload.enhanced_changed || (payload.raw_changed && !rawDirty);
+    if (!needReread) {
+      return;
+    }
+
+    const seq = ++vaultSyncSeq;
+    const openSeq = openMeetingSeq;
+    try {
+      const detail = await api.getMeeting(payload.meeting_id);
+      if (
+        seq !== vaultSyncSeq ||
+        openSeq !== openMeetingSeq ||
+        get().activeMeetingId !== payload.meeting_id
+      ) {
+        return;
+      }
+
+      set((latest) => {
+        if (latest.activeMeetingId !== payload.meeting_id) {
+          return {};
+        }
+        const next: Partial<AppStoreState> = {
+          meetings: upsertMeeting(latest.meetings, detail.meeting),
+        };
+        if (payload.title_changed) {
+          next.activeMeeting = detail.meeting;
+        }
+        if (payload.enhanced_changed) {
+          next.enhancedNotes = detail.enhanced_notes;
+        }
+        if (payload.raw_changed) {
+          // Re-check dirtiness after the async read so edits typed in the meantime survive.
+          if (latest.isDirty || latest.externalConflict) {
+            next.externalConflict = true;
+            next.liveAnnouncement = "This meeting's notes were changed in another app.";
+          } else {
+            next.rawNotes = detail.raw_notes;
+            next.savedRawNotes = detail.raw_notes;
+            next.anchors = toAnchorDrafts(detail.anchors);
+            next.saveStatus = "idle";
+            next.saveError = null;
+          }
+        }
+        return next;
+      });
+    } catch {
+      // Keep the existing view if the re-read fails.
     }
   },
 
@@ -947,6 +1218,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     openMeetingSeq = 0;
     insightsSeq = 0;
     knownSpeakersSeq = 0;
+    vaultSyncSeq = 0;
     useRecordingStore.getState().reset();
     useTranscriptStore.getState().clear();
     usePlayerStore.getState().clearRequest();
@@ -967,6 +1239,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       activeMeetingId: null,
       activeMeeting: null,
       rawNotes: "",
+      savedRawNotes: "",
+      externalConflict: false,
       enhancedNotes: null,
       anchors: [],
       speakers: [],

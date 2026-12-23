@@ -5,12 +5,13 @@ export const AUTOSAVE_DELAY_MS = 500;
 
 export function useAutosave(): void {
   const isDirty = useAppStore((s) => s.isDirty);
+  const externalConflict = useAppStore((s) => s.externalConflict);
   const notesVersion = useAppStore((s) => s.notesVersion);
   const activeMeetingId = useAppStore((s) => s.activeMeetingId);
   const flushRawNotes = useAppStore((s) => s.flushRawNotes);
 
   useEffect(() => {
-    if (!isDirty || !activeMeetingId) {
+    if (!isDirty || !activeMeetingId || externalConflict) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -19,5 +20,5 @@ export function useAutosave(): void {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [isDirty, notesVersion, activeMeetingId, flushRawNotes]);
+  }, [isDirty, externalConflict, notesVersion, activeMeetingId, flushRawNotes]);
 }
