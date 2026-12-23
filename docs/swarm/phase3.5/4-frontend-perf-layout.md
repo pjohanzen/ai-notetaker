@@ -24,7 +24,7 @@ tests mock `invoke` the way the existing tests do.
 Everything in the Phase 2 table (`docs/swarm/phase2/5-phase2-ui.md`) and the Phase 3 table
 (`docs/swarm/phase3/5-phase3-ui.md`) still holds. These lines are for what Phase 3.5 adds.
 
-Read 2026-12-24 from the app's 37 components in `src/components` (one app, one flat folder). No
+Read 2026-12-24 from the app's 30 components in `src/components` (one app, one flat folder). No
 single page is the reference; each line names the region it follows.
 
 - [ ] **An app-wide notice** is one more line in `InlineStatusBar`, under the top bar: a `div` in
@@ -73,7 +73,7 @@ single page is the reference; each line names the region it follows.
   Counts: 3 of 3 copy buttons (`RecipesTab`, `SettingsIntegrationsTab` ×2). The copy goes through
   `api.copyNote`, not `copyToClipboard`, because only the backend can put HTML on the pasteboard.
 - [ ] **Narrow widths** use one breakpoint, Tailwind's default `lg` (64rem). `styles.css` does not
-      override it, and no component uses a breakpoint today (0 of 37). That makes it a level-7
+      override it, and no component uses a breakpoint today (0 of 30). That makes it a level-7
       choice: the window's `minWidth` is 820 and its default width 1180. Below `lg`:
   - sidebar `w-52 lg:w-60`;
   - Memory and Co-Pilot `w-64 lg:w-80`;
@@ -94,7 +94,7 @@ single page is the reference; each line names the region it follows.
   - a tab panel: the same `flex min-h-0 flex-1` holder, empty;
   - a dialog: `null`.
 
-  No spinners and no "Loading…" flash. Spinners: 0 in 37 files. Colours and dark mode come only
+  No spinners and no "Loading…" flash. Spinners: 0 in 30 files. Colours and dark mode come only
   from the tokens (`dark:` variants: 0 in the project).
 - [ ] **Not copied:**
   - `InlineStatusBar`'s hand-written "Open Settings" classes: use `SMALL_BUTTON`;

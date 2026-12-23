@@ -90,13 +90,14 @@ pub(crate) fn upsert_notes_fts_tx(
 }
 
 /// Refreshes `notes_fts` if the row is missing or differs from what is currently on disk.
+/// Whether the index held anything else.
 pub(crate) fn refresh_notes_fts_if_changed(
     conn: &Connection,
     meeting_id: &str,
     title: &str,
     raw_notes: &str,
     enhanced_notes: Option<&str>,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     let enhanced = enhanced_notes.unwrap_or("");
     let existing: Option<(String, String, String)> = conn
         .prepare_cached(
@@ -117,7 +118,7 @@ pub(crate) fn refresh_notes_fts_if_changed(
     if needs_update {
         upsert_notes_fts(conn, meeting_id, title, raw_notes, enhanced_notes)?;
     }
-    Ok(())
+    Ok(needs_update)
 }
 
 struct RankedHit {

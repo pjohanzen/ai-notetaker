@@ -1212,3 +1212,62 @@ fn default_db_path_is_the_tauri_data_folder() {
         path.ends_with("Library/Application Support/com.ainotetaker.desktop/notetaker.sqlite3")
     );
 }
+
+/// The audio purge at startup runs before the watcher looks at the vault, so it must not hide what
+/// was edited while the app was closed.
+#[test]
+fn a_metadata_write_keeps_an_outside_edit_and_is_not_taken_for_ours() {
+    let env = TestEnv::new();
+    let meeting = env
+        .store
+        .create_meeting(Some("Weekly"), MeetingStatus::Processing)
+        .unwrap();
+    env.store
+        .save_raw_notes(&meeting.id, "- as saved here", &[])
+        .unwrap();
+    let path = Path::new(&meeting.vault_path);
+    let edited = fs::read_to_string(path)
+        .unwrap()
+        .replace("title: Weekly", "title: Weekly with finance")
+        .replace("- as saved here", "- as edited elsewhere");
+    fs::write(path, &edited).unwrap();
+
+    env.store
+        .set_status(&meeting.id, MeetingStatus::Ready)
+        .unwrap();
+
+    let doc = vault::read_doc(path).unwrap();
+    assert_eq!(doc.frontmatter_str("title"), Some("Weekly with finance"));
+    assert_eq!(doc.frontmatter_str("status"), Some("ready"));
+    assert_eq!(doc.raw_notes, "- as edited elsewhere");
+
+    // A rename here is the user's own choice and wins.
+    env.store.rename_meeting(&meeting.id, "Finance").unwrap();
+    let doc = vault::read_doc(path).unwrap();
+    assert_eq!(doc.frontmatter_str("title"), Some("Finance"));
+}
+
+#[test]
+fn opening_a_meeting_says_whether_it_took_in_an_outside_edit() {
+    let env = TestEnv::new();
+    let meeting = env
+        .store
+        .create_meeting(Some("Weekly"), MeetingStatus::Ready)
+        .unwrap();
+    // Windows line endings are stored as the file holds them, so our own save is no edit.
+    env.store
+        .save_raw_notes(&meeting.id, "- one\r\n- two", &[])
+        .unwrap();
+    env.store
+        .save_enhanced_notes(&meeting.id, "# Notes\r\n- three")
+        .unwrap();
+    let (detail, edited) = env.store.open_meeting(&meeting.id).unwrap();
+    assert_eq!(detail.raw_notes, "- one\n- two");
+    assert!(!edited);
+
+    let path = Path::new(&meeting.vault_path);
+    let text = fs::read_to_string(path).unwrap().replace("- two", "- 2");
+    fs::write(path, text).unwrap();
+    assert!(env.store.open_meeting(&meeting.id).unwrap().1);
+    assert!(!env.store.open_meeting(&meeting.id).unwrap().1);
+}

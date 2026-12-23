@@ -218,11 +218,17 @@ impl Store {
 
     /// Note text is read from the `.md` file, so edits made in other apps show up.
     pub fn meeting(&self, id: &str) -> AppResult<MeetingDetail> {
+        self.open_meeting(id).map(|(detail, _)| detail)
+    }
+
+    /// As `meeting`, and whether that brought an outside edit into the index. The watcher then
+    /// finds nothing left to report, so the caller sees to what follows an outside edit.
+    pub fn open_meeting(&self, id: &str) -> AppResult<(MeetingDetail, bool)> {
         let conn = self.lock_conn();
         let meeting = db::get_meeting(&conn, id)?;
         let doc = vault::read_doc(Path::new(&meeting.vault_path))?;
 
-        search::refresh_notes_fts_if_changed(
+        let edited_outside = search::refresh_notes_fts_if_changed(
             &conn,
             &meeting.id,
             &meeting.title,
@@ -235,7 +241,7 @@ impl Store {
         let speakers = people::list_meeting_speakers(&conn, &meeting.id)?;
         let attendees = people::list_attendees(&conn, &meeting.id)?;
 
-        Ok(MeetingDetail {
+        let detail = MeetingDetail {
             meeting,
             raw_notes: doc.raw_notes,
             enhanced_notes: doc.enhanced_notes,
@@ -243,7 +249,8 @@ impl Store {
             anchors,
             speakers,
             attendees,
-        })
+        };
+        Ok((detail, edited_outside))
     }
 
     /// Changes the title only; the file keeps its name so links to it survive.
@@ -259,7 +266,7 @@ impl Store {
         let doc = vault::read_doc(path)?;
 
         meeting.title = trimmed.to_string();
-        vault::sync_frontmatter_file(path, &meeting)?;
+        vault::rename_in_file(path, &meeting)?;
         db::update_meeting_metadata(&conn, &meeting)?;
         search::upsert_notes_fts(
             &conn,
@@ -326,6 +333,8 @@ impl Store {
         base: Option<&str>,
     ) -> AppResult<()> {
         db::validate_anchors(anchors)?;
+        // As the file will hold it, so the index and the file always compare equal.
+        let raw_notes = &raw_notes.replace("\r\n", "\n");
 
         let mut conn = self.lock_conn();
         let meeting = db::get_meeting(&conn, id)?;
@@ -341,7 +350,7 @@ impl Store {
 
         doc.sync_metadata(&meeting);
         doc.set_raw_notes(raw_notes);
-        vault::write_doc(path, &doc)?;
+        vault::write_doc(path, &doc, &meeting)?;
 
         let tx = conn.transaction().map_err(db::storage_err)?;
         db::replace_anchors_tx(&tx, id, anchors)?;
@@ -358,6 +367,7 @@ impl Store {
 
     /// Replaces the enhanced notes. Never touches raw notes or anchors.
     pub fn save_enhanced_notes(&self, id: &str, enhanced_notes: &str) -> AppResult<()> {
+        let enhanced_notes = &enhanced_notes.replace("\r\n", "\n");
         let conn = self.lock_conn();
         let meeting = db::get_meeting(&conn, id)?;
         let path = Path::new(&meeting.vault_path);
@@ -365,7 +375,7 @@ impl Store {
 
         doc.sync_metadata(&meeting);
         doc.set_enhanced_notes(enhanced_notes);
-        vault::write_doc(path, &doc)?;
+        vault::write_doc(path, &doc, &meeting)?;
 
         search::upsert_notes_fts(
             &conn,

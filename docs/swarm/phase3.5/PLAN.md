@@ -213,7 +213,8 @@ and 600 ms stays inside the 500 to 800 ms the brief asks for.
 - **Close to the menu bar would quit the app.** Tauri 2.13's JS `onCloseRequested` wrapper calls
   `destroy()` whenever the handler does not call `preventDefault()`, after Rust has already hidden
   the window. W4 must call `preventDefault()` whenever keep-running is on, and leave the hiding to
-  Rust (brief section 8). QA-1 checks it in the real app.
+  Rust (brief section 8). QA-2 tests the handler with a mocked window; Opus closes the window of
+  the real app in the final check.
 - **The save base is exact.** `wrap_section` writes `START\n{text}\nEND` and `find_section` strips
   exactly one newline on each side; CRLF is normalized on write and on compare. So the raw notes
   the UI last saved or loaded equal the file's raw section, and the conflict check gives no false

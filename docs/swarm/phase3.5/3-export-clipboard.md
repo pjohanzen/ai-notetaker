@@ -61,9 +61,10 @@ Read-only, and what you use from them:
   whole stem sanitized once more with `safe_file_stem`. Open the Save panel with the
   dialog plugin's `blocking_save_file()` inside `commands::blocking` (it blocks its thread until the
   panel closes, so never on the main thread and never holding the Store lock), with that file name
-  and a `Markdown` filter for `md`. Cancelled: `Ok(None)`. Otherwise write the file (a temporary
-  file in the same folder, then a rename) and return its file name. The web view never names a
-  path.
+  and a `Markdown` filter for `md`. Cancelled: `Ok(None)`. Otherwise write straight to that path
+  and return its file name. No temporary file beside it: the panel grants that one path, and a
+  second file in Documents or Desktop could raise a folder permission prompt. The web view never
+  names a path.
 
 ## Tests (required)
 

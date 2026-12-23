@@ -165,8 +165,16 @@ pub fn list_meetings(state: State<'_, AppState>) -> AppResult<Vec<Meeting>> {
 }
 
 #[tauri::command(async)]
-pub fn get_meeting(state: State<'_, AppState>, id: String) -> AppResult<MeetingDetail> {
-    state.store.meeting(&id)
+pub fn get_meeting(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<MeetingDetail> {
+    let (detail, edited_outside) = state.store.open_meeting(&id)?;
+    if edited_outside {
+        insights::notes_edited_outside(&app, id, detail.meeting.local_only);
+    }
+    Ok(detail)
 }
 
 #[tauri::command(async)]

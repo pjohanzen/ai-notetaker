@@ -224,9 +224,12 @@ never moves.
 
 **The vault watcher takes in outside edits, and never our own.** FSEvents through `notify` 8,
 with our own debounce (600 ms of quiet, at most 2 s): `notify-debouncer-mini` would put
-`tempfile` in the release build. Every write in `storage/vault.rs` first records the file's
-canonical path and the hash of its bytes, and a file that hashes to something we wrote in the
-last 10 s is ours. A meeting is found by its frontmatter `id`, then its path; only the title and
+`tempfile` in the release build. A write in `storage/vault.rs` that also updates the index first
+records the file's canonical path and the hash of its bytes, and a file that hashes to something
+we wrote in the last 10 s is ours. A write that only changes metadata (status, duration, audio)
+is not recorded: it carries the notes back as it found them, possibly with an outside edit the
+index has not seen, so the watcher compares it and normally finds nothing. Such a write also keeps
+the title it finds in the file. A meeting is found by its frontmatter `id`, then its path; only the title and
 the two note sections are taken from a file, never status, duration, recording path or expiry.
 A file without complete frontmatter or its markers is left alone, a deleted one is reported and
 nothing is deleted, and a symlink is never followed. `notes_fts` is updated in the same call, so

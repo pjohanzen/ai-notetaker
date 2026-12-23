@@ -66,7 +66,10 @@ objc2-event-kit = { version = "0.3.2", default-features = false, features = ["st
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime"] }
 # export-clipboard (pasteboard) and tray-detection (the name of the app using the mic). Already
 # compiled for the web view; this only names the headers.
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSRunningApplication", "libc"] }
+# tray-detection: the serial queue for Core Audio listener blocks. Already built for
+# `objc2-core-audio`.
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 # vault-watcher. FSEvents only; the debounce is our own (notify-debouncer-mini would add tempfile).
 notify = { version = "8.2.2", default-features = false, features = ["macos_fsevent"] }
 # tray-detection. Carbon RegisterEventHotKey: no Accessibility permission. Media keys, which

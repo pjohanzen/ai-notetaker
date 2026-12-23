@@ -200,7 +200,16 @@ pub(crate) fn read_doc(path: &Path) -> AppResult<VaultDoc> {
 }
 
 /// Updates only the known frontmatter keys, leaving the body byte-for-byte intact.
+/// Keeps the file's own title: one that differs from the row was edited in another app, and the
+/// watcher takes it in. Only `rename_in_file` changes it.
 pub(crate) fn sync_frontmatter_file(path: &Path, meeting: &Meeting) -> AppResult<()> {
+    edit_frontmatter(path, |frontmatter| {
+        apply_metadata_keeping_title(frontmatter, meeting)
+    })
+}
+
+/// As `sync_frontmatter_file`, and writes the row's title: the user renamed the meeting here.
+pub(crate) fn rename_in_file(path: &Path, meeting: &Meeting) -> AppResult<()> {
     edit_frontmatter(path, |frontmatter| apply_metadata(frontmatter, meeting))
 }
 
@@ -230,6 +239,9 @@ pub(crate) fn sync_people_file(
     })
 }
 
+/// Not recorded as our own write. The body goes back as it was read, which may hold an outside
+/// edit the index does not have yet, so the watcher has to compare the file with the index. When
+/// only metadata changed it finds nothing to report.
 fn edit_frontmatter(path: &Path, edit: impl FnOnce(&mut Mapping)) -> AppResult<()> {
     let raw = match fs::read_to_string(path) {
         Ok(content) => content,
@@ -250,15 +262,19 @@ fn edit_frontmatter(path: &Path, edit: impl FnOnce(&mut Mapping)) -> AppResult<(
     let (mut frontmatter, body_part, _) = split_frontmatter(&normalized, path)?;
     edit(&mut frontmatter);
     let rendered = format!("{}{}", render_frontmatter(&frontmatter)?, body_part);
-    write_atomic(path, rendered.as_bytes())
+    write_atomic(path, rendered.as_bytes(), false)
 }
 
-pub(crate) fn write_doc(path: &Path, doc: &VaultDoc) -> AppResult<()> {
+/// Writes a document whose notes the caller also puts in the index, so the watcher can skip it,
+/// unless the file holds a title the row does not have yet.
+pub(crate) fn write_doc(path: &Path, doc: &VaultDoc, meeting: &Meeting) -> AppResult<()> {
     let rendered = doc.render()?;
-    write_atomic(path, rendered.as_bytes())
+    let indexed = file_title(&doc.frontmatter).is_none_or(|title| title == meeting.title);
+    write_atomic(path, rendered.as_bytes(), indexed)
 }
 
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
+/// `ours`: everything in `bytes` is, or is about to be, in the index. The watcher then skips it.
+fn write_atomic(path: &Path, bytes: &[u8], ours: bool) -> AppResult<()> {
     let parent = path.parent().ok_or_else(|| {
         AppError::Storage(format!(
             "Meeting file has no parent folder: {}",
@@ -292,7 +308,9 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
     }
 
     // Before the rename makes it visible, so the watcher never mistakes it for another app's.
-    crate::watcher::note_self_write(path, bytes);
+    if ours {
+        crate::watcher::note_self_write(path, bytes);
+    }
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(AppError::Storage(format!(
@@ -334,7 +352,7 @@ impl VaultDoc {
     }
 
     pub(crate) fn sync_metadata(&mut self, meeting: &Meeting) {
-        apply_metadata(&mut self.frontmatter, meeting);
+        apply_metadata_keeping_title(&mut self.frontmatter, meeting);
     }
 
     pub(crate) fn set_raw_notes(&mut self, raw_notes: &str) {
@@ -407,6 +425,23 @@ impl VaultDoc {
         };
 
         Ok(format!("{fm}{body}"))
+    }
+}
+
+/// The title written in the file, when it has one.
+fn file_title(frontmatter: &Mapping) -> Option<&str> {
+    frontmatter
+        .get(Value::String("title".into()))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+}
+
+fn apply_metadata_keeping_title(frontmatter: &mut Mapping, meeting: &Meeting) {
+    let title = file_title(frontmatter).map(str::to_owned);
+    apply_metadata(frontmatter, meeting);
+    if let Some(title) = title {
+        set_key(frontmatter, "title", Value::String(title));
     }
 }
 
