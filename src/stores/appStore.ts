@@ -583,7 +583,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({
         confirmDialog: {
           title: "Leave without saving?",
-          body: `Your latest notes could not be saved. ${saveError ?? ""} Leaving drops what you typed since the last save.`,
+          body: `Your latest notes could not be saved. Leaving drops what you typed since the last save. ${saveError ?? ""}`.trim(),
           confirmLabel: "Leave without saving",
           destructive: true,
           onConfirm: async () => {
