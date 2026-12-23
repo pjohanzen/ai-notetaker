@@ -21,7 +21,7 @@ export function EnhancedNotes() {
 
   if (!enhancedNotes) {
     return (
-      <div className="flex flex-1 flex-col items-start justify-center px-16 py-10">
+      <div className="flex flex-1 flex-col items-start justify-center px-6 py-10 lg:px-16">
         <h2 className="font-notes text-[18px] leading-6 text-ink">No enhanced notes yet</h2>
         <p className="mt-1.5 max-w-md text-sm text-muted">
           Enhancing turns your raw notes and transcript into a structured summary with timestamp
@@ -64,7 +64,7 @@ export function EnhancedNotes() {
 
   return (
     <div
-      className="min-h-0 flex-1 overflow-y-auto px-16 py-5"
+      className="min-h-0 flex-1 overflow-y-auto px-6 py-5 lg:px-16"
       onClick={handleClick}
     >
       <article

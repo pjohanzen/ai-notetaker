@@ -114,7 +114,7 @@ export function TranscriptRail() {
   return (
     <aside
       aria-label="Transcript"
-      className="relative flex h-full w-72 shrink-0 flex-col border-l border-line bg-rail"
+      className="relative flex h-full w-64 shrink-0 flex-col border-l border-line bg-rail lg:w-72"
     >
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-3">
         <h2 className="text-xs font-medium text-muted">Transcript</h2>

@@ -125,7 +125,7 @@ export function AppShell() {
                   role="tablist"
                   aria-label="Note views"
                   onKeyDown={handleTabKeyDown}
-                  className="flex h-9 shrink-0 items-center gap-4 overflow-x-auto border-b border-line px-4 pl-[68px]"
+                  className="flex h-9 shrink-0 items-center gap-3 overflow-x-auto border-b border-line pr-4 pl-6 lg:gap-4 lg:pl-17"
                 >
                   <button
                     type="button"

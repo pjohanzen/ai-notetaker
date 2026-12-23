@@ -289,7 +289,7 @@ export function RecipesTab() {
   };
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-16 py-5">
+    <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 lg:px-16">
       <div className="max-w-2xl space-y-6">
         <section className="space-y-2">
           <div className="flex flex-wrap items-end gap-2">

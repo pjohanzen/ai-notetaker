@@ -50,7 +50,7 @@ export function RailFallback({ title }: { title: string }) {
   return (
     <aside
       aria-label={title}
-      className="flex h-full w-80 shrink-0 flex-col border-l border-line bg-rail"
+      className="flex h-full w-64 shrink-0 flex-col border-l border-line bg-rail lg:w-80"
     >
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-3">
         <h2 className="text-xs font-medium text-muted">{title}</h2>
