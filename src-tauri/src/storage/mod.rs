@@ -49,6 +49,20 @@ pub fn safe_file_stem(title: &str) -> String {
     vault::sanitize_filename_title(title)
 }
 
+fn read_detail(conn: &Connection, id: &str) -> AppResult<MeetingDetail> {
+    let meeting = db::get_meeting(conn, id)?;
+    let doc = vault::read_doc(Path::new(&meeting.vault_path))?;
+    Ok(MeetingDetail {
+        segments: db::list_segments(conn, &meeting.id)?,
+        anchors: db::list_anchors(conn, &meeting.id)?,
+        speakers: people::list_meeting_speakers(conn, &meeting.id)?,
+        attendees: people::list_attendees(conn, &meeting.id)?,
+        raw_notes: doc.raw_notes,
+        enhanced_notes: doc.enhanced_notes,
+        meeting,
+    })
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
     audio_dir: PathBuf,
@@ -218,40 +232,25 @@ impl Store {
         db::list_meetings(&conn)
     }
 
-    /// Note text is read from the `.md` file, so edits made in other apps show up.
+    /// Note text is read from the `.md` file, so edits made in other apps show up. Never changes
+    /// the index: an outside edit it reads stays there for the watcher to take in and report.
     pub fn meeting(&self, id: &str) -> AppResult<MeetingDetail> {
-        self.open_meeting(id).map(|(detail, _)| detail)
+        read_detail(&self.lock_conn(), id)
     }
 
-    /// As `meeting`, and whether that brought an outside edit into the index. The watcher then
-    /// finds nothing left to report, so the caller sees to what follows an outside edit.
+    /// As `meeting`, for the window, which shows what it gets: an outside edit goes into the
+    /// index at once. Returns whether there was one. The watcher then finds nothing left to
+    /// report, so the caller sees to what follows an outside edit.
     pub fn open_meeting(&self, id: &str) -> AppResult<(MeetingDetail, bool)> {
         let conn = self.lock_conn();
-        let meeting = db::get_meeting(&conn, id)?;
-        let doc = vault::read_doc(Path::new(&meeting.vault_path))?;
-
+        let detail = read_detail(&conn, id)?;
         let edited_outside = search::refresh_notes_fts_if_changed(
             &conn,
-            &meeting.id,
-            &meeting.title,
-            &doc.raw_notes,
-            doc.enhanced_notes.as_deref(),
+            &detail.meeting.id,
+            &detail.meeting.title,
+            &detail.raw_notes,
+            detail.enhanced_notes.as_deref(),
         )?;
-
-        let segments = db::list_segments(&conn, &meeting.id)?;
-        let anchors = db::list_anchors(&conn, &meeting.id)?;
-        let speakers = people::list_meeting_speakers(&conn, &meeting.id)?;
-        let attendees = people::list_attendees(&conn, &meeting.id)?;
-
-        let detail = MeetingDetail {
-            meeting,
-            raw_notes: doc.raw_notes,
-            enhanced_notes: doc.enhanced_notes,
-            segments,
-            anchors,
-            speakers,
-            attendees,
-        };
         Ok((detail, edited_outside))
     }
 

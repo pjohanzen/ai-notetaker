@@ -784,14 +784,14 @@ fn search_ranks_title_first_handles_hostile_input_refreshes_and_cleans_on_delete
             .all(|h| h.start_ms.is_some())
     );
 
-    // Editing file on disk refreshes notes_fts when meeting() opens it.
+    // Editing file on disk refreshes notes_fts when open_meeting() opens it.
     let body_path = Path::new(&m_body.vault_path);
     let updated_disk = fs::read_to_string(body_path)
         .unwrap()
         .replace("allocation", "zephyrmarker");
     fs::write(body_path, updated_disk).unwrap();
     assert!(env.store.search("zephyrmarker", 10).unwrap().is_empty());
-    let _ = env.store.meeting(&m_body.id).unwrap();
+    let _ = env.store.open_meeting(&m_body.id).unwrap();
     let refreshed_hits = env.store.search("zephyrmarker", 10).unwrap();
     assert_eq!(refreshed_hits.len(), 1);
     assert_eq!(refreshed_hits[0].meeting_id, m_body.id);
@@ -1268,6 +1268,11 @@ fn opening_a_meeting_says_whether_it_took_in_an_outside_edit() {
     let path = Path::new(&meeting.vault_path);
     let text = fs::read_to_string(path).unwrap().replace("- two", "- 2");
     fs::write(path, text).unwrap();
+    // A read for a copy, a recipe or a webhook sees the edit and leaves reporting it to others.
+    assert_eq!(
+        env.store.meeting(&meeting.id).unwrap().raw_notes,
+        "- one\n- 2"
+    );
     assert!(env.store.open_meeting(&meeting.id).unwrap().1);
     assert!(!env.store.open_meeting(&meeting.id).unwrap().1);
 }
