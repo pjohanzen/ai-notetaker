@@ -66,7 +66,9 @@ there means the orchestrator is limited too, and the thread pauses until it resu
 | 0c Wave 0 baseline | COMPLETED | `02b9be2` | Contracts, ipc.ts, 4 settings keys, stubs, wiring, conflict-checked raw save, tray images, 3 briefs. 232 Rust tests, 71 Vitest, clippy and tsc clean |
 | 1 W1 tray-detection, W2 vault-watcher, W3 export-clipboard | IN PROGRESS | — | Started 02:10 PST on Neon, stopped on its quota at 02:14 to 02:16, moved twice more by 02:49 as quotas ran out (see the log) |
 | 1b Storage fix (Opus) | COMPLETED | `915bd13` | Found while reviewing W2: metadata writes hid outside edits from the watcher and overwrote outside titles. 234 Rust tests |
-| Gate 1 merge and wiring | PLANNED | — | |
+| Gate 1, W3 merge | COMPLETED | `d63bee5` | 262 tests on the branch, 264 on `main`, clippy, fmt, tsc clean, 71 Vitest. Opus changed three things in review: emptied parentheses go with their citations, an unused switch removed, one shared file name limit |
+| 1c Storage fix (Opus) | COMPLETED | `f19abb4` | Found while reviewing W3: a copy, recipe or webhook read took an outside edit into the index silently, so memory and the open window missed it. Internal reads no longer change the index |
+| Gate 1, W2 and W1 merges, wiring | PLANNED | — | |
 | 2 W4 frontend-perf-layout | PLANNED | — | |
 | Gate 2 merge | PLANNED | — | |
 | 3 QA-1 backend, QA-2 frontend visual | PLANNED | — | |
@@ -79,7 +81,7 @@ there means the orchestrator is limited too, and the thread pauses until it resu
 | Plan challenger (read-only) | t3-09034178 worktree | no commits | COMPLETED |
 | W1 tray-detection | delegate-task ae5624c5 | `t3/phase3-5-tray-detection` (t3-c925d1c3), fast-forwarded to `915bd13` | RUNNING on Claude Opus 5.5 (Claude provider) |
 | W2 vault-watcher | delegate-task d4ac9e0a | `t3/vault-watcher` (t3-5e6a4a28), fast-forwarded to `915bd13` | RUNNING on Claude Opus 5.5 (Claude provider) |
-| W3 export-clipboard | delegate-task 7530bdfb | `t3/phase3-5-export-clipboard` (t3-374c5582), from `02b9be2` | RUNNING on Claude Sonnet 5.6 (Claude provider) |
+| W3 export-clipboard | delegate-task 7530bdfb | `t3/phase3-5-export-clipboard` (t3-374c5582), from `02b9be2` | COMPLETED on Claude Sonnet 5.6 (Claude provider), 3 commits to `6e567ab`, merged |
 
 ## Open QA findings
 
@@ -94,9 +96,9 @@ None yet.
 
 ## Next step
 
-1. W1, W2 and W3 are running. Do not poll. When one stops on a quota, look at its diff and move it
+1. W1, W2 and W4 are running; W3 is merged. Do not poll. When one stops on a quota, look at its diff and move it
    on under "Model routing".
-2. Gate 1: review each diff, merge in order W2, W3, W1, remove the `#[allow(dead_code…)]` marks
+2. Gate 1: review each diff, merge in order W2, W1, remove the `#[allow(dead_code…)]` marks
    (agenda.rs, commands.rs, vault.rs), wire what is left, full checks, commit, update this file.
-3. W4 (`docs/swarm/phase3.5/4-frontend-perf-layout.md`) after Gate 1, then QA-1 and QA-2, each on
-   a model that did not write what it checks.
+3. Gate 2: review and merge W4, then QA-1 and QA-2, each on a model that did not write what it
+   checks.
