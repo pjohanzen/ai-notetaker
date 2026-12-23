@@ -251,6 +251,9 @@ impl Store {
             &detail.raw_notes,
             detail.enhanced_notes.as_deref(),
         )?;
+        if edited_outside {
+            crate::watcher::forget_self_writes(Path::new(&detail.meeting.vault_path));
+        }
         Ok((detail, edited_outside))
     }
 
