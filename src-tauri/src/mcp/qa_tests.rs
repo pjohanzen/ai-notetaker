@@ -13,8 +13,10 @@ use tempfile::TempDir;
 
 use crate::{
     contracts::{
-        AppError, MeetingStatus, PrivacyMode, Settings, VaultChange, VaultMeetingUpdated,
+        AppError, AppResult, BoxFuture, EmbeddingProvider, EmbeddingRequest, MeetingStatus,
+        PrivacyMode, Settings, VaultChange, VaultMeetingUpdated,
     },
+    memory::{self, EmbeddingConfig},
     storage::Store,
     watcher::{OnVaultUpdate, VaultWatch},
 };
@@ -301,4 +303,100 @@ fn qa_attack1_outside_edit_survives_metadata_writes_and_reaches_mcp() {
             "{kind}: MCP search missed title"
         );
     }
+}
+
+// ------------------------------------------------------------------ Attack 2
+
+struct CountingEmbedder(Arc<std::sync::atomic::AtomicUsize>);
+
+impl EmbeddingProvider for CountingEmbedder {
+    fn embed<'a>(&'a self, request: EmbeddingRequest) -> BoxFuture<'a, AppResult<Vec<Vec<f32>>>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let n = request.inputs.len();
+        Box::pin(async move { Ok(vec![vec![1.0, 0.0]; n]) })
+    }
+}
+
+#[tokio::test]
+async fn qa_attack2_local_only_outside_edit_updates_fts_stays_hidden_from_mcp_and_never_embeds_to_cloud() {
+    let env = QaEnv::new(PrivacyMode::LocalOnly);
+    let meeting = env
+        .store
+        .create_meeting(Some("Confidential Board"), MeetingStatus::Ready)
+        .unwrap();
+    assert!(meeting.local_only, "created in LocalOnly mode");
+    let path = PathBuf::from(&meeting.vault_path);
+
+    let (tx, rx) = mpsc::channel::<VaultMeetingUpdated>();
+    let on_update: OnVaultUpdate = Arc::new(move |u| {
+        let _ = tx.send(u);
+    });
+    let watch = VaultWatch::new(Arc::clone(&env.store), on_update);
+    watch.retarget(Some(&env.vault_dir)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+
+    let ro_store = env.open_read_only();
+
+    // Outside edit to the Local-Only meeting file.
+    let orig = fs::read_to_string(&path).unwrap();
+    let edited = orig.replace(
+        "<!-- notetaker:raw:start -->\n<!-- notetaker:raw:end -->",
+        "<!-- notetaker:raw:start -->\n- topsecret narwhal acquisition\n<!-- notetaker:raw:end -->",
+    );
+    rewrite_like_editor(&path, &edited);
+
+    let update = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("watcher should take in Local-Only outside edit");
+    assert!(update.meeting.local_only);
+    assert!(update.raw_changed);
+
+    // 1. In-app notes_fts IS updated.
+    let app_hits = env.store.search("narwhal", 10).unwrap();
+    assert_eq!(app_hits.len(), 1);
+    assert_eq!(app_hits[0].meeting_id, meeting.id);
+
+    // 2. MCP tools hide it while mcp_allow_local_only is off (default).
+    let mcp_hits = mcp_search(&ro_store, "narwhal");
+    assert_eq!(
+        mcp_hits["hits"].as_array().unwrap().len(),
+        0,
+        "Local-Only meeting must stay hidden from MCP search"
+    );
+    let mcp_get = mcp_get_meeting(&ro_store, &meeting.id);
+    assert!(
+        mcp_get.is_error.unwrap_or(false),
+        "Local-Only meeting must stay hidden from MCP get_meeting"
+    );
+
+    // 3. Rebuilding chunks (what notes_edited_outside does) creates chunks locally,
+    //    and even if embed_pending is later invoked with a non-local (cloud) provider,
+    //    zero requests are sent for the Local-Only meeting.
+    memory::index_meeting(&env.store, &meeting.id).unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cloud_config = EmbeddingConfig {
+        provider: Box::new(CountingEmbedder(Arc::clone(&calls))),
+        api_key: None,
+        base_url: Some("https://api.openai.com/v1".into()),
+        model: "text-embedding-3-small".into(),
+        local: false,
+    };
+    let embedded = memory::embed_pending(&env.store, &cloud_config)
+        .await
+        .unwrap();
+    assert_eq!(embedded, 0, "Local-Only chunks must never be embedded off-Mac");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no outbound embedding request may be made for Local-Only chunks"
+    );
+
+    // Enabling mcp_allow_local_only makes the updated notes_fts visible to MCP immediately.
+    let mut settings = env.store.settings().unwrap();
+    settings.mcp_allow_local_only = true;
+    env.store.save_settings(&settings).unwrap();
+    let mcp_hits_allowed = mcp_search(&ro_store, "narwhal");
+    assert_eq!(mcp_hits_allowed["hits"].as_array().unwrap().len(), 1);
+
+    watch.stop();
 }
