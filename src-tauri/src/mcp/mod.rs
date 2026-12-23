@@ -8,12 +8,13 @@
 //! The public signatures below are the contract.
 
 pub mod commands;
+mod server;
+mod tools;
 
-// Wave 0 skeleton: local-mcp builds the server on rmcp and removes this line.
-use rmcp as _;
+#[cfg(test)]
+mod tests;
 
 /// Serves MCP on stdin and stdout until the client closes stdin. Returns the exit code.
 pub fn run_stdio() -> i32 {
-    eprintln!("ai-notetaker: the MCP server is not built yet (local-mcp).");
-    1
+    server::run_stdio()
 }
