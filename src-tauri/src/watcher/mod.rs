@@ -19,7 +19,8 @@ mod registry;
 
 use std::{
     collections::HashSet,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -46,6 +47,11 @@ pub(crate) use registry::canonical_key;
 pub(crate) use registry::is_self_write;
 
 const STOP_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// FSEvents reports the two halves of a rename as separate events, a moment apart. Paths due this
+/// close together go in one batch, so the new path is seen as a move before the old one is missing.
+const BATCH_SLACK: Duration = Duration::from_millis(100);
+/// How much of an unknown file reconcile reads to decide whether it is worth reading whole.
+const HEAD_BYTES: u64 = 4096;
 
 /// Receives each change the index took in, on the watcher's thread. Must return quickly.
 pub type OnVaultUpdate = Arc<dyn Fn(VaultMeetingUpdated) + Send + Sync + 'static>;
@@ -285,7 +291,7 @@ fn flush_due(
     on_update: &OnVaultUpdate,
     stopped: &AtomicBool,
 ) {
-    let due_paths = debouncer.take_due(now);
+    let due_paths = debouncer.take_due(now + BATCH_SLACK);
     if !due_paths.is_empty() {
         process_batch(due_paths, store, on_update, stopped);
     }
@@ -412,7 +418,7 @@ fn reconcile(
     };
 
     let mut known_paths = HashSet::new();
-    let mut any_missing = false;
+    let mut missing_ids = HashSet::new();
 
     for meeting in meetings {
         if stopped.load(Ordering::SeqCst) {
@@ -453,12 +459,12 @@ fn reconcile(
                 }
             }
             _ => {
-                any_missing = true;
+                missing_ids.insert(meeting.id);
             }
         }
     }
 
-    if !any_missing || stopped.load(Ordering::SeqCst) {
+    if missing_ids.is_empty() || stopped.load(Ordering::SeqCst) {
         return;
     }
 
@@ -474,6 +480,9 @@ fn reconcile(
             continue;
         }
         if known_paths.contains(&canonical_key(&path)) {
+            continue;
+        }
+        if !head_names_missing_meeting(&path, &missing_ids) {
             continue;
         }
         let Ok(bytes) = fs::read(&path) else {
@@ -497,6 +506,28 @@ fn reconcile(
             }
         }
     }
+}
+
+// A vault can hold thousands of ordinary notes, so a file is read whole only when its first 4 KiB
+// hold an `id:` line naming a missing meeting. Only such a file can be a move: sync_vault_file
+// finds a moved file by its frontmatter id. That test costs the same 4 KiB read as looking for
+// "notetaker", but also skips the other meeting files and every note that merely mentions the app,
+// and `id` is the first key the app writes, so it sits before the raw marker however long the
+// frontmatter grows. Quotes an editor may add around the value are allowed.
+fn head_names_missing_meeting(path: &Path, missing_ids: &HashSet<String>) -> bool {
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut head = Vec::new();
+    if file.take(HEAD_BYTES).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    String::from_utf8_lossy(&head).lines().any(|line| {
+        line.strip_prefix("id:").is_some_and(|value| {
+            let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
+            missing_ids.contains(value)
+        })
+    })
 }
 
 /// Managed state: the watcher for the vault folder in Settings, if there is one.
@@ -646,6 +677,222 @@ mod tests {
             rx.recv_timeout(Duration::from_millis(1_200)).is_err(),
             "no callback should arrive after stop"
         );
+    }
+
+    const EMPTY_RAW: &str = "<!-- notetaker:raw:start -->\n<!-- notetaker:raw:end -->";
+
+    fn with_raw(text: &str, raw: &str) -> String {
+        text.replace(
+            EMPTY_RAW,
+            &format!("<!-- notetaker:raw:start -->\n{raw}\n<!-- notetaker:raw:end -->"),
+        )
+    }
+
+    fn collector() -> (OnVaultUpdate, mpsc::Receiver<VaultMeetingUpdated>) {
+        let (tx, rx) = mpsc::channel::<VaultMeetingUpdated>();
+        let on_update: OnVaultUpdate = Arc::new(move |update| {
+            let _ = tx.send(update);
+        });
+        (on_update, rx)
+    }
+
+    /// Everything that arrives until nothing has for `quiet`.
+    fn drain(
+        rx: &mpsc::Receiver<VaultMeetingUpdated>,
+        quiet: Duration,
+    ) -> Vec<VaultMeetingUpdated> {
+        let mut updates = Vec::new();
+        while let Ok(update) = rx.recv_timeout(quiet) {
+            updates.push(update);
+        }
+        updates
+    }
+
+    /// The start reconcile runs first and the FSEvents stream only reports what follows its start.
+    fn let_the_watcher_settle() {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    #[test]
+    fn reconcile_reads_whole_only_files_naming_a_missing_meeting() {
+        let root = TempDir::new().unwrap();
+        let vault_dir = root.path().join("vault");
+        let store = make_store(root.path(), &vault_dir);
+        let moved = store
+            .create_meeting(Some("Moved Away"), MeetingStatus::Ready)
+            .unwrap();
+        let stays = store
+            .create_meeting(Some("Stays Put"), MeetingStatus::Ready)
+            .unwrap();
+
+        // Ordinary notes beside the meeting files.
+        let shopping = vault_dir.join("Shopping.md");
+        fs::write(&shopping, "- eggs\n- milk\n").unwrap();
+        let about = vault_dir.join("About notetaker.md");
+        fs::write(
+            &about,
+            format!("---\ntags: [tools]\n---\nI take notes with notetaker.\n{EMPTY_RAW}\n"),
+        )
+        .unwrap();
+        let long = vault_dir.join("Long note.md");
+        fs::write(
+            &long,
+            format!(
+                "---\ntags: [long]\n---\n{}\nid: {}\n",
+                "x".repeat(5_000),
+                moved.id
+            ),
+        )
+        .unwrap();
+        let renamed = vault_dir.join("Moved by Finder.md");
+        fs::rename(&moved.vault_path, &renamed).unwrap();
+
+        let missing = HashSet::from([moved.id.clone()]);
+        assert!(head_names_missing_meeting(&renamed, &missing));
+        assert!(!head_names_missing_meeting(&shopping, &missing));
+        assert!(!head_names_missing_meeting(&about, &missing));
+        // The id is there, but past the first 4 KiB.
+        assert!(!head_names_missing_meeting(&long, &missing));
+        assert!(!head_names_missing_meeting(
+            Path::new(&stays.vault_path),
+            &missing
+        ));
+        let quoted = vault_dir.join("Quoted.md");
+        fs::write(&quoted, format!("---\nid: \"{}\"\n---\n", moved.id)).unwrap();
+        assert!(head_names_missing_meeting(&quoted, &missing));
+        fs::remove_file(&quoted).unwrap();
+
+        let updates = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&updates);
+        let on_update: OnVaultUpdate = Arc::new(move |update| {
+            sink.lock().unwrap().push(update);
+        });
+        let canon_vault = fs::canonicalize(&vault_dir).unwrap();
+        reconcile(
+            &vault_dir,
+            &canon_vault,
+            &store,
+            &on_update,
+            &AtomicBool::new(false),
+        );
+
+        let updates = updates.lock().unwrap();
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        assert_eq!(updates[0].meeting_id, moved.id);
+        assert_eq!(updates[0].change, VaultChange::Moved);
+        assert_eq!(updates[0].meeting.vault_path, renamed.to_string_lossy());
+        assert_eq!(fs::read_to_string(&shopping).unwrap(), "- eggs\n- milk\n");
+    }
+
+    #[test]
+    fn live_burst_of_rewrites_ends_in_one_or_two_updates_with_the_final_text() {
+        let root = TempDir::new().unwrap();
+        let vault_dir = root.path().join("vault");
+        let store = make_store(root.path(), &vault_dir);
+        let meeting = store
+            .create_meeting(Some("Burst"), MeetingStatus::Ready)
+            .unwrap();
+        let path = PathBuf::from(&meeting.vault_path);
+        let orig = fs::read_to_string(&path).unwrap();
+        let (on_update, rx) = collector();
+        let watcher = VaultWatcher::start(&vault_dir, Arc::clone(&store), on_update).unwrap();
+        let_the_watcher_settle();
+
+        let started = Instant::now();
+        for i in 0..50 {
+            let line = if i == 49 {
+                "- final pelican".to_string()
+            } else {
+                format!("- draft {i}")
+            };
+            rewrite_atomically(&path, &with_raw(&orig, &line));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let burst = started.elapsed();
+        let burst_done = Instant::now();
+        let first = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("expected an update after the burst");
+        eprintln!(
+            "live burst: 50 rewrites in {} ms, first update {} ms after the last",
+            burst.as_millis(),
+            burst_done.elapsed().as_millis()
+        );
+        let mut updates = vec![first];
+        updates.extend(drain(&rx, Duration::from_millis(1_500)));
+
+        assert!(
+            (1..=2).contains(&updates.len()),
+            "expected one or two updates, got {}",
+            updates.len()
+        );
+        assert!(
+            updates
+                .iter()
+                .all(|u| u.change == VaultChange::Modified && u.raw_changed)
+        );
+        assert_eq!(store.search("pelican", 10).unwrap().len(), 1);
+        assert!(store.search("draft", 10).unwrap().is_empty());
+        drop(watcher);
+    }
+
+    #[test]
+    fn live_rename_is_one_moved_and_no_missing() {
+        let root = TempDir::new().unwrap();
+        let vault_dir = root.path().join("vault");
+        let store = make_store(root.path(), &vault_dir);
+        let meeting = store
+            .create_meeting(Some("Rename Me"), MeetingStatus::Ready)
+            .unwrap();
+        let (on_update, rx) = collector();
+        let watcher = VaultWatcher::start(&vault_dir, Arc::clone(&store), on_update).unwrap();
+        let_the_watcher_settle();
+
+        let renamed = vault_dir.join("Renamed in Finder.md");
+        let started = Instant::now();
+        fs::rename(&meeting.vault_path, &renamed).unwrap();
+        let update = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("expected Moved within 5s");
+        eprintln!(
+            "live rename delivered in {} ms",
+            started.elapsed().as_millis()
+        );
+        assert_eq!(update.meeting_id, meeting.id);
+        assert_eq!(update.change, VaultChange::Moved);
+        assert_eq!(update.meeting.vault_path, renamed.to_string_lossy());
+        let rest = drain(&rx, Duration::from_millis(1_500));
+        assert!(rest.is_empty(), "unexpected after the move: {rest:?}");
+        drop(watcher);
+    }
+
+    #[test]
+    fn live_delete_is_one_missing() {
+        let root = TempDir::new().unwrap();
+        let vault_dir = root.path().join("vault");
+        let store = make_store(root.path(), &vault_dir);
+        let meeting = store
+            .create_meeting(Some("Delete Me"), MeetingStatus::Ready)
+            .unwrap();
+        let (on_update, rx) = collector();
+        let watcher = VaultWatcher::start(&vault_dir, Arc::clone(&store), on_update).unwrap();
+        let_the_watcher_settle();
+
+        let started = Instant::now();
+        fs::remove_file(&meeting.vault_path).unwrap();
+        let update = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("expected Missing within 5s");
+        eprintln!(
+            "live delete delivered in {} ms",
+            started.elapsed().as_millis()
+        );
+        assert_eq!(update.meeting_id, meeting.id);
+        assert_eq!(update.change, VaultChange::Missing);
+        let rest = drain(&rx, Duration::from_millis(1_500));
+        assert!(rest.is_empty(), "unexpected after the delete: {rest:?}");
+        assert_eq!(store.list_meetings().unwrap().len(), 1);
+        drop(watcher);
     }
 
     #[test]
