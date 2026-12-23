@@ -164,6 +164,18 @@ checked off by itself. The hotkeys (Cmd+Shift+D, Cmd+Shift+A) are handled inside
 not system-wide, so no plugin and no Accessibility permission are needed. An event's notes are
 read only to seed its agenda and are never sent to the UI or stored.
 
+**Agendas written before a meeting move to it.** Items added in an upcoming brief belong to the
+calendar event until the recording starts, then move to the meeting. Briefs cover the next day,
+so on launch the app drops event items still unclaimed after 7 days. A marker takes its text from
+the notes line under the cursor when the editor shows the recording meeting, otherwise from
+the latest final transcript line; with neither it makes nothing. An action marker is also an
+open commitment, and deleting the marker deletes it, with a tombstone.
+
+**A delivery is retried by hand only after it ends.** A delivery tries three times on a timeout,
+a refused connection, 408, 429 or 5xx (after 2 s and 8 s) and never on a redirect or other 4xx.
+Retry refuses one still pending. A new signing secret is created only after the user confirms,
+because the old one stops working at once.
+
 **A deleted commitment stays deleted.** Deleting one, or rewriting its text, records a tombstone
 of the meeting and the normalized text; extraction skips tombstoned text, so enhancing again
 cannot bring it back. This is a storage change, because deletion and extraction both live in
@@ -221,19 +233,25 @@ unknown frontmatter keys, survive every save.
   runtime, the `com.apple.security.personal-information.calendars` entitlement.
 - Every occurrence of a repeating event has the same `eventIdentifier`.
 
-## Footprint (Phase 2 complete, 2026-12-23)
+## Footprint (Phase 3 complete, 2026-12-24)
 
-| Measure | Wave 0 | Phase 1 | Phase 2 | Limit |
-|---|---|---|---|---|
-| `.app` bundle, as Tauri reports it | 3.66 MB | 5.58 MiB | 7.79 MiB | 20 MB |
-| Frontend JavaScript, gzipped | 68 kB | 123.16 kB | 136.55 kB | 150 kB |
-| Frontend CSS, gzipped | — | 5.59 kB | 5.94 kB | — |
-| Idle memory, app process | 29 MB | 26 MB | 28 MB | 25 to 40 MB |
-| Idle memory, WebKit processes | 45 MB | 59.5 MB | 51.5 MB (35 + 11 + 5.5) | — |
-| Whisper Base helper, while in use | — | — | 102 to 149 MB | — |
-| Voice helper, while in use | — | — | 25 MB | — |
-| Memory left by either helper after it stops | — | — | 0 MB | 0 MB |
-| Crates in `Cargo.lock` | — | 449 | 464 | — |
+| Measure | Wave 0 | Phase 1 | Phase 2 | Phase 3 | Limit |
+|---|---|---|---|---|---|
+| `.app` bundle, as Tauri reports it | 3.66 MB | 5.58 MiB | 7.79 MiB | 9.02 MiB | 22 MB |
+| Frontend JavaScript, gzipped | 68 kB | 123.16 kB | 136.55 kB | 148.06 kB | 150 kB |
+| Frontend CSS, gzipped | — | 5.59 kB | 5.94 kB | 6.06 kB | — |
+| Idle memory, app process | 29 MB | 26 MB | 28 MB | 29 MB | 25 to 40 MB |
+| Idle memory, WebKit processes | 45 MB | 59.5 MB | 51.5 MB (35 + 11 + 5.5) | 57.7 MB (37 + 14 + 6.7) | — |
+| Whisper Base helper, while in use | — | — | 102 to 149 MB | unchanged | — |
+| Voice helper, while in use | — | — | 25 MB | unchanged | — |
+| MCP server (`--mcp-stdio`), peak while a client uses it | — | — | — | 13 MB | — |
+| Memory left by any helper after it stops | — | — | 0 MB | 0 MB | 0 MB |
+| Crates in `Cargo.lock` | — | 449 | 464 | 479 | — |
+
+Phase 3 added `rmcp` (the 15 new crates, about 0.8 MB) and no npm package. The MCP server runs
+only while an MCP client keeps it open; the app itself never starts it except for "Test MCP
+server". The JavaScript bundle is close to its budget: the next phase should split rarely used
+screens (Settings, Recipes) into chunks loaded on demand before adding more UI.
 
 Memory is the footprint Activity Monitor shows (`footprint -p <pid>`). `ps` reports about 100 MB
 for the same idle app, because it counts system libraries that every app shares. macOS runs the

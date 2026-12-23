@@ -31,11 +31,26 @@ Labels: `COMPLETED`, `PLANNED`, `WAITING ON EXTERNAL PARTY`, `FUTURE / OPTIONAL`
 | Wave 2: integration and footprint audit | Lead | COMPLETED |
 | Live microphone, calendar permission, model download and cloud key checks | Manual | WAITING ON EXTERNAL PARTY |
 
+## Phase 3
+
+| Item | Owner | Status |
+|---|---|---|
+| Wave 0: contracts, schema v4, `rmcp` check, stubs, wiring | Opus | COMPLETED (`7336a0f`) |
+| Wave 1: `phase3-storage` (workflow storage, commitment tombstones) | Gemini Neon (Medium) worker | COMPLETED (`8f54358`) |
+| Wave 1: `recipes-webhooks` (recipes, signed webhooks, delivery log) | Gemini Neon (Medium) worker | COMPLETED (`cdc64b4`) |
+| Wave 1: `live-copilot-polish` (agenda, markers, recall, voice strictness) | Gemini Neon (Medium) worker | COMPLETED (`fe72163`) |
+| Wave 1: `local-mcp` (`--mcp-stdio`, five read-only tools, self-test) | Gemini Neon (Medium) worker | COMPLETED (`499c1e2`) |
+| Wave 2: review, merge, wiring | Lead | COMPLETED |
+| Wave 2: `phase3-ui` | Gemini Neon (Medium) worker | COMPLETED (`46679a8`) |
+| Wave 2: integration and footprint audit, live `--mcp-stdio` session | Lead | COMPLETED |
+| Claude Desktop, Gemini for Mac and n8n against a real install | Manual | WAITING ON EXTERNAL PARTY |
+| A live recording with the co-pilot on, and a recipe with a real model | Manual | WAITING ON EXTERNAL PARTY |
+
 ## Later phases
 
 | Item | Status |
 |---|---|
-| Local MCP server | FUTURE / OPTIONAL |
-| CRM and webhook integrations | FUTURE / OPTIONAL |
-| Live co-pilot | FUTURE / OPTIONAL |
-| Mobile sync | FUTURE / OPTIONAL |
+| Mobile companion app | FUTURE / OPTIONAL |
+| End-to-end encrypted sync between devices | FUTURE / OPTIONAL |
+| Team workspaces | FUTURE / OPTIONAL |
+| Load Settings and Recipes on demand to keep the bundle under 150 kB | FUTURE / OPTIONAL |
