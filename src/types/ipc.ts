@@ -104,7 +104,26 @@ export interface Settings {
   voice_strictness: VoiceStrictness;
   /** Shows the co-pilot rail while recording and runs its local recall. Off by default. */
   copilot_enabled: boolean;
+  /** Settings → General. The menu bar item. On by default. */
+  tray_enabled: boolean;
+  /**
+   * Closing the window hides it while the menu bar item keeps the app running. Off by
+   * default. Only honoured while `tray_enabled`; show it disabled otherwise.
+   */
+  keep_running_in_tray: boolean;
+  /** Offers to record when another app uses the microphone. Never records by itself. On by default. */
+  meeting_detection_enabled: boolean;
+  /** Start and stop from any app. `null`, the default, registers nothing. */
+  global_hotkey: HotkeyPreset | null;
 }
+
+/** Letter keys with modifiers only: no Accessibility permission is ever needed. */
+export type HotkeyPreset = "ctrl_option_r" | "ctrl_option_cmd_r" | "option_shift_cmd_r";
+export const HOTKEY_PRESET_LABELS: Record<HotkeyPreset, string> = {
+  ctrl_option_r: "⌃⌥R",
+  ctrl_option_cmd_r: "⌃⌥⌘R",
+  option_shift_cmd_r: "⌥⇧⌘R",
+};
 
 /** Settings → People. How alike two stretches of speech must sound to be one person. */
 export type VoiceStrictness = "strict" | "balanced" | "relaxed";
@@ -506,13 +525,68 @@ export type AppErrorKind =
   | "calendar_denied"
   | "local_model"
   /** The meeting is Local-Only and this can never leave the Mac. Offer no override. */
-  | "privacy_locked";
+  | "privacy_locked"
+  /** The meeting file changed in another app. Nothing was written: offer Reload or Keep mine. */
+  | "conflict";
 
 /** What a rejected `api` call throws. */
 export interface AppError {
   kind: AppErrorKind;
   message: string;
 }
+
+// ------------------------------------------------------------ Phase 3.5
+
+/** Another app is using the microphone: probably a meeting. Never takes focus. */
+export interface MeetingDetection {
+  /** One per stretch of microphone use. */
+  id: string;
+  /** RFC 3339 UTC. */
+  started_at: string;
+  /** The app using the microphone, when macOS names it. */
+  app_name: string | null;
+  /** A calendar event in progress or about to start: record against it. */
+  event: CalendarEvent | null;
+}
+
+export type DetectionClearReason = "mic_idle" | "recording" | "dismissed" | "snoozed" | "disabled";
+
+export interface DetectionCleared {
+  id: string;
+  reason: DetectionClearReason;
+}
+
+/** The menu bar item or the global shortcut started or stopped a recording, or could not. */
+export interface OutsideRecording {
+  /** The meeting started or stopped. `null` when nothing happened. */
+  meeting: Meeting | null;
+  /** Whether a recording is running now. */
+  recording: boolean;
+  /** Why nothing happened, as the commands would have rejected. */
+  error: AppError | null;
+}
+
+export type VaultChange = "modified" | "moved" | "missing";
+
+/** A meeting file was changed by another app and the index has taken it in. */
+export interface VaultMeetingUpdated {
+  meeting_id: string;
+  change: VaultChange;
+  title_changed: boolean;
+  raw_changed: boolean;
+  enhanced_changed: boolean;
+  /** The meeting as stored after the change. */
+  meeting: Meeting;
+}
+
+/** Which text to copy or export. Read from what is saved, never from the screen. */
+export type NoteSource =
+  | { kind: "enhanced" }
+  | { kind: "raw" }
+  | { kind: "recipe_run"; run_id: string };
+
+/** `rich`: HTML and plain text without citations. `markdown`: as saved, with citations. */
+export type CopyFormat = "rich" | "markdown";
 
 export function isAppError(value: unknown): value is AppError {
   return (
@@ -535,9 +609,17 @@ export const api = {
   getMeeting: (id: string) => invoke<MeetingDetail>("get_meeting", { id }),
   renameMeeting: (id: string, title: string) => invoke<Meeting>("rename_meeting", { id, title }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
-  /** Replaces the raw notes and all of their anchors together. */
-  saveRawNotes: (id: string, rawNotes: string, anchors: AnchorDraft[]) =>
-    invoke<void>("save_raw_notes", { id, rawNotes, anchors }),
+  /**
+   * Replaces the raw notes and all of their anchors together. `baseRawNotes`: the raw notes last
+   * read or saved. If another app changed the file since, rejects with "conflict" and writes
+   * nothing. `null` writes over whatever is there ("Keep mine").
+   */
+  saveRawNotes: (
+    id: string,
+    rawNotes: string,
+    anchors: AnchorDraft[],
+    baseRawNotes: string | null = null,
+  ) => invoke<void>("save_raw_notes", { id, rawNotes, anchors, baseRawNotes }),
   searchMeetings: (query: string, limit = 50) =>
     invoke<SearchHit[]>("search_meetings", { query, limit }),
   purgeAudio: (id: string) => invoke<Meeting>("purge_audio", { id }),
@@ -655,6 +737,19 @@ export const api = {
   deleteMarker: (id: string) => invoke<void>("delete_marker", { id }),
   listMarkers: (meetingId: string) => invoke<MeetingMarker[]>("list_markers", { meetingId }),
   copilotContext: (meetingId: string) => invoke<CopilotContext>("copilot_context", { meetingId }),
+
+  /** The open prompt, for a window opened after it appeared. */
+  meetingDetection: () => invoke<MeetingDetection | null>("meeting_detection"),
+  /** Until the microphone goes idle, and for its calendar event. */
+  dismissMeetingDetection: (id: string) => invoke<void>("dismiss_meeting_detection", { id }),
+  /** No prompt for 30 minutes. */
+  snoozeMeetingDetection: (id: string) => invoke<void>("snooze_meeting_detection", { id }),
+  /** Save unsaved raw notes first: the saved text is what is copied. Rejects if macOS refuses. */
+  copyNote: (meetingId: string, source: NoteSource, format: CopyFormat) =>
+    invoke<void>("copy_note", { meetingId, source, format }),
+  /** Opens the Save panel. Resolves with the file name, or null when cancelled. */
+  exportNote: (meetingId: string, source: NoteSource) =>
+    invoke<string | null>("export_note", { meetingId, source }),
 };
 
 interface EventPayloads {
@@ -674,6 +769,10 @@ interface EventPayloads {
   "agenda-suggestion": AgendaSuggestion;
   /** Each time a delivery changes. */
   "webhook-delivery": WebhookDelivery;
+  "meeting-detected": MeetingDetection;
+  "meeting-detection-cleared": DetectionCleared;
+  "vault-meeting-updated": VaultMeetingUpdated;
+  "recording-changed-outside": OutsideRecording;
 }
 
 export function on<Name extends keyof EventPayloads>(

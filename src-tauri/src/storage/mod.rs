@@ -9,6 +9,7 @@ mod people;
 mod retention;
 mod search;
 mod vault;
+mod vault_sync;
 mod workflow_repo;
 
 use std::path::{Path, PathBuf};
@@ -38,6 +39,12 @@ pub fn default_db_path() -> AppResult<PathBuf> {
         .join("Library/Application Support")
         .join(APP_IDENTIFIER)
         .join(DB_FILE_NAME))
+}
+
+/// A file name stem made from a title, as meeting files are named: no path separators, no
+/// characters other systems reject, at most 100 bytes, never empty.
+pub fn safe_file_stem(title: &str) -> String {
+    vault::sanitize_filename_title(title)
 }
 
 pub struct Store {
@@ -305,12 +312,32 @@ impl Store {
         raw_notes: &str,
         anchors: &[AnchorDraft],
     ) -> AppResult<()> {
+        self.save_raw_notes_over(id, raw_notes, anchors, None)
+    }
+
+    /// As `save_raw_notes`, but only over `base`: the raw notes the UI last read or saved. If the
+    /// file holds anything else, another app changed it, and `Conflict` is returned with nothing
+    /// written. `None` writes whatever the file holds ("Keep mine").
+    pub fn save_raw_notes_over(
+        &self,
+        id: &str,
+        raw_notes: &str,
+        anchors: &[AnchorDraft],
+        base: Option<&str>,
+    ) -> AppResult<()> {
         db::validate_anchors(anchors)?;
 
         let mut conn = self.lock_conn();
         let meeting = db::get_meeting(&conn, id)?;
         let path = Path::new(&meeting.vault_path);
         let mut doc = vault::read_doc(path)?;
+        if let Some(base) = base
+            && base.replace("\r\n", "\n") != doc.raw_notes
+        {
+            return Err(AppError::Conflict(
+                "This meeting's notes were changed in another app.".into(),
+            ));
+        }
 
         doc.sync_metadata(&meeting);
         doc.set_raw_notes(raw_notes);

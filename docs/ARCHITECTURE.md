@@ -26,6 +26,8 @@ models, and the MCP server, run in short-lived second copies of the app itself.
 | `src-tauri/src/llm/mod.rs`, `calendar/mod.rs`, `calendar/brief.rs` | Prompt grounding; briefs, also from the index for MCP |
 | `src-tauri/src/storage/{mod,db,search,calendar_cache}.rs` | Store, migrations, settings, scoped search, calendar cache |
 | Public signatures in `src-tauri/src/{mcp,recipes,webhooks,copilot}/mod.rs`, `*/commands.rs` and `storage/workflow_repo.rs` | Phase 3 contract: the owning worker fills in bodies and keeps every signature |
+| Public signatures in `src-tauri/src/{tray,detect,watcher,export}/mod.rs`, their `commands.rs`, and `storage/vault_sync.rs` | Phase 3.5 contract, the same way |
+| `src-tauri/src/storage/vault.rs`, `src-tauri/icons/tray/` | The vault file format and its self-write hook; the menu bar images |
 | `src-tauri/migrations/` | SQLite schema, one file per version, never edited after release |
 | `src-tauri/build.rs`, `.cargo/config.toml`, `scripts/env.sh` | Native build settings |
 | `src-tauri/Cargo.toml` | Crates and features (exception: see its macOS bindings block) |
@@ -122,8 +124,8 @@ read-only with `query_only`, never migrates, and refuses a database of another s
 It never opens vault files, the Keychain, EventKit, recordings or the network. macOS attributes
 a child process's Calendar or Documents access to the app that started it, so Claude Desktop
 would be the one asking. Notes are read from the copy in `notes_fts`, which the app refreshes
-when it saves or opens a meeting: an edit made in another editor reaches MCP after the app next
-opens that meeting. Search is keyword-only, because embeddings need a network call or a key.
+when it saves or opens a meeting, and (from Phase 3.5) when the vault watcher sees another app
+edit the file. Search is keyword-only, because embeddings need a network call or a key.
 
 **Upcoming events come from a cache.** On each calendar refresh the app writes the next day of
 events to `calendar_cache`, and clears it when access is lost. Event notes are never stored:
@@ -191,6 +193,61 @@ cannot bring it back. This is a storage change, because deletion and extraction 
 
 The 0.10 lead over the runner-up stays. A change applies to the next analysis; meetings already
 analysed keep their speakers.
+
+## Phase 3.5 decisions
+
+The plan, with what the Stage 0 challenger found, is `docs/swarm/phase3.5/PLAN.md`.
+
+**The menu bar item is Tauri's own** (`tray-icon` feature, `tray-icon` 0.27), with two template
+images compiled in by `include_image!`, so they follow a light or dark menu bar and need no PNG
+decoder at run time. Start and stop from the menu or the global shortcut go through
+`commands::recording_from_outside`, the same code as the window's buttons, and the window hears
+about it from `recording-changed-outside`. Closing the window hides it only while the item is
+shown and "Keep running in menu bar" is on; the Dock icon and the menu bring it back, and Quit
+always quits, finalizing a running recording first.
+
+**The global shortcut needs no permission.** `global-hotkey` 0.11 registers letter keys with
+Carbon `RegisterEventHotKey`. It would use an event tap, which needs Accessibility, only for
+media keys, and the three presets (⌃⌥R, ⌃⌥⌘R, ⌥⇧⌘R) are letter keys. The Tauri plugin is not
+used: it adds a JavaScript API the app does not need. A shortcut another app holds is refused
+before Settings are saved.
+
+**Detection reads one Core Audio flag.** `kAudioDevicePropertyDeviceIsRunningSomewhere` on the
+default input device says whether any app uses the microphone; reading it needs no microphone
+permission and starts no capture. Listeners are blocks on a private dispatch queue, so removing
+one while it runs is safe. The name of the app comes from Core Audio's process objects when
+there is one with a bundle id; system daemons such as `historicalaudiod` report input with none.
+A prompt needs 3.5 s of use by something else, never while we record, not for 10 s after, and
+never again for a dismissed stretch or event; Snooze silences it for 30 minutes. It is a banner
+in the window and a line in the menu, never a notification, so no permission is asked and focus
+never moves.
+
+**The vault watcher takes in outside edits, and never our own.** FSEvents through `notify` 8,
+with our own debounce (600 ms of quiet, at most 2 s): `notify-debouncer-mini` would put
+`tempfile` in the release build. Every write in `storage/vault.rs` first records the file's
+canonical path and the hash of its bytes, and a file that hashes to something we wrote in the
+last 10 s is ours. A meeting is found by its frontmatter `id`, then its path; only the title and
+the two note sections are taken from a file, never status, duration, recording path or expiry.
+A file without complete frontmatter or its markers is left alone, a deleted one is reported and
+nothing is deleted, and a symlink is never followed. `notes_fts` is updated in the same call, so
+MCP sees the edit at once; memory chunks follow through the insights queue. A Local-Only meeting
+is never followed by an embedding run.
+
+**A raw-notes save names what it replaces.** `save_raw_notes` takes the raw notes the window
+last read or saved. If the file holds anything else, another app changed it: the save returns
+`Conflict` and writes nothing, and the window offers Reload or Keep mine. So no timing between
+autosave and the watcher can lose an outside edit.
+
+**Rich copy is built in Rust from what is saved.** `pulldown-cmark` without its HTML writer: our
+own emitter writes plain semantic tags, escapes any HTML in the notes, keeps only `http`,
+`https` and `mailto` links, and writes no `style`, `class` or `id`. "Copy for Docs/Slack" puts
+HTML and plain text on the pasteboard together, without `[MM:SS]` citations; "Copy Markdown"
+keeps them. A refused pasteboard write is an error. Export opens the Save panel from Rust, so
+the web view never names a path to write.
+
+**Size.** The new crates on macOS are `tray-icon`, `global-hotkey`, `notify`, `notify-types`,
+`objc2-core-services`, `objc2-core-graphics`, `pulldown-cmark` and `unicase` (`Cargo.lock` 479 →
+498 packages; the rest are Linux or Windows only). No npm package.
 
 ## Vault file format
 

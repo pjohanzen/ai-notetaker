@@ -17,7 +17,9 @@ change in your report.
   work. Missing keys, permissions or files produce a typed `AppError` or a clear empty
   state. Synthetic data belongs in tests only.
 - No secrets in code, tests, logs or error messages.
-- No new crates or npm packages. No FFmpeg, no bundled binaries, no `features = ["full"]`.
+- No new crates or npm packages, and no new crate features. No FFmpeg, no bundled binaries, no
+  `features = ["full"]`. Phase 3.5's crates (`tray-icon` through Tauri, `global-hotkey`, `notify`,
+  `pulldown-cmark`, `objc2-app-kit` with `NSPasteboard`) are already in `Cargo.toml`.
 - Constant memory for audio: nothing grows with meeting length.
 - No network calls to real services, from code you run or from tests. A webhook test talks
   to a server the test itself binds to `127.0.0.1:0`.
@@ -27,12 +29,13 @@ change in your report.
 - Check an API in the installed source before using it. Crate source is under
   `$CARGO_HOME/registry/src/`, npm source under `node_modules/`. Do not write signatures
   from memory.
-- Phase 3 only. No companion mobile app, end-to-end encrypted sync or team workspaces
-  (Phase 4), and no OAuth, cloud backend, cloud voice API, background daemon or open port.
-- Phase 3 tracks run at the same time. In your worktree, the `Store` methods of
-  `storage/workflow_repo.rs` and the other tracks' modules still return `NotImplemented`.
-  Test your own logic with plain values. Write any test that needs another track's code
-  anyway, mark it `#[ignore = "needs <track>"]`, and the architect runs it after merging.
+- Current phase only. No companion mobile app, end-to-end encrypted sync or team workspaces
+  (Phase 4), and no OAuth, cloud backend, cloud voice API, background daemon, launch agent or
+  open port. No Accessibility, notification or other new macOS permission.
+- Tracks run at the same time. In your worktree the other tracks' modules still return
+  `NotImplemented`. Test your own logic with plain values. Write any test that needs another
+  track's code anyway, mark it `#[ignore = "needs <track>"]`, and the architect runs it after
+  merging.
 - You may add injected parameters (`AppHandle`, `State<...>`) to a Tauri command in your
   scope. Never change a command's name, the arguments the UI passes, or its return type.
 - Every SQL statement is parameterized. Never build SQL from input with `format!`; FTS5

@@ -37,6 +37,10 @@ const KEY_EMBEDDING_MODEL: &str = "embedding_model";
 const KEY_MCP_ALLOW_LOCAL_ONLY: &str = "mcp_allow_local_only";
 const KEY_VOICE_STRICTNESS: &str = "voice_strictness";
 const KEY_COPILOT_ENABLED: &str = "copilot_enabled";
+const KEY_TRAY_ENABLED: &str = "tray_enabled";
+const KEY_KEEP_RUNNING_IN_TRAY: &str = "keep_running_in_tray";
+const KEY_MEETING_DETECTION: &str = "meeting_detection_enabled";
+const KEY_GLOBAL_HOTKEY: &str = "global_hotkey";
 
 pub(crate) fn storage_err(err: impl std::fmt::Display) -> AppError {
     AppError::Storage(err.to_string())
@@ -277,6 +281,12 @@ pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
                 }
             }
             KEY_COPILOT_ENABLED => settings.copilot_enabled = value.trim() == "true",
+            // On unless explicitly turned off.
+            KEY_TRAY_ENABLED => settings.tray_enabled = value.trim() != "false",
+            KEY_KEEP_RUNNING_IN_TRAY => settings.keep_running_in_tray = value.trim() == "true",
+            KEY_MEETING_DETECTION => settings.meeting_detection_enabled = value.trim() != "false",
+            // An unknown shortcut registers nothing.
+            KEY_GLOBAL_HOTKEY => settings.global_hotkey = setting_from_name(&value),
             // Unknown keys are ignored so older/newer versions stay compatible.
             _ => {}
         }
@@ -353,6 +363,10 @@ pub(crate) fn normalize_and_validate_settings(settings: &Settings) -> AppResult<
         mcp_allow_local_only: settings.mcp_allow_local_only,
         voice_strictness: settings.voice_strictness,
         copilot_enabled: settings.copilot_enabled,
+        tray_enabled: settings.tray_enabled,
+        keep_running_in_tray: settings.keep_running_in_tray,
+        meeting_detection_enabled: settings.meeting_detection_enabled,
+        global_hotkey: settings.global_hotkey,
     })
 }
 
@@ -389,6 +403,15 @@ pub(crate) fn write_settings(conn: &mut Connection, settings: &Settings) -> AppR
             setting_name(settings.voice_strictness)?,
         ),
         (KEY_COPILOT_ENABLED, settings.copilot_enabled.to_string()),
+        (KEY_TRAY_ENABLED, settings.tray_enabled.to_string()),
+        (
+            KEY_KEEP_RUNNING_IN_TRAY,
+            settings.keep_running_in_tray.to_string(),
+        ),
+        (
+            KEY_MEETING_DETECTION,
+            settings.meeting_detection_enabled.to_string(),
+        ),
     ] {
         set_or_delete(&tx, key, Some(&value))?;
     }
@@ -397,6 +420,8 @@ pub(crate) fn write_settings(conn: &mut Connection, settings: &Settings) -> AppR
         KEY_EMBEDDING_BASE_URL,
         settings.embedding_base_url.as_deref(),
     )?;
+    let hotkey = settings.global_hotkey.map(setting_name).transpose()?;
+    set_or_delete(&tx, KEY_GLOBAL_HOTKEY, hotkey.as_deref())?;
     tx.commit().map_err(storage_err)?;
     Ok(())
 }

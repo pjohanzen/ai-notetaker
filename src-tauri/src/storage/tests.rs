@@ -8,9 +8,9 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::contracts::{
-    AnchorDraft, AppError, AudioRetention, CalendarEvent, EmbeddingProviderKind, LlmProviderKind,
-    MeetingStatus, ModelId, PrivacyMode, SearchHit, SearchSource, SegmentDraft, Settings,
-    SpeakerMatchState, Track, VoiceStrictness,
+    AnchorDraft, AppError, AudioRetention, CalendarEvent, EmbeddingProviderKind, HotkeyPreset,
+    LlmProviderKind, MeetingStatus, ModelId, PrivacyMode, SearchHit, SearchSource, SegmentDraft,
+    Settings, SpeakerMatchState, Track, VoiceStrictness,
 };
 
 struct TestEnv {
@@ -264,10 +264,34 @@ fn settings_round_trip_defaults_and_unknown_keys() {
         mcp_allow_local_only: true,
         voice_strictness: VoiceStrictness::Strict,
         copilot_enabled: true,
+        tray_enabled: false,
+        keep_running_in_tray: true,
+        meeting_detection_enabled: false,
+        global_hotkey: Some(HotkeyPreset::CtrlOptionCmdR),
     };
     let saved = env.store.save_settings(&updated).unwrap();
     assert_eq!(saved, updated);
     assert_eq!(env.store.settings().unwrap(), updated);
+
+    // Turning the shortcut off removes it; an unknown stored one registers nothing.
+    let no_hotkey = Settings {
+        global_hotkey: None,
+        ..updated.clone()
+    };
+    assert_eq!(
+        env.store.save_settings(&no_hotkey).unwrap().global_hotkey,
+        None
+    );
+    assert_eq!(env.store.settings().unwrap().global_hotkey, None);
+    env.store
+        .lock_conn()
+        .execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('global_hotkey', 'f13')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(env.store.settings().unwrap().global_hotkey, None);
+    env.store.save_settings(&updated).unwrap();
 
     // A damaged privacy setting must not open the cloud path.
     env.store
@@ -560,6 +584,82 @@ fn raw_save_leaves_enhanced_untouched_and_anchors_replace_together() {
         env.store.meeting(&meeting.id).unwrap().raw_notes,
         "new line 0"
     );
+}
+
+#[test]
+fn a_raw_save_over_an_outside_edit_is_refused_and_writes_nothing() {
+    let env = TestEnv::new();
+    let meeting = env
+        .store
+        .create_meeting(Some("Conflict"), MeetingStatus::Ready)
+        .unwrap();
+    env.store
+        .save_raw_notes_over(&meeting.id, "mine v1", &[], Some(""))
+        .unwrap();
+
+    // Another app rewrites the raw section.
+    let path = Path::new(&meeting.vault_path);
+    let edited = fs::read_to_string(path)
+        .unwrap()
+        .replace("mine v1", "theirs");
+    fs::write(path, &edited).unwrap();
+
+    let refused = env
+        .store
+        .save_raw_notes_over(&meeting.id, "mine v2", &[], Some("mine v1"));
+    assert!(matches!(refused, Err(AppError::Conflict(_))), "{refused:?}");
+    assert_eq!(fs::read_to_string(path).unwrap(), edited);
+
+    // Over what is there now, or with no base ("Keep mine"), it goes through.
+    env.store
+        .save_raw_notes_over(&meeting.id, "mine v2", &[], Some("theirs"))
+        .unwrap();
+    env.store
+        .save_raw_notes_over(&meeting.id, "mine v3", &[], None)
+        .unwrap();
+    assert_eq!(env.store.meeting(&meeting.id).unwrap().raw_notes, "mine v3");
+}
+
+#[test]
+fn a_file_reports_what_it_lacks_for_the_watcher() {
+    let env = TestEnv::new();
+    let meeting = env
+        .store
+        .create_meeting(Some("Shape"), MeetingStatus::Ready)
+        .unwrap();
+    env.store
+        .save_enhanced_notes(&meeting.id, "Summary")
+        .unwrap();
+    let path = Path::new(&meeting.vault_path);
+
+    let doc = vault::read_doc(path).unwrap();
+    assert!(doc.has_frontmatter);
+    assert!(doc.has_raw_markers());
+    assert!(doc.has_enhanced_markers());
+    assert_eq!(doc.frontmatter_str("id"), Some(meeting.id.as_str()));
+    assert_eq!(doc.frontmatter_str("title"), Some("Shape"));
+    assert_eq!(doc.frontmatter_str("duration_sec"), None);
+
+    // A closing `---` lost mid-write: nothing is known about the file.
+    let original = fs::read_to_string(path).unwrap();
+    let unclosed = original.replacen("\n---\n", "\n", 1);
+    assert!(unclosed.starts_with("---\n"), "{unclosed}");
+    fs::write(path, &unclosed).unwrap();
+    let doc = vault::read_doc(path).unwrap();
+    assert!(!doc.has_frontmatter);
+    assert_eq!(doc.frontmatter_str("id"), None);
+
+    // Markers stripped by another editor.
+    let stripped = original
+        .replace("<!-- notetaker:raw:start -->\n", "")
+        .replace("<!-- notetaker:raw:end -->", "")
+        .replace("<!-- notetaker:enhanced:start -->\n", "")
+        .replace("<!-- notetaker:enhanced:end -->", "");
+    fs::write(path, &stripped).unwrap();
+    let doc = vault::read_doc(path).unwrap();
+    assert!(doc.has_frontmatter);
+    assert!(!doc.has_raw_markers());
+    assert!(!doc.has_enhanced_markers());
 }
 
 #[test]

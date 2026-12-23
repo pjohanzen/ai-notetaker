@@ -165,6 +165,35 @@ pub fn notes_edited(app: &AppHandle, meeting_id: String) {
     });
 }
 
+/// Keeps memory in step with a meeting file edited in another app. The chunks are rebuilt at
+/// once (no network). A Local-Only meeting is never followed by an embedding run, whatever the
+/// embedding provider; for other meetings the usual run follows, which itself leaves Local-Only
+/// chunks out for any provider off this Mac.
+pub fn notes_edited_outside(app: &AppHandle, meeting_id: String, local_only: bool) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let _running = state.insights.lock().await;
+        // A meeting still being recorded or imported is indexed when it finishes.
+        let finished = state.store.meeting(&meeting_id).is_ok_and(|detail| {
+            matches!(
+                detail.meeting.status,
+                MeetingStatus::Ready | MeetingStatus::Failed
+            )
+        });
+        if !finished {
+            return;
+        }
+        if let Err(error) = reindex(&state, &meeting_id).await {
+            eprintln!("memory: could not index notes edited in another app: {error}");
+            return;
+        }
+        if !local_only && let Some(warning) = embed_waiting(&state).await {
+            eprintln!("memory: {warning}");
+        }
+    });
+}
+
 /// Names are part of what memory searches, so a changed or forgotten name has to reach the
 /// index as well.
 fn refresh_names(app: &AppHandle, meeting_ids: Vec<String>) {

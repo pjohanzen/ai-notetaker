@@ -70,6 +70,10 @@ const BASE_SETTINGS: Settings = {
   mcp_allow_local_only: false,
   voice_strictness: "balanced",
   copilot_enabled: false,
+  tray_enabled: true,
+  keep_running_in_tray: false,
+  meeting_detection_enabled: true,
+  global_hotkey: null,
 };
 
 const BASE_MEETING: Meeting = {

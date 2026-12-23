@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -10,17 +10,17 @@ use crate::{
     audio,
     contracts::{
         AnchorDraft, ApiKey, AppError, AppResult, AudioRetention, ImportProgress, ImportStage,
-        Meeting, MeetingDetail, MeetingStatus, ModelId, ModelInfo, PermissionReport,
-        PermissionState, PrivacyPane, RecordingState, SearchHit, SecretId, SecretsStatus, Settings,
-        SttBatchRequest, WebhookEvent, event,
+        Meeting, MeetingDetail, MeetingStatus, ModelId, ModelInfo, OutsideRecording,
+        PermissionReport, PermissionState, PrivacyPane, RecordingState, SearchHit, SecretId,
+        SecretsStatus, Settings, SttBatchRequest, WebhookEvent, event,
     },
-    copilot,
+    copilot, detect,
     helper::ModelHelper,
     insights, llm, secrets,
     session::{Session, SttEngine},
     storage::Store,
     stt::{self, models::ModelStore},
-    webhooks,
+    tray, watcher, webhooks,
 };
 
 const MAX_ENHANCED_TOKENS: u32 = 8_192;
@@ -76,6 +76,43 @@ pub async fn save_settings(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> AppResult<Settings> {
+    // A shortcut another app holds is refused before anything is saved. Setting it waits for
+    // the main thread, so no lock is held meanwhile: quitting takes the session lock there.
+    let previous_hotkey = state.store.settings()?.global_hotkey;
+    let hotkey_changed = previous_hotkey != settings.global_hotkey;
+    if hotkey_changed {
+        tray::set_hotkey(&app, settings.global_hotkey)?;
+    }
+    let result = save_settings_locked(&state, &settings).await;
+    match result {
+        Ok((before, saved)) => {
+            apply_runtime_settings(&app, &saved);
+            let search = |s: &Settings| {
+                (
+                    s.embedding_provider,
+                    s.embedding_base_url.clone(),
+                    s.embedding_model.clone(),
+                )
+            };
+            if search(&before) != search(&saved) {
+                insights::index_backlog(&app);
+            }
+            Ok(saved)
+        }
+        Err(error) => {
+            if hotkey_changed && let Err(restore) = tray::set_hotkey(&app, previous_hotkey) {
+                eprintln!("global shortcut: could not restore the previous one: {restore}");
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Saves while no recording can start or stop. Returns the settings before and after.
+async fn save_settings_locked(
+    state: &AppState,
+    settings: &Settings,
+) -> AppResult<(Settings, Settings)> {
     let session = state.session.lock().await;
     let before = state.store.settings()?;
     if session.is_some() && before.privacy_mode != settings.privacy_mode {
@@ -83,18 +120,26 @@ pub async fn save_settings(
             "Stop the recording before changing the privacy mode.".into(),
         ));
     }
-    let saved = state.store.save_settings(&settings)?;
-    let search = |s: &Settings| {
-        (
-            s.embedding_provider,
-            s.embedding_base_url.clone(),
-            s.embedding_model.clone(),
-        )
-    };
-    if search(&before) != search(&saved) {
-        insights::index_backlog(&app);
-    }
-    Ok(saved)
+    let saved = state.store.save_settings(settings)?;
+    Ok((before, saved))
+}
+
+/// The parts of Settings that run in the background: the menu bar item, meeting detection, and
+/// the watched vault folder. At startup and after every save. The shortcut is set apart, before
+/// saving, because it can be refused.
+pub(crate) fn apply_runtime_settings(app: &AppHandle, settings: &Settings) {
+    tray::apply_settings(app, settings);
+    detect::apply_settings(app, settings);
+    // Stopping the old FSEvents stream waits for its thread: not on an async worker.
+    let vault = settings.vault_path.clone().map(PathBuf::from);
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(watch) = app.try_state::<watcher::VaultWatch>()
+            && let Err(error) = watch.retarget(vault.as_deref())
+        {
+            eprintln!("vault watcher: not watching the vault folder: {error}");
+        }
+    });
 }
 
 #[tauri::command(async)]
@@ -135,6 +180,9 @@ pub async fn delete_meeting(state: State<'_, AppState>, id: String) -> AppResult
     state.store.delete_meeting(&id)
 }
 
+/// `base_raw_notes`: the raw notes the UI last read or saved. When the file holds other text,
+/// it was edited in another app, and `Conflict` comes back with nothing written. `None` writes
+/// over whatever is there.
 #[tauri::command(async)]
 pub fn save_raw_notes(
     app: AppHandle,
@@ -142,8 +190,11 @@ pub fn save_raw_notes(
     id: String,
     raw_notes: String,
     anchors: Vec<AnchorDraft>,
+    base_raw_notes: Option<String>,
 ) -> AppResult<()> {
-    state.store.save_raw_notes(&id, &raw_notes, &anchors)?;
+    state
+        .store
+        .save_raw_notes_over(&id, &raw_notes, &anchors, base_raw_notes.as_deref())?;
     insights::notes_edited(&app, id);
     Ok(())
 }
@@ -189,10 +240,76 @@ pub async fn recording_state(state: State<'_, AppState>) -> AppResult<RecordingS
 #[tauri::command]
 pub async fn start_recording(
     app: AppHandle,
-    state: State<'_, AppState>,
     title: Option<String>,
     event_id: Option<String>,
 ) -> AppResult<Meeting> {
+    start_recording_now(&app, title, event_id).await
+}
+
+#[tauri::command]
+pub async fn stop_recording(app: AppHandle) -> AppResult<Meeting> {
+    stop_recording_now(&app).await
+}
+
+/// What the menu bar item and the global shortcut ask for.
+#[allow(
+    dead_code,
+    reason = "for tray-detection (Phase 3.5 Wave 1); removed at Gate 1"
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutsideRequest {
+    /// Start, against a calendar event when one is given.
+    Start {
+        event_id: Option<String>,
+    },
+    Stop,
+    /// Stop when recording, otherwise start.
+    Toggle,
+}
+
+/// Starts or stops a recording for the menu bar item or the global shortcut, the same way the
+/// window's buttons do, and tells the window with `recording-changed-outside`. Returns at once.
+#[allow(
+    dead_code,
+    reason = "for tray-detection (Phase 3.5 Wave 1); removed at Gate 1"
+)]
+pub(crate) fn recording_from_outside(app: &AppHandle, request: OutsideRequest) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let recording = app.state::<AppState>().session.lock().await.is_some();
+        let start = match request {
+            OutsideRequest::Start { event_id } => Some(event_id),
+            OutsideRequest::Stop => None,
+            OutsideRequest::Toggle if recording => None,
+            OutsideRequest::Toggle => Some(None),
+        };
+        let (result, started) = match start {
+            Some(event_id) => (start_recording_now(&app, None, event_id).await, true),
+            None => (stop_recording_now(&app).await, false),
+        };
+        let report = match result {
+            Ok(meeting) => OutsideRecording {
+                meeting: Some(meeting),
+                recording: started,
+                error: None,
+            },
+            Err(error) => OutsideRecording {
+                meeting: None,
+                recording: app.state::<AppState>().session.lock().await.is_some(),
+                error: Some(error),
+            },
+        };
+        let _ = app.emit(event::RECORDING_CHANGED_OUTSIDE, report);
+    });
+}
+
+/// Starts a recording. Shared by the command and [`recording_from_outside`].
+pub(crate) async fn start_recording_now(
+    app: &AppHandle,
+    title: Option<String>,
+    event_id: Option<String>,
+) -> AppResult<Meeting> {
+    let state = app.state::<AppState>();
     let event = event_id.map(|id| state.agenda.event(&id)).transpose()?;
     let title = title.or_else(|| event.as_ref().map(|event| event.title.clone()));
     let mut session = state.session.lock().await;
@@ -231,8 +348,10 @@ pub async fn start_recording(
     if let Err(error) = copilot::prepare_agenda(&state.store, &meeting.id, event.as_ref()) {
         eprintln!("copilot: could not prepare the agenda: {error}");
     }
+    // Before capture starts, so detection never takes our own microphone for a meeting.
+    detect::recording_started(app);
     let started = Session::start(
-        &app,
+        app,
         state.store.clone(),
         &meeting,
         state.recording_path(&meeting.id),
@@ -242,9 +361,12 @@ pub async fn start_recording(
         Ok(running) => {
             let _ = app.emit(event::RECORDING_STATE, running.state());
             *session = Some(running);
+            drop(session);
+            tray::refresh(app);
             Ok(meeting)
         }
         Err(error) => {
+            detect::recording_stopped(app);
             // Nothing was captured, so leave no empty meeting behind.
             let _ = state.store.delete_meeting(&meeting.id);
             Err(error)
@@ -252,8 +374,9 @@ pub async fn start_recording(
     }
 }
 
-#[tauri::command]
-pub async fn stop_recording(app: AppHandle, state: State<'_, AppState>) -> AppResult<Meeting> {
+/// Stops the recording. Shared by the command and [`recording_from_outside`].
+pub(crate) async fn stop_recording_now(app: &AppHandle) -> AppResult<Meeting> {
+    let state = app.state::<AppState>();
     let running = state
         .session
         .lock()
@@ -265,10 +388,12 @@ pub async fn stop_recording(app: AppHandle, state: State<'_, AppState>) -> AppRe
         .store
         .set_status(&meeting_id, MeetingStatus::Processing);
     let _ = app.emit(event::RECORDING_STATE, RecordingState::default());
+    detect::recording_stopped(app);
+    tray::refresh(app);
 
     let stopped = running.stop(state.store.clone()).await;
     match &stopped {
-        Ok(_) => insights::process_meeting(&app, meeting_id),
+        Ok(_) => insights::process_meeting(app, meeting_id),
         Err(_) => {
             let _ = state.store.set_status(&meeting_id, MeetingStatus::Failed);
         }

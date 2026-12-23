@@ -4,6 +4,8 @@ pub mod calendar;
 mod commands;
 pub mod contracts;
 mod copilot;
+mod detect;
+mod export;
 pub mod helper;
 mod insights;
 pub mod llm;
@@ -16,15 +18,18 @@ mod session;
 pub mod speakers;
 pub mod storage;
 pub mod stt;
+mod tray;
+mod watcher;
 mod webhooks;
 
 use std::sync::Arc;
 
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tokio::sync::Mutex;
 
 use agenda::Agenda;
 use commands::AppState;
+use contracts::{VaultChange, VaultMeetingUpdated, event};
 use helper::{HelperKind, ModelHelper};
 use storage::Store;
 use stt::models::ModelStore;
@@ -89,8 +94,14 @@ pub fn run() {
                 }
             }
 
+            let store = Arc::new(store);
+            let settings = store.settings()?;
+            app.manage(watcher::VaultWatch::new(
+                Arc::clone(&store),
+                vault_update_handler(app.handle()),
+            ));
             app.manage(AppState {
-                store: Arc::new(store),
+                store,
                 audio_dir,
                 session: Mutex::new(None),
                 models: Arc::new(ModelStore::new(data_dir.join("models"))),
@@ -100,9 +111,32 @@ pub fn run() {
                 insights: Mutex::new(()),
             });
             app.manage(copilot::CopilotHub::default());
+            app.manage(tray::Tray::default());
+            app.manage(detect::Detector::default());
             insights::index_backlog(app.handle());
             agenda::run(app.handle());
+            // None of these is needed to take notes, so none of them stops the app starting.
+            if let Err(error) = tray::install(app.handle()) {
+                eprintln!("menu bar: no menu bar item: {error}");
+            }
+            if let Err(error) = detect::start(app.handle()) {
+                eprintln!("detection: not listening for meetings: {error}");
+            }
+            commands::apply_runtime_settings(app.handle(), &settings);
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // With a menu bar item to come back to, closing the window may only hide it.
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == MAIN_WINDOW
+                && window
+                    .try_state::<AppState>()
+                    .and_then(|state| state.store.settings().ok())
+                    .is_some_and(|settings| settings.closes_to_tray())
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
@@ -176,23 +210,64 @@ pub fn run() {
             copilot::commands::delete_marker,
             copilot::commands::list_markers,
             copilot::commands::copilot_context,
+            detect::commands::meeting_detection,
+            detect::commands::dismiss_meeting_detection,
+            detect::commands::snooze_meeting_detection,
+            export::commands::copy_note,
+            export::commands::export_note,
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start");
 
-    app.run(|app, event| {
-        // Quitting mid-meeting must still finalize the recording file.
-        if let RunEvent::Exit = event
-            && let Some(state) = app.try_state::<AppState>()
-        {
-            let store = state.store.clone();
-            tauri::async_runtime::block_on(async {
-                if let Some(running) = state.session.lock().await.take() {
-                    let _ = running.stop(store).await;
-                }
-                state.whisper.stop();
-                state.voice.stop();
-            });
+    app.run(|app, event| match event {
+        // The Dock icon brings back a window hidden by closing it.
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => {
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
         }
+        // Quitting mid-meeting must still finalize the recording file. Then everything that
+        // runs in the background stops, listeners before the item that shows them.
+        RunEvent::Exit => {
+            if let Some(state) = app.try_state::<AppState>() {
+                let store = state.store.clone();
+                tauri::async_runtime::block_on(async {
+                    if let Some(running) = state.session.lock().await.take() {
+                        let _ = running.stop(store).await;
+                    }
+                    state.whisper.stop();
+                    state.voice.stop();
+                });
+            }
+            detect::shutdown(app);
+            if let Some(watch) = app.try_state::<watcher::VaultWatch>() {
+                watch.stop();
+            }
+            tray::shutdown(app);
+        }
+        _ => {}
     });
+}
+
+const MAIN_WINDOW: &str = "main";
+
+/// Shows an outside edit in the window, and brings memory in step with it. The watcher never
+/// embeds; `notes_edited_outside` never does for a Local-Only meeting.
+fn vault_update_handler(app: &tauri::AppHandle) -> watcher::OnVaultUpdate {
+    let app = app.clone();
+    Arc::new(move |update: VaultMeetingUpdated| {
+        let content_changed = update.title_changed || update.raw_changed || update.enhanced_changed;
+        if update.change != VaultChange::Missing && content_changed {
+            insights::notes_edited_outside(
+                &app,
+                update.meeting_id.clone(),
+                update.meeting.local_only,
+            );
+        }
+        let _ = app.emit(event::VAULT_MEETING_UPDATED, update);
+    })
 }

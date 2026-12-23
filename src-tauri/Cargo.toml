@@ -14,7 +14,7 @@ tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
 # --- Shared core. Read-only for workers. Never use features = ["full"]. ---
-tauri = { version = "2.13.1", default-features = false, features = ["wry", "compression", "dynamic-acl", "protocol-asset"] }
+tauri = { version = "2.13.1", default-features = false, features = ["wry", "compression", "dynamic-acl", "protocol-asset", "tray-icon"] }
 tauri-plugin-dialog = { version = "2.9.0", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -36,6 +36,10 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 # --- local-mcp. The official MCP SDK, server side over stdin/stdout only: no macros, no
 # --- HTTP transport, no client. Adds about 0.8 MB to the release binary.
 rmcp = { version = "3.17.0", default-features = false, features = ["server", "transport-io"] }
+
+# --- export-clipboard. The CommonMark parser only: our own emitter writes the HTML, so raw HTML,
+# --- styles and classes never reach the pasteboard.
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # offline-stt. SHA-256 comes from the crypto library rustls already links.
@@ -60,6 +64,14 @@ objc2-core-ml = { version = "0.3.2", default-features = false, features = ["std"
 # calendar-briefs
 objc2-event-kit = { version = "0.3.2", default-features = false, features = ["std", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKParticipant", "EKTypes", "bitflags", "block2"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime"] }
+# export-clipboard (pasteboard) and tray-detection (the name of the app using the mic). Already
+# compiled for the web view; this only names the headers.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSRunningApplication"] }
+# vault-watcher. FSEvents only; the debounce is our own (notify-debouncer-mini would add tempfile).
+notify = { version = "8.2.2", default-features = false, features = ["macos_fsevent"] }
+# tray-detection. Carbon RegisterEventHotKey: no Accessibility permission. Media keys, which
+# would need an event tap and that permission, are never registered.
+global-hotkey = { version = "0.11.0", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

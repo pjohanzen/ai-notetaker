@@ -181,3 +181,29 @@ dismiss, snooze, setting off. Rules:
 11. Vault folder changed while the watcher processes a batch.
 12. HTML copy of a note containing `<script>`, `javascript:` links, or a citation inside code.
 13. 820 px with Co-Pilot open while recording, in light and dark.
+
+## Stage 0b: what the plan challenger found, and what changed
+
+Gemini Neon (Medium), read-only, 15 findings. All but one were taken; the autosave race got a
+stronger fix than the one proposed.
+
+| # | Finding | Decision |
+|---|---|---|
+| 1 | `AudioObjectRemovePropertyListener` does not wait for a callback already running, so freeing its context after removal can be a use after free | Taken. Detection uses `AudioObjectAddPropertyListenerBlock` on a private serial dispatch queue with a block that owns an `Arc`; no raw context pointer. (The Phase 1 `DefaultDeviceListener` has the same pattern: recorded as FUTURE / OPTIONAL hardening.) |
+| 2 | `read_doc` accepts a file with an unclosed `---` or no markers, and `VaultDoc`'s layout is private | Taken. Wave 0 adds `VaultDoc::has_frontmatter`, `has_raw_markers()`, `has_enhanced_markers()`, `frontmatter_str()`. The watcher skips a file without frontmatter or raw markers, and one that lost its enhanced markers while the index still has enhanced notes |
+| 3 | A path that does not exist yet cannot be canonicalized; one hash per path misses two quick writes | Taken. Canonicalize the parent and join the file name; keep every hash written in the last 10 s |
+| 4 | `useBackendEvents` sets `allowClose` once and never resets it, so after a close-to-tray hide every later close skips saving | Taken: W4 |
+| 5 | pulldown-cmark's HTML writer emits `style` and `class` and passes raw HTML and any URL; `[`, `]` split text events so citations are missed | Taken. Our own emitter over parser events, `TextMergeStream` before stripping, seconds 00 to 59 only. The `html` feature is dropped (one crate fewer) |
+| 6 | Autosave (500 ms) can write over an outside edit before the watcher (600 ms) reports it | Taken, with a stronger fix: `save_raw_notes` takes the raw notes the UI last read or saved (`base_raw_notes`) and returns `Conflict`, writing nothing, when the file holds something else. No timing can lose an edit. The UI also refuses to flush while a conflict is open |
+| 7 | Carbon hotkey calls belong on the main thread; a shortcut already taken is reported only after saving; releases would toggle twice | Taken. `tray::set_hotkey` runs on the main thread, is called before saving with no lock held, and saving fails with the old shortcut kept; only presses count |
+| 8 | Telling detection about our recording after capture starts lets our own microphone count | Taken. `detect::recording_started` comes before `Session::start` (undone on failure); `recording_stopped` right after the stop is decided, before the transcript flush |
+| 9 | `FsEventWatcher::stop` spins until its run loop is idle, so a blocking event handler deadlocks retarget and quit | Taken. The notify handler only sends on an unbounded channel; retarget runs on a blocking thread |
+| 10 | A symlink in the vault could point a meeting's `vault_path` outside it | Taken. Symlinks are skipped, and a move is accepted only when the new parent is the vault folder itself |
+| 11 | The Save panel blocks its thread; holding the Store lock meanwhile freezes everything | Taken. Read the note, release the lock, then the panel on a blocking thread |
+| 12 | 820 px: the tab strip's `pl-[68px]`; lazy imports must keep named exports; empty fallbacks make rails jump | Taken: W4 |
+| 13 | Contract gaps (types, global registry, read files outside the Store lock, no-microphone Macs) | Taken. `objc2-app-kit` was already in the uncommitted Cargo.toml |
+| 14 | `icon_as_template` is deprecated in Tauri 2.13 | Taken. `icon_templated`, `set_icon_templated` |
+| 15 | Guard outside-edit indexing to finished meetings; tidy titles from frontmatter | Taken (the guard was already in `notes_edited_outside`) |
+
+Not taken: lowering the watcher's debounce below autosave. With the base check it is not needed,
+and 600 ms stays inside the 500 to 800 ms the brief asks for.

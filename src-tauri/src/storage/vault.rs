@@ -39,6 +39,13 @@ pub(crate) struct VaultDoc {
     pub frontmatter: Mapping,
     pub raw_notes: String,
     pub enhanced_notes: Option<String>,
+    #[allow(
+        dead_code,
+        reason = "for vault-watcher (Phase 3.5 Wave 1); removed at Gate 1"
+    )]
+    /// The file opened with a complete `---` block. When it did not, `frontmatter` is empty and
+    /// the whole file was read as the body, so nothing was lost but nothing is known either.
+    pub has_frontmatter: bool,
     body: BodyLayout,
 }
 
@@ -125,6 +132,7 @@ pub(crate) fn create_meeting_file(
         frontmatter: Mapping::new(),
         raw_notes: String::new(),
         enhanced_notes: None,
+        has_frontmatter: true,
         body: BodyLayout::NoMarkers,
     };
     doc.sync_metadata(meeting);
@@ -138,6 +146,8 @@ pub(crate) fn create_meeting_file(
             format!("{base} {attempt}.md")
         };
         let path = vault_dir.join(filename);
+        // Before the file exists, so the watcher never mistakes it for another app's.
+        crate::watcher::note_self_write(&path, content.as_bytes());
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 if let Err(err) = file
@@ -237,7 +247,7 @@ fn edit_frontmatter(path: &Path, edit: impl FnOnce(&mut Mapping)) -> AppResult<(
         }
     };
     let normalized = raw.replace("\r\n", "\n");
-    let (mut frontmatter, body_part) = split_frontmatter(&normalized, path)?;
+    let (mut frontmatter, body_part, _) = split_frontmatter(&normalized, path)?;
     edit(&mut frontmatter);
     let rendered = format!("{}{}", render_frontmatter(&frontmatter)?, body_part);
     write_atomic(path, rendered.as_bytes())
@@ -281,6 +291,8 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
         )));
     }
 
+    // Before the rename makes it visible, so the watcher never mistakes it for another app's.
+    crate::watcher::note_self_write(path, bytes);
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(AppError::Storage(format!(
@@ -292,7 +304,35 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
     Ok(())
 }
 
+#[allow(
+    dead_code,
+    reason = "for vault-watcher (Phase 3.5 Wave 1); removed at Gate 1"
+)]
 impl VaultDoc {
+    /// Both raw-note markers were found. Every file this app writes has them, so a file without
+    /// them was rewritten by something else and its sections cannot be trusted.
+    pub(crate) fn has_raw_markers(&self) -> bool {
+        matches!(
+            self.body,
+            BodyLayout::Both { .. } | BodyLayout::RawOnly { .. }
+        )
+    }
+
+    /// Both enhanced-note markers were found.
+    pub(crate) fn has_enhanced_markers(&self) -> bool {
+        matches!(
+            self.body,
+            BodyLayout::Both { .. } | BodyLayout::EnhancedOnly { .. }
+        )
+    }
+
+    /// A text value from the frontmatter, such as `id` or `title`.
+    pub(crate) fn frontmatter_str(&self, key: &str) -> Option<&str> {
+        self.frontmatter
+            .get(Value::String(key.to_owned()))
+            .and_then(Value::as_str)
+    }
+
     pub(crate) fn sync_metadata(&mut self, meeting: &Meeting) {
         apply_metadata(&mut self.frontmatter, meeting);
     }
@@ -423,7 +463,7 @@ fn render_frontmatter(frontmatter: &Mapping) -> AppResult<String> {
 
 fn parse_doc(raw: &str, path: &Path) -> AppResult<VaultDoc> {
     let normalized = raw.replace("\r\n", "\n");
-    let (frontmatter, body) = split_frontmatter(&normalized, path)?;
+    let (frontmatter, body, has_frontmatter) = split_frontmatter(&normalized, path)?;
 
     let raw_span = find_section(body, RAW_START, RAW_END);
     let enh_span = find_section(body, ENHANCED_START, ENHANCED_END);
@@ -433,6 +473,7 @@ fn parse_doc(raw: &str, path: &Path) -> AppResult<VaultDoc> {
             if re <= es {
                 Ok(VaultDoc {
                     frontmatter,
+                    has_frontmatter,
                     raw_notes: unescape_markers(r_inner),
                     enhanced_notes: Some(unescape_markers(e_inner)),
                     body: BodyLayout::Both {
@@ -445,6 +486,7 @@ fn parse_doc(raw: &str, path: &Path) -> AppResult<VaultDoc> {
             } else if ee <= rs {
                 Ok(VaultDoc {
                     frontmatter,
+                    has_frontmatter,
                     raw_notes: unescape_markers(r_inner),
                     enhanced_notes: Some(unescape_markers(e_inner)),
                     body: BodyLayout::Both {
@@ -458,6 +500,7 @@ fn parse_doc(raw: &str, path: &Path) -> AppResult<VaultDoc> {
                 // Overlapping markers are treated as markerless so no text is dropped.
                 Ok(VaultDoc {
                     frontmatter,
+                    has_frontmatter,
                     raw_notes: strip_single_body_framing(body),
                     enhanced_notes: None,
                     body: BodyLayout::NoMarkers,
@@ -466,6 +509,7 @@ fn parse_doc(raw: &str, path: &Path) -> AppResult<VaultDoc> {
         }
         (Some((rs, re, r_inner)), None) => Ok(VaultDoc {
             frontmatter,
+            has_frontmatter,
             raw_notes: unescape_markers(r_inner),
             enhanced_notes: None,
             body: BodyLayout::RawOnly {
@@ -478,6 +522,7 @@ fn parse_doc(raw: &str, path: &Path) -> AppResult<VaultDoc> {
             let (raw_part, heading) = split_trailing_enhanced_heading(before);
             Ok(VaultDoc {
                 frontmatter,
+                has_frontmatter,
                 raw_notes: strip_single_body_framing(raw_part),
                 enhanced_notes: Some(unescape_markers(e_inner)),
                 body: BodyLayout::EnhancedOnly {
@@ -488,6 +533,7 @@ fn parse_doc(raw: &str, path: &Path) -> AppResult<VaultDoc> {
         }
         (None, None) => Ok(VaultDoc {
             frontmatter,
+            has_frontmatter,
             raw_notes: strip_single_body_framing(body),
             enhanced_notes: None,
             body: BodyLayout::NoMarkers,
@@ -495,18 +541,19 @@ fn parse_doc(raw: &str, path: &Path) -> AppResult<VaultDoc> {
     }
 }
 
-/// Splits a YAML frontmatter block (`---\n...\n---\n`) from the Markdown body.
-fn split_frontmatter<'a>(text: &'a str, path: &Path) -> AppResult<(Mapping, &'a str)> {
+/// Splits a YAML frontmatter block (`---\n...\n---\n`) from the Markdown body. The flag says
+/// whether a complete block was there.
+fn split_frontmatter<'a>(text: &'a str, path: &Path) -> AppResult<(Mapping, &'a str, bool)> {
     let Some(after_open) = text.strip_prefix("---\n") else {
-        return Ok((Mapping::new(), text));
+        return Ok((Mapping::new(), text, false));
     };
 
     // Handle an empty frontmatter block: "---\n---\n..."
     if let Some(rest) = after_open.strip_prefix("---\n") {
-        return Ok((Mapping::new(), rest));
+        return Ok((Mapping::new(), rest, true));
     }
     if after_open == "---" {
-        return Ok((Mapping::new(), ""));
+        return Ok((Mapping::new(), "", true));
     }
 
     let mut offset = 0usize;
@@ -521,13 +568,13 @@ fn split_frontmatter<'a>(text: &'a str, path: &Path) -> AppResult<(Mapping, &'a 
                     path.display()
                 ))
             })?;
-            return Ok((mapping, body_slice));
+            return Ok((mapping, body_slice, true));
         }
         offset += line.len();
     }
 
     // No closing `---` found; treat whole document as body so nothing is lost.
-    Ok((Mapping::new(), text))
+    Ok((Mapping::new(), text, false))
 }
 
 fn find_section<'a>(

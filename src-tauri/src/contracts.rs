@@ -73,6 +73,10 @@ pub enum AppError {
     /// The UI must not offer an override.
     #[error("{0}")]
     PrivacyLocked(String),
+    /// The meeting file changed in another app since the UI last read it. Nothing was written;
+    /// the UI offers to reload the file or keep its own text.
+    #[error("{0}")]
+    Conflict(String),
 }
 
 /// An API key. `Debug` is redacted so a key cannot reach a log by accident.
@@ -265,6 +269,32 @@ pub struct Settings {
     /// Shows the live co-pilot rail while recording and runs its local recall. Off by default.
     #[serde(default)]
     pub copilot_enabled: bool,
+    /// Shows the menu bar item. On unless the user turns it off.
+    #[serde(default = "default_on")]
+    pub tray_enabled: bool,
+    /// Closing the window hides it while the menu bar item keeps the app running. Off by
+    /// default, and honoured only while `tray_enabled`: see [`Settings::closes_to_tray`].
+    #[serde(default)]
+    pub keep_running_in_tray: bool,
+    /// Offers to record when another app starts using the microphone. Reads only whether the
+    /// microphone is in use, and never starts a recording by itself.
+    #[serde(default = "default_on")]
+    pub meeting_detection_enabled: bool,
+    /// Starts and stops a recording from any app. `None`, the default, registers nothing.
+    #[serde(default)]
+    pub global_hotkey: Option<HotkeyPreset>,
+}
+
+fn default_on() -> bool {
+    true
+}
+
+impl Settings {
+    /// Closing the window keeps the app running only while there is a menu bar item to bring
+    /// it back, so a closed window can never leave the user without a way to quit.
+    pub fn closes_to_tray(&self) -> bool {
+        self.tray_enabled && self.keep_running_in_tray
+    }
 }
 
 impl Default for Settings {
@@ -284,6 +314,10 @@ impl Default for Settings {
             mcp_allow_local_only: false,
             voice_strictness: VoiceStrictness::Balanced,
             copilot_enabled: false,
+            tray_enabled: true,
+            keep_running_in_tray: false,
+            meeting_detection_enabled: true,
+            global_hotkey: None,
         }
     }
 }
@@ -1085,6 +1119,134 @@ pub struct McpTestResult {
     pub message: Option<String>,
 }
 
+// ------------------------------------------------------ menu bar and detection
+
+/// The global shortcuts on offer. Letter keys with modifiers only: they register through
+/// Carbon `RegisterEventHotKey`, which needs no Accessibility permission. Media keys would need
+/// an event tap, and with it that permission, so none is offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyPreset {
+    /// ⌃⌥R
+    CtrlOptionR,
+    /// ⌃⌥⌘R
+    CtrlOptionCmdR,
+    /// ⌥⇧⌘R
+    OptionShiftCmdR,
+}
+
+/// How long another app must keep the microphone in use before the app offers to record.
+pub const DETECTION_SUSTAIN_MS: u64 = 3_500;
+/// A shorter break does not end a stretch of microphone use: calls renegotiate devices.
+pub const DETECTION_GAP_MS: u64 = 2_000;
+/// No prompt this soon after our own recording stops.
+pub const DETECTION_COOLDOWN_MS: u64 = 10_000;
+/// "Snooze": no prompt for this long, whatever the microphone does.
+pub const DETECTION_SNOOZE_MS: u64 = 30 * 60 * 1_000;
+/// A calendar event matches a detection from this long before it starts until it ends.
+pub const DETECTION_EVENT_LEAD_MS: i64 = 5 * 60 * 1_000;
+/// The menu bar offers one-click recording for an event that starts within this long.
+pub const TRAY_START_LEAD_MS: i64 = 30 * 60 * 1_000;
+
+/// Another app is using the microphone: probably a meeting. Shown as a banner that never takes
+/// focus, and in the menu bar item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MeetingDetection {
+    /// One per stretch of microphone use.
+    pub id: String,
+    /// When the microphone came into use, RFC 3339 UTC.
+    pub started_at: String,
+    /// The app using the microphone, when macOS names it. Never guessed.
+    pub app_name: Option<String>,
+    /// A calendar event in progress or about to start, to record against.
+    pub event: Option<CalendarEvent>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DetectionClearReason {
+    MicIdle,
+    /// A recording started, from anywhere.
+    Recording,
+    Dismissed,
+    Snoozed,
+    /// Detection was turned off in Settings.
+    Disabled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DetectionCleared {
+    pub id: String,
+    pub reason: DetectionClearReason,
+}
+
+/// The menu bar item or the global shortcut started or stopped a recording, or could not.
+#[derive(Debug, Clone, Serialize)]
+pub struct OutsideRecording {
+    /// The meeting started or stopped. `None` when nothing happened.
+    pub meeting: Option<Meeting>,
+    /// Whether a recording is running now.
+    pub recording: bool,
+    /// Why nothing happened, as the commands would have reported it.
+    pub error: Option<AppError>,
+}
+
+// ------------------------------------------------------------------ vault sync
+
+/// Quiet time after the last change to a vault file before it is read.
+pub const VAULT_DEBOUNCE_MS: u64 = 600;
+/// A file that keeps changing is still read this long after its first change.
+pub const VAULT_DEBOUNCE_MAX_MS: u64 = 2_000;
+/// How long the watcher remembers a file this app wrote, to tell its own writes apart.
+pub const SELF_WRITE_TTL_MS: u64 = 10_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultChange {
+    /// Its title or notes were edited in another app.
+    Modified,
+    /// The file was renamed or moved inside the vault folder; `meeting.vault_path` is new.
+    Moved,
+    /// The file is gone. The meeting stays, with its transcript; nothing was deleted.
+    Missing,
+}
+
+/// A meeting file was changed by another app and the index has taken it in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VaultMeetingUpdated {
+    pub meeting_id: String,
+    pub change: VaultChange,
+    pub title_changed: bool,
+    pub raw_changed: bool,
+    pub enhanced_changed: bool,
+    /// The meeting as stored after the change.
+    pub meeting: Meeting,
+}
+
+// ---------------------------------------------------------------------- export
+
+/// Which text of a meeting to copy or export. Always read from the Store, never taken from
+/// the UI, so what is copied is what is saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NoteSource {
+    Enhanced,
+    Raw,
+    /// A recipe output of the same meeting.
+    RecipeRun {
+        run_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyFormat {
+    /// For Docs, Slack, Notion and Mail: HTML and plain text together, without citations.
+    Rich,
+    /// The Markdown as saved, citations included, as plain text.
+    Markdown,
+}
+
 // ------------------------------------------------------------------ events
 
 /// Speakers, commitments or the memory index of a meeting were updated in the background.
@@ -1114,6 +1276,14 @@ pub mod event {
     pub const AGENDA_SUGGESTION: &str = "agenda-suggestion";
     /// Payload: [`super::WebhookDelivery`], each time a delivery changes.
     pub const WEBHOOK_DELIVERY: &str = "webhook-delivery";
+    /// Payload: [`super::MeetingDetection`].
+    pub const MEETING_DETECTED: &str = "meeting-detected";
+    /// Payload: [`super::DetectionCleared`].
+    pub const MEETING_DETECTION_CLEARED: &str = "meeting-detection-cleared";
+    /// Payload: [`super::VaultMeetingUpdated`].
+    pub const VAULT_MEETING_UPDATED: &str = "vault-meeting-updated";
+    /// Payload: [`super::OutsideRecording`].
+    pub const RECORDING_CHANGED_OUTSIDE: &str = "recording-changed-outside";
 }
 
 /// Peaks are linear, 0.0 to 1.0, over the interval since the previous event.
@@ -1227,6 +1397,8 @@ mod tests {
         );
         let json = serde_json::to_value(AppError::PrivacyLocked("no".into())).unwrap();
         assert_eq!(json["kind"], "privacy_locked");
+        let json = serde_json::to_value(AppError::Conflict("changed".into())).unwrap();
+        assert_eq!(json["kind"], "conflict");
     }
 
     #[test]
@@ -1276,6 +1448,62 @@ mod tests {
         assert!(!json.contains("PIN"));
         let back: CalendarEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(back.notes, None);
+    }
+
+    #[test]
+    fn phase35_names_match_the_typescript_contract() {
+        let source = serde_json::to_value(NoteSource::RecipeRun {
+            run_id: "r1".into(),
+        })
+        .unwrap();
+        assert_eq!(source["kind"], "recipe_run");
+        assert_eq!(source["run_id"], "r1");
+        assert_eq!(
+            serde_json::from_str::<NoteSource>(r#"{"kind":"enhanced"}"#).unwrap(),
+            NoteSource::Enhanced
+        );
+        assert_eq!(
+            serde_json::to_string(&HotkeyPreset::OptionShiftCmdR).unwrap(),
+            "\"option_shift_cmd_r\""
+        );
+        assert_eq!(
+            serde_json::to_string(&CopyFormat::Rich).unwrap(),
+            "\"rich\""
+        );
+        assert_eq!(
+            serde_json::to_string(&DetectionClearReason::MicIdle).unwrap(),
+            "\"mic_idle\""
+        );
+    }
+
+    #[test]
+    fn settings_from_an_older_ui_keep_the_new_defaults() {
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        let object = json.as_object_mut().unwrap();
+        for key in [
+            "tray_enabled",
+            "keep_running_in_tray",
+            "meeting_detection_enabled",
+            "global_hotkey",
+        ] {
+            object.remove(key);
+        }
+        let settings: Settings = serde_json::from_value(json).unwrap();
+        assert!(settings.tray_enabled);
+        assert!(!settings.keep_running_in_tray);
+        assert!(settings.meeting_detection_enabled);
+        assert_eq!(settings.global_hotkey, None);
+    }
+
+    #[test]
+    fn closing_never_hides_the_app_without_a_menu_bar_item() {
+        let mut settings = Settings {
+            keep_running_in_tray: true,
+            ..Settings::default()
+        };
+        assert!(settings.closes_to_tray());
+        settings.tray_enabled = false;
+        assert!(!settings.closes_to_tray());
     }
 
     #[test]

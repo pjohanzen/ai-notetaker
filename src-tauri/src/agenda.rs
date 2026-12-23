@@ -46,6 +46,15 @@ impl Agenda {
             .ok_or_else(|| AppError::NotFound("That event is no longer in your calendar.".into()))
     }
 
+    /// The events as last read: the next day, and the last quarter hour.
+    #[allow(
+        dead_code,
+        reason = "for tray-detection (Phase 3.5 Wave 1); removed at Gate 1"
+    )]
+    pub fn events_snapshot(&self) -> Vec<CalendarEvent> {
+        self.schedule().events().to_vec()
+    }
+
     fn is_watching(&self) -> bool {
         self.watcher
             .lock()
@@ -110,6 +119,7 @@ pub fn run(app: &AppHandle) {
                         }
                         state.agenda.schedule().set_events(events);
                         let _ = app.emit(event::CALENDAR_CHANGED, ());
+                        crate::tray::refresh(&app);
                     }
                     Err(AppError::CalendarDenied(_)) => {
                         if let Err(error) = state.store.clear_calendar_cache() {
