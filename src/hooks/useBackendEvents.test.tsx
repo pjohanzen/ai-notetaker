@@ -146,18 +146,12 @@ describe("useBackendEvents", () => {
     unmount();
   });
 
-  it("flushes and resets allowClose on repeated dirty closes when keep-running is off", async () => {
-    const events: string[] = [];
+  it("saves, then lets the window close, on every dirty close when keep-running is off", async () => {
+    const saves: string[] = [];
     invokeMock.mockImplementation(async (cmd: string, args?: { rawNotes?: string }) => {
-      if (cmd === "save_raw_notes") {
-        events.push(`save:${args?.rawNotes ?? ""}`);
-      }
+      if (cmd === "save_raw_notes") saves.push(args?.rawNotes ?? "");
       return undefined;
     });
-    closeSpy.mockImplementation(async () => {
-      events.push("close");
-    });
-
     useAppStore.setState({
       settings: { ...BASE_SETTINGS, tray_enabled: true, keep_running_in_tray: false },
       activeMeetingId: "m1",
@@ -168,25 +162,52 @@ describe("useBackendEvents", () => {
     });
 
     const { unmount } = render(<Harness />);
+    const preventDefault = vi.fn();
+    await closeHandler!({ preventDefault });
+    expect(saves).toEqual(["first edit"]);
 
-    const prevent1 = vi.fn();
-    await closeHandler!({ preventDefault: prevent1 });
-    expect(prevent1).toHaveBeenCalledTimes(1);
-    expect(closeSpy).toHaveBeenCalledTimes(1);
+    useAppStore.setState({ rawNotes: "second edit", isDirty: true, notesVersion: 2 });
+    await closeHandler!({ preventDefault });
+    expect(saves).toEqual(["first edit", "second edit"]);
 
-    // Simulate a second dirty close in the same window lifecycle.
+    // Not prevented, so Tauri's wrapper destroys the window after the handler. Nothing here does.
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(destroySpy).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("stays open while notes are unsaved, until the person gives them up", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "save_raw_notes") throw { kind: "storage", message: "The disk is full." };
+      return undefined;
+    });
     useAppStore.setState({
-      rawNotes: "second edit",
+      settings: { ...BASE_SETTINGS, tray_enabled: true, keep_running_in_tray: false },
+      activeMeetingId: "m1",
+      rawNotes: "only here",
+      savedRawNotes: "",
       isDirty: true,
-      notesVersion: 2,
+      notesVersion: 1,
     });
 
-    const prevent2 = vi.fn();
-    await closeHandler!({ preventDefault: prevent2 });
-    expect(prevent2).toHaveBeenCalledTimes(1);
-    expect(closeSpy).toHaveBeenCalledTimes(2);
-    expect(events).toEqual(["save:first edit", "close", "save:second edit", "close"]);
+    const { unmount } = render(<Harness />);
+    const preventDefault = vi.fn();
+    await closeHandler!({ preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(destroySpy).not.toHaveBeenCalled();
 
+    const dialog = useAppStore.getState().confirmDialog;
+    expect(dialog?.body).toContain("The disk is full.");
+    await dialog!.onConfirm();
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+
+    // Two versions of the notes: the banner's choice comes first.
+    useAppStore.setState({ externalConflict: true, isDirty: true, confirmDialog: null });
+    await closeHandler!({ preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().noticeError).toBe("Choose Reload or Keep mine first.");
+    expect(destroySpy).toHaveBeenCalledTimes(1);
     unmount();
   });
 });

@@ -55,6 +55,7 @@ import { useWorkflowStore } from "../stores/workflowStore";
 import { AppShell } from "./AppShell";
 import { CopyMenu } from "./CopyMenu";
 import { InlineStatusBar } from "./InlineStatusBar";
+import { NotesEditor } from "./NotesEditor";
 import { RecipesTab } from "./RecipesTab";
 import { SettingsDialog } from "./SettingsDialog";
 
@@ -705,5 +706,234 @@ describe("Phase 3.5 UI and stores", () => {
 
     expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(screen.getByText("Mic is off")).toBeTruthy();
+  });
+
+  function openWithUnsaved(rawNotes: string): void {
+    useAppStore.setState({
+      meetings: [makeMeeting("m1"), makeMeeting("m2", "Second")],
+      activeMeetingId: "m1",
+      activeMeeting: makeMeeting("m1"),
+      rawNotes,
+      savedRawNotes: "saved",
+      isDirty: true,
+      notesVersion: 1,
+    });
+  }
+
+  it("a save refused while switching meetings keeps the meeting and its text open", async () => {
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "save_raw_notes") throw { kind: "conflict", message: "Changed on disk" };
+      return defaultMock(cmd, args);
+    });
+    openWithUnsaved("typed here");
+
+    await useAppStore.getState().selectMeeting("m2");
+    expect(useAppStore.getState().activeMeetingId).toBe("m1");
+    expect(useAppStore.getState().rawNotes).toBe("typed here");
+    expect(useAppStore.getState().isDirty).toBe(true);
+    expect(useAppStore.getState().externalConflict).toBe(true);
+    expect(useAppStore.getState().noticeError).toBe("Choose Reload or Keep mine first.");
+    expect(invokeMock).not.toHaveBeenCalledWith("get_meeting", expect.anything());
+
+    await useAppStore.getState().startRecording();
+    expect(invokeMock).not.toHaveBeenCalledWith("start_recording", expect.anything());
+    expect(useAppStore.getState().isRecordingActionPending).toBe(false);
+  });
+
+  it("a save that fails for another reason asks before the text is given up", async () => {
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "save_raw_notes") throw { kind: "not_found", message: "The file is gone." };
+      if (cmd === "get_meeting") return makeDetail("m2", "second notes");
+      return defaultMock(cmd, args);
+    });
+    openWithUnsaved("typed here");
+
+    await useAppStore.getState().selectMeeting("m2");
+    expect(useAppStore.getState().activeMeetingId).toBe("m1");
+    expect(useAppStore.getState().rawNotes).toBe("typed here");
+    const dialog = useAppStore.getState().confirmDialog;
+    expect(dialog?.title).toBe("Leave without saving?");
+    expect(dialog?.body).toContain("The file is gone.");
+
+    await dialog!.onConfirm();
+    await waitFor(() => {
+      expect(useAppStore.getState().rawNotes).toBe("second notes");
+    });
+    expect(useAppStore.getState().activeMeetingId).toBe("m2");
+  });
+
+  it("text typed while a recording starts is saved to the meeting it was typed in", async () => {
+    let started: ((meeting: Meeting) => void) | null = null;
+    const saves: unknown[] = [];
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "save_raw_notes") {
+        saves.push([args?.id, args?.rawNotes, args?.baseRawNotes]);
+        return undefined;
+      }
+      if (cmd === "start_recording") {
+        return new Promise<Meeting>((resolve) => {
+          started = resolve;
+        });
+      }
+      return defaultMock(cmd, args);
+    });
+    openWithUnsaved("before");
+
+    const start = useAppStore.getState().startRecording();
+    await waitFor(() => {
+      expect(started).not.toBeNull();
+    });
+    useAppStore.getState().updateRawNotes("before and after", []);
+    started!(makeMeeting("m-rec", "New"));
+    await start;
+
+    expect(saves).toEqual([
+      ["m1", "before", "saved"],
+      ["m1", "before and after", "before"],
+    ]);
+    expect(useAppStore.getState().activeMeetingId).toBe("m-rec");
+    expect(useAppStore.getState().rawNotes).toBe("");
+  });
+
+  it("a recording started outside never takes the place of notes in conflict, or empties itself", async () => {
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) =>
+      defaultMock(cmd, args),
+    );
+    openWithUnsaved("typed here");
+    useAppStore.setState({ externalConflict: true });
+    const outside = { meeting: makeMeeting("m-rec", "New"), recording: true, error: null };
+
+    await useAppStore.getState().handleOutsideRecording(outside);
+    expect(useAppStore.getState().activeMeetingId).toBe("m1");
+    expect(useAppStore.getState().rawNotes).toBe("typed here");
+    expect(useAppStore.getState().meetings.map((m) => m.id)).toContain("m-rec");
+
+    useAppStore.setState({
+      activeMeetingId: "m-rec",
+      activeMeeting: makeMeeting("m-rec", "New"),
+      rawNotes: "already open",
+      savedRawNotes: "already open",
+      externalConflict: false,
+      isDirty: false,
+    });
+    await useAppStore.getState().handleOutsideRecording(outside);
+    expect(useAppStore.getState().rawNotes).toBe("already open");
+  });
+
+  it("two outside changes close together both reach the screen", async () => {
+    const reads: Array<(detail: MeetingDetail) => void> = [];
+    invokeMock.mockImplementation((cmd: string) =>
+      cmd === "get_meeting"
+        ? new Promise<MeetingDetail>((resolve) => reads.push(resolve))
+        : Promise.resolve(undefined),
+    );
+    openWithUnsaved("saved");
+    useAppStore.setState({ isDirty: false });
+    const update = (raw: boolean) =>
+      useAppStore.getState().handleVaultMeetingUpdated({
+        meeting_id: "m1",
+        change: "modified",
+        title_changed: false,
+        raw_changed: raw,
+        enhanced_changed: !raw,
+        meeting: makeMeeting("m1"),
+      });
+
+    const both = [update(true), update(false)];
+    reads[1]!(makeDetail("m1", "new raw", "new enhanced"));
+    reads[0]!(makeDetail("m1", "new raw", "old enhanced"));
+    await Promise.all(both);
+    expect(useAppStore.getState().rawNotes).toBe("new raw");
+    expect(useAppStore.getState().savedRawNotes).toBe("new raw");
+    expect(useAppStore.getState().enhancedNotes).toBe("new enhanced");
+  });
+
+  it("Reload waits for a save already on its way", async () => {
+    const order: string[] = [];
+    let landed: (() => void) | null = null;
+    invokeMock.mockImplementation((cmd: string) => {
+      order.push(cmd);
+      if (cmd === "save_raw_notes") {
+        return new Promise<void>((resolve) => {
+          landed = resolve;
+        });
+      }
+      return Promise.resolve(makeDetail("m1", "from disk"));
+    });
+    openWithUnsaved("on its way");
+    const save = useAppStore.getState().flushRawNotes();
+    await waitFor(() => {
+      expect(landed).not.toBeNull();
+    });
+    useAppStore.setState({ externalConflict: true });
+
+    const reload = useAppStore.getState().reloadActiveMeetingFromDisk();
+    await Promise.resolve();
+    expect(order).toEqual(["save_raw_notes"]);
+    landed!();
+    await Promise.all([save, reload]);
+    expect(order).toEqual(["save_raw_notes", "get_meeting"]);
+    expect(useAppStore.getState().rawNotes).toBe("from disk");
+    expect(useAppStore.getState().savedRawNotes).toBe("from disk");
+    expect(useAppStore.getState().isDirty).toBe(false);
+  });
+
+  it("undo after an outside edit does not bring back the text it replaced", async () => {
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) =>
+      cmd === "get_meeting" ? makeDetail("m1", "one two from disk") : defaultMock(cmd, args),
+    );
+    openWithUnsaved("one");
+    render(<NotesEditor />);
+    const editor = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "My notes" });
+    editor.focus();
+    fireEvent.change(editor, { target: { value: "one two" } });
+    editor.setSelectionRange(3, 3);
+    fireEvent.select(editor);
+    useAppStore.setState({ isDirty: false, savedRawNotes: "one two" });
+
+    await act(async () => {
+      await useAppStore.getState().handleVaultMeetingUpdated({
+        meeting_id: "m1",
+        change: "modified",
+        title_changed: false,
+        raw_changed: true,
+        enhanced_changed: false,
+        meeting: makeMeeting("m1"),
+      });
+    });
+    expect(editor.value).toBe("one two from disk");
+    expect(editor.selectionStart).toBe(3);
+
+    fireEvent.keyDown(editor, { key: "z", metaKey: true });
+    expect(useAppStore.getState().rawNotes).toBe("one two from disk");
+  });
+
+  it("a detection that arrives while the first read runs is kept", async () => {
+    let answer: ((detection: MeetingDetection | null) => void) | null = null;
+    invokeMock.mockImplementation(
+      () =>
+        new Promise<MeetingDetection | null>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const load = useDetectStore.getState().loadDetection();
+    const newer = { id: "d2", started_at: "2026-01-05T09:00:00Z", app_name: "Zoom", event: null };
+    useDetectStore.getState().setDetection(newer);
+    answer!(null);
+    await load;
+    expect(useDetectStore.getState().detection).toEqual(newer);
+  });
+
+  it("CopyMenu gives focus back to More after a choice", async () => {
+    invokeMock.mockResolvedValue(null);
+    render(<CopyMenu meetingId="m1" source={{ kind: "enhanced" }} />);
+    const more = screen.getByRole("button", { name: "More copy options" });
+    fireEvent.click(more);
+    const choice = screen.getByRole("button", { name: "Export .md file…" });
+    choice.focus();
+    fireEvent.click(choice);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(more);
+    });
   });
 });

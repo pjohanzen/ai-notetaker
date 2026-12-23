@@ -71,6 +71,8 @@ interface AppStoreState {
   attendees: Attendee[];
   knownSpeakers: Speaker[];
   notesVersion: number;
+  /** Goes up when text from disk takes the place of the text on screen. */
+  notesReloads: number;
   isDirty: boolean;
   saveStatus: SaveStatus;
   saveError: string | null;
@@ -98,6 +100,7 @@ interface AppStoreState {
 
   updateRawNotes: (rawNotes: string, anchors: AnchorDraft[]) => void;
   flushRawNotes: () => Promise<boolean>;
+  leaveNotes: (leaveAnyway: () => void) => Promise<boolean>;
   reloadActiveMeetingFromDisk: () => Promise<void>;
   keepMyRawNotes: () => Promise<boolean>;
 
@@ -151,7 +154,8 @@ let saveChain: Promise<boolean> = Promise.resolve(true);
 let openMeetingSeq = 0;
 let insightsSeq = 0;
 let knownSpeakersSeq = 0;
-let vaultSyncSeq = 0;
+let outsideRawSeq = 0;
+let outsideEnhancedSeq = 0;
 
 const CONFLICT_GUARD_MESSAGE = "Choose Reload or Keep mine first.";
 
@@ -196,6 +200,7 @@ function recordingErrorState(error: unknown): Partial<AppStoreState> {
   };
 }
 
+/** Shows a meeting whose recording has just started, here or outside the window. */
 function openStartedMeeting(
   started: Meeting,
   eventId: string | null,
@@ -203,6 +208,8 @@ function openStartedMeeting(
   get: () => AppStoreState,
   fetchMetadata: boolean,
 ): void {
+  // A meeting still being read must not take the place of this one.
+  openMeetingSeq += 1;
   useAgendaStore.getState().closeBrief();
   if (eventId) useAgendaStore.getState().dismissReadyBrief(eventId);
   void useMemoryStore.getState().loadMeetingCommitments(started.id);
@@ -211,6 +218,7 @@ function openStartedMeeting(
   useTranscriptStore.getState().setMeetingTranscript(started.id, []);
   set((state) => ({
     isRecordingActionPending: false,
+    loadingMeetingDetail: false,
     meetings: upsertMeeting(state.meetings, started),
     activeMeetingId: started.id,
     activeMeeting: started,
@@ -269,6 +277,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   attendees: [],
   knownSpeakers: [],
   notesVersion: 0,
+  notesReloads: 0,
   isDirty: false,
   saveStatus: "idle",
   saveError: null,
@@ -377,14 +386,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
 
-    if (current.externalConflict && current.activeMeetingId !== id) {
-      set({ noticeError: CONFLICT_GUARD_MESSAGE });
-      return;
-    }
-
-    if (current.isDirty && current.activeMeetingId) {
-      await get().flushRawNotes();
-    }
+    if (!(await get().leaveNotes(() => void get().selectMeeting(id, seekMs)))) return;
 
     const seq = ++openMeetingSeq;
     set({
@@ -563,10 +565,44 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     return next;
   },
 
+  /**
+   * Saves before something else takes the editor's place. False while text is still unsaved: then
+   * the person decides, and `leaveAnyway` runs if they give that text up.
+   */
+  leaveNotes: async (leaveAnyway) => {
+    // Typing goes on while a save runs, so save until nothing is left.
+    while (get().activeMeetingId && get().isDirty && !get().externalConflict) {
+      if (!(await get().flushRawNotes())) break;
+    }
+    const { activeMeetingId, externalConflict, isDirty, saveError } = get();
+    if (activeMeetingId && externalConflict) {
+      set({ noticeError: CONFLICT_GUARD_MESSAGE });
+      return false;
+    }
+    if (activeMeetingId && isDirty) {
+      set({
+        confirmDialog: {
+          title: "Leave without saving?",
+          body: `Your latest notes could not be saved. ${saveError ?? ""} Leaving drops what you typed since the last save.`,
+          confirmLabel: "Leave without saving",
+          destructive: true,
+          onConfirm: async () => {
+            set({ isDirty: false, saveStatus: "idle", saveError: null });
+            leaveAnyway();
+          },
+        },
+      });
+      return false;
+    }
+    return true;
+  },
+
   reloadActiveMeetingFromDisk: async () => {
     const meetingId = get().activeMeetingId;
     if (!meetingId) return;
     const seq = ++openMeetingSeq;
+    // A save already on its way must land before the read, not after it.
+    await saveChain;
     try {
       const detail = await api.getMeeting(meetingId);
       if (seq !== openMeetingSeq || get().activeMeetingId !== meetingId) {
@@ -585,6 +621,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
         attendees: Array.isArray(detail.attendees) ? detail.attendees : [],
         notesVersion: state.notesVersion + 1,
+        notesReloads: state.notesReloads + 1,
         isDirty: false,
         externalConflict: false,
         saveStatus: "idle",
@@ -696,18 +733,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   startRecording: async (title = null, eventId = null) => {
     if (get().isRecordingActionPending) return;
-    if (get().externalConflict) {
-      set({ noticeError: CONFLICT_GUARD_MESSAGE });
-      return;
-    }
     set({ isRecordingActionPending: true, noticeError: null });
 
     try {
-      if (get().activeMeetingId && get().isDirty) {
-        await get().flushRawNotes();
+      if (!(await get().leaveNotes(() => void get().startRecording(title, eventId)))) {
+        set({ isRecordingActionPending: false });
+        return;
       }
       const meeting = await api.startRecording(title, eventId);
-      openStartedMeeting(meeting, eventId, set, get, eventId !== null);
+      const open = () => openStartedMeeting(meeting, eventId, set, get, eventId !== null);
+      // Starting takes a moment, and the open notes can be typed in until it is done.
+      if (await get().leaveNotes(open)) {
+        open();
+      } else {
+        set((state) => ({
+          isRecordingActionPending: false,
+          meetings: upsertMeeting(state.meetings, meeting),
+        }));
+      }
     } catch (error) {
       set(recordingErrorState(error));
     }
@@ -745,17 +788,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     if (payload.recording && payload.meeting) {
       const started = payload.meeting;
-      if (get().activeMeetingId && get().isDirty) {
-        await get().flushRawNotes();
-      }
-      if (get().externalConflict && get().activeMeetingId !== started.id) {
-        set((state) => ({
-          meetings: upsertMeeting(state.meetings, started),
-          noticeError: CONFLICT_GUARD_MESSAGE,
-        }));
-        return;
-      }
-      openStartedMeeting(started, null, set, get, true);
+      set((state) => ({ meetings: upsertMeeting(state.meetings, started) }));
+      // Opened already, for example by `bootstrap`: opening it again would empty its notes.
+      if (get().activeMeetingId === started.id) return;
+      const open = () => openStartedMeeting(started, null, set, get, true);
+      if (await get().leaveNotes(open)) open();
       return;
     }
 
@@ -822,20 +859,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
     }
 
-    const needReread = payload.enhanced_changed || (payload.raw_changed && !rawDirty);
-    if (!needReread) {
+    // Counted apart: a later change to one part must not drop the read of the other.
+    const rawSeq = payload.raw_changed ? ++outsideRawSeq : null;
+    const enhancedSeq = payload.enhanced_changed ? ++outsideEnhancedSeq : null;
+    if (enhancedSeq === null && (rawSeq === null || rawDirty)) {
       return;
     }
 
-    const seq = ++vaultSyncSeq;
     const openSeq = openMeetingSeq;
     try {
       const detail = await api.getMeeting(payload.meeting_id);
-      if (
-        seq !== vaultSyncSeq ||
-        openSeq !== openMeetingSeq ||
-        get().activeMeetingId !== payload.meeting_id
-      ) {
+      if (openSeq !== openMeetingSeq || get().activeMeetingId !== payload.meeting_id) {
         return;
       }
 
@@ -849,10 +883,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (payload.title_changed) {
           next.activeMeeting = detail.meeting;
         }
-        if (payload.enhanced_changed) {
+        if (enhancedSeq === outsideEnhancedSeq) {
           next.enhancedNotes = detail.enhanced_notes;
         }
-        if (payload.raw_changed) {
+        if (rawSeq === outsideRawSeq && !rawDirty) {
           // Re-check dirtiness after the async read so edits typed in the meantime survive.
           if (latest.isDirty || latest.externalConflict) {
             next.externalConflict = true;
@@ -861,6 +895,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             next.rawNotes = detail.raw_notes;
             next.savedRawNotes = detail.raw_notes;
             next.anchors = toAnchorDrafts(detail.anchors);
+            next.notesReloads = latest.notesReloads + 1;
             next.saveStatus = "idle";
             next.saveError = null;
           }
@@ -1218,7 +1253,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     openMeetingSeq = 0;
     insightsSeq = 0;
     knownSpeakersSeq = 0;
-    vaultSyncSeq = 0;
+    outsideRawSeq = 0;
+    outsideEnhancedSeq = 0;
     useRecordingStore.getState().reset();
     useTranscriptStore.getState().clear();
     usePlayerStore.getState().clearRequest();
@@ -1247,6 +1283,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       attendees: [],
       knownSpeakers: [],
       notesVersion: 0,
+      notesReloads: 0,
       isDirty: false,
       saveStatus: "idle",
       saveError: null,

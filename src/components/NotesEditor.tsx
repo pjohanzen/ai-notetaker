@@ -27,6 +27,7 @@ export function NotesEditor() {
   const activeMeetingId = useAppStore((s) => s.activeMeetingId);
   const rawNotes = useAppStore((s) => s.rawNotes);
   const anchors = useAppStore((s) => s.anchors);
+  const notesReloads = useAppStore((s) => s.notesReloads);
   const saveStatus = useAppStore((s) => s.saveStatus);
   const saveError = useAppStore((s) => s.saveError);
   const updateRawNotes = useAppStore((s) => s.updateRawNotes);
@@ -43,6 +44,7 @@ export function NotesEditor() {
   const mirrorRef = useRef<HTMLDivElement>(null);
   const gutterInnerRef = useRef<HTMLDivElement>(null);
   const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null);
+  const selectionRef = useRef({ start: 0, end: 0 });
 
   const undoStackRef = useRef<Snapshot[]>([]);
   const redoStackRef = useRef<Snapshot[]>([]);
@@ -68,6 +70,18 @@ export function NotesEditor() {
       gutterInnerRef.current.style.transform = "translateY(0px)";
     }
   }, [activeMeetingId]);
+
+  // Text from disk replaced the text here. Undo must not bring back what it replaced, and the
+  // cursor stays where it was: setting a textarea's value moves it to the end.
+  useLayoutEffect(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    lastSnapshotTimeRef.current = 0;
+    const textarea = textareaRef.current;
+    if (textarea && document.activeElement === textarea) {
+      textarea.setSelectionRange(selectionRef.current.start, selectionRef.current.end);
+    }
+  }, [notesReloads]);
 
   // Apply cursor position queued by programmatic edits (Enter continuation, Undo/Redo).
   useLayoutEffect(() => {
@@ -310,6 +324,12 @@ export function NotesEditor() {
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             onScroll={handleScroll}
+            onSelect={(e) => {
+              selectionRef.current = {
+                start: e.currentTarget.selectionStart,
+                end: e.currentTarget.selectionEnd,
+              };
+            }}
             placeholder={
               isRecordingThisMeeting
                 ? "Type notes… Starting a bullet or pressing ⌘⇧M marks the current time."
@@ -322,7 +342,7 @@ export function NotesEditor() {
       </div>
 
       {/* Subtle footer line inside notes pane for save status and shortcut hint. */}
-      <div className="flex h-6 shrink-0 items-center justify-between px-4 pl-[68px] text-xs text-muted">
+      <div className="flex h-6 shrink-0 items-center justify-between pr-4 pl-17 text-xs text-muted">
         <span>
           {isRecordingThisMeeting ? "New bullets and ⌘⇧M mark the current time." : ""}
         </span>

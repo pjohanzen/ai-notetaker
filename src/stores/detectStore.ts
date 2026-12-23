@@ -13,21 +13,29 @@ interface DetectStoreState {
   resetForTests: () => void;
 }
 
+/** Goes up with every event, so a slower first read never replaces something newer. */
+let changes = 0;
+
 export const useDetectStore = create<DetectStoreState>((set, get) => ({
   detection: null,
 
   loadDetection: async () => {
     try {
+      const before = changes;
       const detection = await api.meetingDetection();
-      set({ detection: detection ?? null });
+      if (changes === before) set({ detection: detection ?? null });
     } catch {
       // Leave detection unset if unavailable (for example, in tests without a mock).
     }
   },
 
-  setDetection: (detection) => set({ detection }),
+  setDetection: (detection) => {
+    changes += 1;
+    set({ detection });
+  },
 
   clearDetection: (id) => {
+    changes += 1;
     if (id === undefined || get().detection?.id === id) {
       set({ detection: null });
     }

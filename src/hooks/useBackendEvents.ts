@@ -196,7 +196,6 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
 
     try {
       const win = getCurrentWindow();
-      let allowClose = false;
       attach(
         win.onCloseRequested(async (event) => {
           const settings = useAppStore.getState().settings;
@@ -210,16 +209,9 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
             await useAppStore.getState().flushRawNotes();
             return;
           }
-          if (allowClose || !useAppStore.getState().isDirty) {
-            return;
-          }
-          event.preventDefault();
-          await useAppStore.getState().flushRawNotes();
-          allowClose = true;
-          try {
-            await win.close();
-          } finally {
-            allowClose = false;
+          // Unless prevented, the same wrapper closes the window once this returns.
+          if (!(await useAppStore.getState().leaveNotes(() => void win.destroy()))) {
+            event.preventDefault();
           }
         }),
         lifecycle,

@@ -31,6 +31,7 @@ export function CopyMenu({ meetingId, source, disabled = false, extraActions }: 
   const [copied, setCopied] = useState(false);
   const [savedName, setSavedName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [returnFocus, setReturnFocus] = useState(false);
 
   const key = sourceKey(source);
 
@@ -49,6 +50,13 @@ export function CopyMenu({ meetingId, source, disabled = false, extraActions }: 
       }
     };
   }, []);
+
+  // The choice that was used is gone and More was disabled meanwhile, so give focus back after.
+  useEffect(() => {
+    if (busy || !returnFocus) return;
+    setReturnFocus(false);
+    if (document.activeElement === document.body) moreBtnRef.current?.focus();
+  }, [busy, returnFocus]);
 
   const flashCopied = () => {
     setCopied(true);
@@ -154,7 +162,10 @@ export function CopyMenu({ meetingId, source, disabled = false, extraActions }: 
           <button
             type="button"
             disabled={isDisabled}
-            onClick={() => void runCopy("markdown")}
+            onClick={() => {
+              setReturnFocus(true);
+              void runCopy("markdown");
+            }}
             className="block w-full rounded-control px-2 py-1 text-left text-xs text-ink hover:bg-rail disabled:opacity-40"
           >
             Copy Markdown
@@ -162,7 +173,10 @@ export function CopyMenu({ meetingId, source, disabled = false, extraActions }: 
           <button
             type="button"
             disabled={isDisabled}
-            onClick={() => void runExport()}
+            onClick={() => {
+              setReturnFocus(true);
+              void runExport();
+            }}
             className="block w-full rounded-control px-2 py-1 text-left text-xs text-ink hover:bg-rail disabled:opacity-40"
           >
             Export .md file…

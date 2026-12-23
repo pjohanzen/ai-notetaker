@@ -354,6 +354,38 @@ export function RecipesTab() {
             <ul className="space-y-4">
               {runs.map((run) => {
                 const pickerOpen = sendingPickerRunId === run.id;
+                const otherActions = (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isLocalOnlyMeeting}
+                      onClick={() =>
+                        setSendingPickerRunId((curr) => (curr === run.id ? null : run.id))
+                      }
+                      className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail disabled:opacity-40"
+                    >
+                      Send to webhook
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmDialog({
+                          title: `Delete "${run.recipe_name}" output?`,
+                          body: "This permanently deletes this saved recipe output. Your meeting notes stay untouched.",
+                          confirmLabel: "Delete output",
+                          destructive: true,
+                          onConfirm: async () => {
+                            await deleteRecipeRun(run.id);
+                          },
+                        })
+                      }
+                      className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-record hover:bg-rail"
+                    >
+                      Delete
+                    </button>
+                  </>
+                );
                 return (
                   <li
                     key={run.id}
@@ -376,38 +408,7 @@ export function RecipesTab() {
                         <CopyMenu
                           meetingId={activeMeeting.id}
                           source={{ kind: "recipe_run", run_id: run.id }}
-                          extraActions={
-                            <>
-                              <button
-                                type="button"
-                                disabled={isLocalOnlyMeeting}
-                                onClick={() =>
-                                  setSendingPickerRunId((curr) => (curr === run.id ? null : run.id))
-                                }
-                                className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail disabled:opacity-40"
-                              >
-                                Send to webhook
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setConfirmDialog({
-                                    title: `Delete "${run.recipe_name}" output?`,
-                                    body: "This permanently deletes this saved recipe output. Your meeting notes stay untouched.",
-                                    confirmLabel: "Delete output",
-                                    destructive: true,
-                                    onConfirm: async () => {
-                                      await deleteRecipeRun(run.id);
-                                    },
-                                  })
-                                }
-                                className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-record hover:bg-rail"
-                              >
-                                Delete
-                              </button>
-                            </>
-                          }
+                          extraActions={otherActions}
                         />
                       ) : (
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -420,35 +421,7 @@ export function RecipesTab() {
                               ? "Copied"
                               : copyLabelForFormat(run.output_format)}
                           </button>
-
-                          <button
-                            type="button"
-                            disabled={isLocalOnlyMeeting}
-                            onClick={() =>
-                              setSendingPickerRunId((curr) => (curr === run.id ? null : run.id))
-                            }
-                            className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail disabled:opacity-40"
-                          >
-                            Send to webhook
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmDialog({
-                                title: `Delete "${run.recipe_name}" output?`,
-                                body: "This permanently deletes this saved recipe output. Your meeting notes stay untouched.",
-                                confirmLabel: "Delete output",
-                                destructive: true,
-                                onConfirm: async () => {
-                                  await deleteRecipeRun(run.id);
-                                },
-                              })
-                            }
-                            className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-record hover:bg-rail"
-                          >
-                            Delete
-                          </button>
+                          {otherActions}
                         </div>
                       )}
 
