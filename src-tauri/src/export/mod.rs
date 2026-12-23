@@ -14,3 +14,8 @@
 //! The rules are in `docs/swarm/phase3.5/PLAN.md` ("Copy rules").
 
 pub mod commands;
+mod markdown;
+mod pasteboard;
+
+#[cfg(test)]
+mod tests;
