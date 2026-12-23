@@ -48,8 +48,9 @@ None yet.
 
 ## Next step
 
-1. W4 brief written: `docs/swarm/phase3.5/4-frontend-perf-layout.md` (checklist, close-to-tray
-   fix, save base). W4 starts only after Gate 1, from the merged `main`.
+1. Briefs written for every later stage: W4 `4-frontend-perf-layout.md` (checklist,
+   close-to-tray fix, save base), QA-1 `5-qa-backend.md`, QA-2 `6-qa-frontend-visual.md`. W4
+   starts only after Gate 1, from the merged `main`; QA after Gate 2.
 2. After the Antigravity quota resets (about 05:43 PST): resume W1, W2 and W3 with
    `t3_thread_send` to each paused child thread: "The quota has reset. Continue from the files
    already in your worktree, finish the brief, run the checks, commit, and report as COMMON.md
