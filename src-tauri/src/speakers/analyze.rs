@@ -9,8 +9,8 @@ use rusqlite::{OptionalExtension, params};
 use crate::{
     audio::reader::{Channel, RecordingReader},
     contracts::{
-        AppError, AppResult, SpeakerMatchState, Track, VOICE_AUTO_THRESHOLD, VOICE_MIN_LEAD,
-        VOICE_MIN_MATCH_MS, VOICE_SUGGEST_THRESHOLD,
+        AppError, AppResult, SpeakerMatchState, Track, VOICE_MIN_LEAD, VOICE_MIN_MATCH_MS,
+        VoiceStrictness, VoiceThresholds,
     },
     helper::ModelHelper,
     storage::Store,
@@ -18,7 +18,7 @@ use crate::{
 
 use super::{
     EMBEDDING_DIM, VoiceRequest, cosine, decode_embedding, encode_embedding,
-    grouping::{Clip, single_voice, split_voices},
+    grouping::{Clip, single_voice_with_threshold, split_voices_with_threshold},
     normalize,
 };
 
@@ -183,6 +183,12 @@ pub(crate) fn analyze_meeting_with_embedder(
     model_id: &str,
     meeting_id: &str,
 ) -> AppResult<()> {
+    let thresholds = store
+        .settings()
+        .map(|settings| settings.voice_strictness)
+        .unwrap_or(VoiceStrictness::Balanced)
+        .thresholds();
+
     let (audio_path, segments, existing, voiceprints) = store.with_conn(|conn| {
         let audio_path: Option<String> = conn
             .prepare_cached("SELECT audio_path FROM meetings WHERE id = ?1")
@@ -320,11 +326,16 @@ pub(crate) fn analyze_meeting_with_embedder(
         error: None,
     };
     let (relabels, observations) = if is_undiarized {
-        split_undiarized(&others_segments, &mut listener)
+        split_undiarized(&others_segments, &mut listener, thresholds.same_voice)
     } else {
         (
             Vec::new(),
-            observe_labels(&others_segments, &existing, &mut listener),
+            observe_labels(
+                &others_segments,
+                &existing,
+                &mut listener,
+                thresholds.same_voice,
+            ),
         )
     };
     listener.check()?;
@@ -339,7 +350,8 @@ pub(crate) fn analyze_meeting_with_embedder(
         .filter_map(|row| row.speaker_id.clone())
         .collect();
 
-    let decisions = classify_labels(&observations, &voiceprints, &confirmed_ids);
+    let decisions =
+        classify_labels_with_thresholds(&observations, &voiceprints, &confirmed_ids, thresholds);
     let remove_stale_others = is_undiarized
         && !relabels.is_empty()
         && relabels.len() == others_segments.len()
@@ -436,6 +448,7 @@ fn observe_labels(
     segments: &[&SegmentRow],
     existing: &HashMap<String, ExistingSpeaker>,
     listener: &mut Listener<'_>,
+    same_voice: f32,
 ) -> Vec<LabelObservation> {
     let mut by_label: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
     for segment in segments {
@@ -465,7 +478,7 @@ fn observe_labels(
                     clips.push(clip);
                 }
             }
-            let voice = single_voice(&clips);
+            let voice = single_voice_with_threshold(&clips, same_voice);
             LabelObservation {
                 label: label.to_owned(),
                 speech_ms: voice
@@ -482,12 +495,13 @@ fn observe_labels(
 fn split_undiarized(
     segments: &[&SegmentRow],
     listener: &mut Listener<'_>,
+    same_voice: f32,
 ) -> (Vec<(String, String)>, Vec<LabelObservation>) {
     let clips: Vec<Option<Clip>> = segments
         .iter()
         .map(|segment| listener.clip(segment.start_ms, segment.end_ms))
         .collect();
-    let (voices, mut assigned) = split_voices(&clips);
+    let (voices, mut assigned) = split_voices_with_threshold(&clips, same_voice);
 
     let judged: Vec<(i64, i64, Option<usize>)> = segments
         .iter()
@@ -548,10 +562,27 @@ pub(crate) fn neighbor_voice(
 }
 
 /// Applies matching thresholds, runner-up lead rule, and one-person-one-auto deduplication.
+#[cfg(test)]
 pub(crate) fn classify_labels(
     observations: &[LabelObservation],
     voiceprints: &[Voiceprint],
     confirmed_speaker_ids: &HashSet<String>,
+) -> Vec<LabelDecision> {
+    classify_labels_with_thresholds(
+        observations,
+        voiceprints,
+        confirmed_speaker_ids,
+        VoiceStrictness::Balanced.thresholds(),
+    )
+}
+
+/// Applies the given matching thresholds, runner-up lead rule, and one-person-one-auto
+/// deduplication.
+pub(crate) fn classify_labels_with_thresholds(
+    observations: &[LabelObservation],
+    voiceprints: &[Voiceprint],
+    confirmed_speaker_ids: &HashSet<String>,
+    thresholds: VoiceThresholds,
 ) -> Vec<LabelDecision> {
     let mut decisions = Vec::with_capacity(observations.len());
 
@@ -619,13 +650,13 @@ pub(crate) fn classify_labels(
             .get(1)
             .is_none_or(|&(_, runner_up)| best_score - runner_up >= VOICE_MIN_LEAD);
 
-        let (speaker_id, state, score) = if best_score >= VOICE_AUTO_THRESHOLD && has_lead {
+        let (speaker_id, state, score) = if best_score >= thresholds.auto && has_lead {
             (
                 Some(best_id.to_owned()),
                 SpeakerMatchState::Auto,
                 Some(best_score),
             )
-        } else if best_score >= VOICE_SUGGEST_THRESHOLD {
+        } else if best_score >= thresholds.suggest {
             (
                 Some(best_id.to_owned()),
                 SpeakerMatchState::Suggested,

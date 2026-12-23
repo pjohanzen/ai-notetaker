@@ -9,9 +9,6 @@ use super::{average_and_normalize, cosine};
 
 /// Shorter clips can join a group but never start one.
 const SEED_MS: i64 = 2_000;
-/// Two groups are one voice when their averages score at least this. In simulated meetings
-/// of 1 to 4 voices, 0.65 joined different people now and then, and 0.70 split one person.
-const SAME_VOICE: f32 = 0.68;
 /// Less speech than this is not enough to call someone a separate speaker.
 const MIN_VOICE_MS: i64 = 4_000;
 /// A clip joins the closest voice from here, if no other voice is nearly as close.
@@ -50,12 +47,24 @@ impl Voice {
 }
 
 /// The voice behind one diarized label. `None` when more than one person seems to share it.
+#[cfg(test)]
 pub(crate) fn single_voice(clips: &[Clip]) -> Option<Voice> {
+    single_voice_with_threshold(
+        clips,
+        crate::contracts::VoiceStrictness::Balanced
+            .thresholds()
+            .same_voice,
+    )
+}
+
+/// The voice behind one diarized label, using the given grouping threshold.
+/// `None` when more than one person seems to share it.
+pub(crate) fn single_voice_with_threshold(clips: &[Clip], same_voice: f32) -> Option<Voice> {
     let mut seeds = longest_seeds(clips.iter().enumerate());
     if seeds.is_empty() {
         seeds = (0..clips.len().min(MAX_SEEDS)).collect();
     }
-    let main = group(clips, &seeds)
+    let main = group(clips, &seeds, same_voice)
         .into_iter()
         .max_by_key(|members| total_ms(clips, members))?;
     let average = Voice::of(main.iter().map(|&index| &clips[index]))?;
@@ -75,7 +84,21 @@ pub(crate) fn single_voice(clips: &[Clip]) -> Option<Voice> {
 
 /// Splits clips in time order by who is speaking. Returns the voices by first appearance, and
 /// for each clip the index of its voice. `None` in, or a clip that fits nobody, is `None` out.
+#[cfg(test)]
 pub(crate) fn split_voices(clips: &[Option<Clip>]) -> (Vec<Voice>, Vec<Option<usize>>) {
+    split_voices_with_threshold(
+        clips,
+        crate::contracts::VoiceStrictness::Balanced
+            .thresholds()
+            .same_voice,
+    )
+}
+
+/// Splits clips in time order by who is speaking, using the given grouping threshold.
+pub(crate) fn split_voices_with_threshold(
+    clips: &[Option<Clip>],
+    same_voice: f32,
+) -> (Vec<Voice>, Vec<Option<usize>>) {
     let known: Vec<(usize, &Clip)> = clips
         .iter()
         .enumerate()
@@ -84,7 +107,7 @@ pub(crate) fn split_voices(clips: &[Option<Clip>]) -> (Vec<Voice>, Vec<Option<us
     let owned: Vec<Clip> = known.iter().map(|(_, clip)| (*clip).clone()).collect();
 
     let seeds = longest_seeds(owned.iter().enumerate());
-    let mut groups: Vec<(Vec<usize>, Voice)> = group(&owned, &seeds)
+    let mut groups: Vec<(Vec<usize>, Voice)> = group(&owned, &seeds, same_voice)
         .into_iter()
         .filter(|members| total_ms(&owned, members) >= MIN_VOICE_MS)
         .filter_map(|members| {
@@ -146,7 +169,7 @@ fn total_ms(clips: &[Clip], members: &[usize]) -> i64 {
 }
 
 /// Joins the two closest groups, by their averages, until none are close enough.
-fn group(clips: &[Clip], seeds: &[usize]) -> Vec<Vec<usize>> {
+fn group(clips: &[Clip], seeds: &[usize], same_voice: f32) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = seeds.iter().map(|&index| vec![index]).collect();
     let mut sums: Vec<Vec<f32>> = seeds
         .iter()
@@ -161,7 +184,7 @@ fn group(clips: &[Clip], seeds: &[usize]) -> Vec<Vec<usize>> {
         .collect();
 
     loop {
-        let mut closest = (SAME_VOICE, None);
+        let mut closest = (same_voice, None);
         for (a, row) in scores.iter().enumerate() {
             for (b, &score) in row.iter().enumerate().skip(a + 1) {
                 if score >= closest.0 {
