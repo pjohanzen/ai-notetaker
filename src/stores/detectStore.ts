@@ -15,6 +15,8 @@ interface DetectStoreState {
 
 /** Goes up with every event, so a slower first read never replaces something newer. */
 let changes = 0;
+/** The backend sends from more than one thread, so a "cleared" can overtake its "detected". */
+let lastClearedId: string | null = null;
 
 export const useDetectStore = create<DetectStoreState>((set, get) => ({
   detection: null,
@@ -30,12 +32,14 @@ export const useDetectStore = create<DetectStoreState>((set, get) => ({
   },
 
   setDetection: (detection) => {
+    if (detection.id === lastClearedId) return;
     changes += 1;
     set({ detection });
   },
 
   clearDetection: (id) => {
     changes += 1;
+    lastClearedId = id ?? lastClearedId;
     if (id === undefined || get().detection?.id === id) {
       set({ detection: null });
     }
@@ -63,5 +67,8 @@ export const useDetectStore = create<DetectStoreState>((set, get) => ({
     }
   },
 
-  resetForTests: () => set({ detection: null }),
+  resetForTests: () => {
+    lastClearedId = null;
+    set({ detection: null });
+  },
 }));
