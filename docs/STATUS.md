@@ -57,8 +57,8 @@ The run's own log, with every model choice and failover, is `docs/OVERNIGHT_RUN.
 | Wave 1: `vault-watcher` (outside edits, self-write registry) | Neon, then Claude Opus 5.5 worker | COMPLETED (`baea48f`) |
 | Wave 1: `export-clipboard` (rich copy, Markdown copy, `.md` export) | Neon, then Claude Sonnet 5.5 and 5.6 workers | COMPLETED (`d63bee5`) |
 | Wave 2: `frontend-perf-layout` (on-demand loading, 820 px layout, settings, copy menu, banners) | Gemini Helium (High) worker | COMPLETED (`9010caa`) |
-| Wave 3: backend QA, frontend and visual QA | Gemini Neon (Medium) workers | COMPLETED (`1efc394`, `656b696`) |
-| Final build, footprint audit, live checks | Lead | PLANNED |
+| Wave 3: backend QA, frontend and visual QA, re-check of unsaved notes | Gemini Neon (Medium) workers | COMPLETED (`1efc394`, `656b696`, `592e457`) |
+| Final build, footprint audit, live checks | Lead | COMPLETED |
 | Detection with real calls, paste into Docs and Slack, menu bar feel | Manual | WAITING ON EXTERNAL PARTY |
 
 ## Later phases

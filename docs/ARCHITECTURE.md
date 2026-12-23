@@ -266,6 +266,14 @@ person stuck. The open meeting changes only once the next one has been read, so 
 `activeMeetingId` always belong together. Text that comes from disk clears the undo history:
 undoing past it would write the replaced text back.
 
+"Leave without saving" gives up one version of the text for one attempt (`givenUpVersion`). The
+notes stay marked unsaved until something else has taken their place, so a switch that then fails
+does not leave text on screen that looks saved. In the outside-edit banner the last choice counts
+(`conflictChoiceSeq`): Reload and Keep mine never both run, and text typed while Reload reads stays,
+with the banner. `notesModel.qa.test.ts` plays 2,000 random orders of clicks, saves, reads, failures
+and outside edits against the store and checks after every step that no typed text is lost or
+saved to another meeting.
+
 **The window loads what it shows.** `React.lazy` for Settings and each of its tabs, Enhanced
 notes, Commitments, Recipes, the brief, Memory, Co-Pilot and the two dialogs. The code that needs
 `marked` and `dompurify` is `lib/citations.ts`, which nothing loaded at startup imports; labels
@@ -330,11 +338,11 @@ unknown frontmatter keys, survive every save.
 | Measure | Wave 0 | Phase 1 | Phase 2 | Phase 3 | Phase 3.5 | Limit |
 |---|---|---|---|---|---|---|
 | `.app` bundle, as Tauri reports it | 3.66 MB | 5.58 MiB | 7.79 MiB | 9.02 MiB | 9.60 MiB | 12 MiB (22 MB before Phase 3.5) |
-| JavaScript loaded at startup, gzipped | 68 kB | 123.16 kB | 136.55 kB | 148.28 kB | 99.74 kB | 115 kB (150 kB before Phase 3.5) |
-| JavaScript loaded on demand, gzipped | — | — | — | — | 73.5 kB in 28 chunks | — |
+| JavaScript loaded at startup, gzipped | 68 kB | 123.16 kB | 136.55 kB | 148.28 kB | 100.03 kB | 115 kB (150 kB before Phase 3.5) |
+| JavaScript loaded on demand, gzipped | — | — | — | — | 65.9 kB in 23 chunks | — |
 | Frontend CSS, gzipped | — | 5.59 kB | 5.94 kB | 6.06 kB | 6.36 kB | — |
-| Idle memory, app process | 29 MB | 26 MB | 28 MB | 29 MB | 28 MB | 25 to 40 MB |
-| Idle memory, WebKit processes | 45 MB | 59.5 MB | 51.5 MB (35 + 11 + 5.5) | 57.7 MB (37 + 14 + 6.7) | 50.5 MB (31 + 14 + 5.5) | — |
+| Idle memory, app process | 29 MB | 26 MB | 28 MB | 29 MB | 27 MB | 25 to 40 MB |
+| Idle memory, WebKit processes | 45 MB | 59.5 MB | 51.5 MB (35 + 11 + 5.5) | 57.7 MB (37 + 14 + 6.7) | 47.5 MB (31 + 11 + 5.5) | — |
 | Whisper Base helper, while in use | — | — | 102 to 149 MB | unchanged | unchanged | — |
 | Voice helper, while in use | — | — | 25 MB | unchanged | unchanged | — |
 | MCP server (`--mcp-stdio`), peak while a client uses it | — | — | — | 13 MB | 13 MB | — |

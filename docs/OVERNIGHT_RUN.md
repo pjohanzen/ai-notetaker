@@ -69,6 +69,7 @@ there means the orchestrator is limited too, and both pause until T3 resumes the
 | about 06:02 | QA-1 | Neon, medium | — | Completed (6 commits to `5d1bf7c`). No quota stop |
 | about 06:08 | QA-2 | Neon, medium | — | Completed (to `f37f54f`), 3 findings. No quota stop |
 | 06:11 | QA-3, re-check of the fixes | — | Neon, medium | The fixes are Opus's, so another model looks at them once more. Small: one store and its tests |
+| about 06:21 | QA-3 | Neon, medium | — | Completed (`ff7a9e3`), 3 findings and a random event-order test. No quota stop |
 
 ## Stages
 
@@ -91,9 +92,10 @@ there means the orchestrator is limited too, and both pause until T3 resumes the
 | Gate 2, real app | COMPLETED | — | The release build on a throwaway `HOME`, with a test probe pressing the red button from inside a copy of the app. Before W4: with keep-running off, the button did nothing. Now: it saves text typed 50 ms earlier and quits; with keep-running on it hides the window, saves, and Quit still quits; notes that cannot be saved keep the window open and ask. An outside edit shows in the open window; with unsaved text the banner opens, and Keep mine keeps it. `.app` 9.60 MiB |
 | 3a QA-1 backend | COMPLETED | `1efc394` | 20 new tests (345 Rust tests in all), no bug found. Because a report without findings proves little, Opus broke four things on purpose (link schemes, the detection gap, the Local-Only filter for MCP, the debounce limit): four of its tests failed, one for each |
 | 3b QA-2 frontend visual | COMPLETED | `656b696` | 14 new tests, 14 pictures looked at, 3 findings, all fixed in `947c38f` with their tests turned on. 110 Vitest, 345 Rust. Entry 99.74 kB gzip |
-| 3c QA-3 re-check of the fixes | IN PROGRESS | — | Started 06:11 on Neon, medium |
-| Final build, first pass | COMPLETED | — | Release `.app` from `842514a`: 9.60 MiB. Idle on a throwaway `HOME`: app process 27 to 28 MB, 0.0% CPU, WebKit 50.5 MB. MCP server peak 13 MB. MCP smoke test 17 of 17. Outside edits reach `--mcp-stdio` in 0.62 to 0.66 s, in 0.25 s when made while the app was closed; 50 quick saves settle in 0.6 s. The real-app checks pass: close with unsaved text, close with keep-running on, notes that cannot be saved, a meeting switch that fails. `tauri dev` boots, schema 4. The real data folder did not change. Repeated only if QA-3 leads to app changes |
-| Final checks on the last commit, briefing | IN PROGRESS | — | Waits for QA-3 |
+| 3c QA-3 re-check of the fixes | COMPLETED | `592e457` | 3 findings, all fixed in `0ffb051`. Opus widened its model test (typing and Keep mine during a Reload, longer sequences, every promise finished) and ran it on up to 100,000 sequences; that found 5 more rare states, fixed too. 11 new tests in all. Each fix was removed in turn: a test failed every time. 121 Vitest, 345 Rust. QA round 2 of 2 |
+| Final build, first pass | COMPLETED | — | Release `.app` from `842514a`: 9.60 MiB. Idle on a throwaway `HOME`: app process 27 to 28 MB, 0.0% CPU, WebKit 50.5 MB. MCP server peak 13 MB. MCP smoke test 17 of 17. Outside edits reach `--mcp-stdio` in 0.62 to 0.66 s, in 0.25 s when made while the app was closed; 50 quick saves settle in 0.6 s. The real-app checks pass: close with unsaved text, close with keep-running on, notes that cannot be saved, a meeting switch that fails. `tauri dev` boots, schema 4. The real data folder did not change. Repeated below, because QA-3 led to app changes |
+| Final build, last pass | COMPLETED | — | Release `.app` from `592e457`: 9.60 MiB. Entry 100.03 kB gzip, 65.9 kB in 23 chunks on demand. Idle: app process 27 MB, 0.0% CPU, WebKit 47.5 MB. MCP smoke test 17 of 17. Outside edits reach `--mcp-stdio` in 0.62 to 0.70 s, in 0.34 s when made while the app was closed. Seven real-app checks pass, two of them new: Reload in the banner, and text given up before a switch that fails, which the window still asks about when closed. The real data folder did not change |
+| All checks on the last commit | COMPLETED | — | `cargo fmt --check`, `cargo clippy --all-targets`, `cargo test`, `npm run typecheck`, `npm test`, a `tauri dev` boot. Clean tree, nothing pushed |
 
 ## Worktrees
 
@@ -119,6 +121,20 @@ QA-2 (frontend), all fixed in `947c38f`:
 | 2 | Minor | A detection whose "cleared" event overtook its "detected" event was shown | The last cleared id is remembered |
 | 3 | Minor | "Saved" beside the banner that says the file was changed outside | No save status while the banner is open |
 
+QA-3 (unsaved notes, second look) and the longer runs of its model, all fixed in `0ffb051`:
+
+| # | Severity | Finding | Fix |
+|---|---|---|---|
+| 1 | Medium | Text typed after a click on Reload was replaced when the read came back | That text stays, and the banner stays open |
+| 2 | Medium | Clicking a new recording in the list just as it opened by itself read it a second time, over text typed since | The store looks again whether it is open once the save is done |
+| 3 | Low to medium | Reload, then Keep mine, during a save: both ran, and screen and file ended up different | Only the last choice is carried out |
+| 4 | Medium (longer runs) | "Leave without saving", then the switch fails: the text on screen counted as saved, and was dropped without a question later | It stays marked unsaved until something else has taken its place |
+| 5 | Low (longer runs) | Keep mine finishing after a later Reload opened saving again too early | The banner stays until Reload is done |
+| 6 | Low (longer runs) | A new recording opened empty although its file already had notes from another app | Its file is read, and shown if nothing was typed yet |
+| 7 | Low (longer runs) | A meeting opened again while its own old save was landing showed the text before it | Opening waits for the save |
+| 8 | Low (longer runs) | A save dropped with its deleted meeting made the app ask about the notes opened since | It only counts for its own meeting |
+| 9 | Low (Opus's review) | One more outside edit while Reload was reading could be missed until the next save | The banner stays open for it |
+
 ## Limit pauses
 
 | When | Who | What | Resume |
@@ -129,8 +145,5 @@ QA-2 (frontend), all fixed in `947c38f`:
 
 ## Next step
 
-1. QA-3 (Neon) re-checks the fixes; its completion wakes the thread. Fix what it proves (round 2,
-   the last one), merge its tests.
-2. If that changes app code: release build, size, chunks, idle memory, MCP checks and the real-app
-   checks again. Otherwise the numbers in the "Final build, first pass" row stand.
-3. All checks on the last commit, then the morning briefing.
+None: Phase 3.5 is complete. Left for a person: the checks that need real calls and other apps (see
+the morning briefing), the old worktrees, and a private remote backup.
