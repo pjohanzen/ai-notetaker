@@ -1424,3 +1424,215 @@ fn analyzed(
     }
     labels
 }
+
+// ---------------------------------------------------------------- voice strictness presets
+
+#[test]
+fn voice_preset_balanced_matches_phase2_thresholds() {
+    use super::analyze::classify_labels_with_thresholds;
+    use super::grouping::{single_voice_with_threshold, split_voices_with_threshold};
+    use crate::contracts::VoiceStrictness;
+
+    let balanced = VoiceStrictness::Balanced.thresholds();
+    assert_eq!(balanced.auto, VOICE_AUTO_THRESHOLD);
+    assert_eq!(balanced.suggest, VOICE_SUGGEST_THRESHOLD);
+    assert_eq!(balanced.same_voice, 0.68);
+
+    // Grouping matches Phase 2 default.
+    let clips = vec![
+        Some(Clip {
+            embedding: basis(0),
+            ms: 5_000,
+        }),
+        Some(Clip {
+            embedding: vec_at_cosine(0.70, 1),
+            ms: 5_000,
+        }),
+    ];
+    assert_eq!(
+        split_voices(&clips),
+        split_voices_with_threshold(&clips, balanced.same_voice)
+    );
+    let owned: Vec<Clip> = clips.iter().flatten().cloned().collect();
+    assert_eq!(
+        single_voice(&owned),
+        single_voice_with_threshold(&owned, balanced.same_voice)
+    );
+
+    // Classification matches Phase 2 default.
+    let obs = vec![LabelObservation {
+        label: "Speaker 1".into(),
+        embedding: Some(basis(0)),
+        speech_ms: VOICE_MIN_MATCH_MS,
+    }];
+    let vps = vec![Voiceprint {
+        speaker_id: "alice".into(),
+        embedding: vec_at_cosine(0.80, 1),
+    }];
+    let empty = HashSet::new();
+    assert_eq!(
+        classify_labels(&obs, &vps, &empty),
+        classify_labels_with_thresholds(&obs, &vps, &empty, balanced)
+    );
+}
+
+#[test]
+fn voice_preset_grouping_splits_070_pair_under_strict_and_merges_under_balanced_and_relaxed() {
+    use super::grouping::split_voices_with_threshold;
+    use crate::contracts::VoiceStrictness;
+
+    let clips = vec![
+        Some(Clip {
+            embedding: basis(0),
+            ms: 5_000,
+        }),
+        Some(Clip {
+            embedding: vec_at_cosine(0.70, 1),
+            ms: 5_000,
+        }),
+    ];
+
+    let (strict_voices, strict_assigned) =
+        split_voices_with_threshold(&clips, VoiceStrictness::Strict.thresholds().same_voice);
+    assert_eq!(strict_voices.len(), 2);
+    assert_eq!(strict_assigned, vec![Some(0), Some(1)]);
+
+    let (balanced_voices, balanced_assigned) =
+        split_voices_with_threshold(&clips, VoiceStrictness::Balanced.thresholds().same_voice);
+    assert_eq!(balanced_voices.len(), 1);
+    assert_eq!(balanced_assigned, vec![Some(0), Some(0)]);
+
+    let (relaxed_voices, relaxed_assigned) =
+        split_voices_with_threshold(&clips, VoiceStrictness::Relaxed.thresholds().same_voice);
+    assert_eq!(relaxed_voices.len(), 1);
+    assert_eq!(relaxed_assigned, vec![Some(0), Some(0)]);
+}
+
+#[test]
+fn voice_preset_matching_thresholds_for_080_and_060_scores() {
+    use super::analyze::classify_labels_with_thresholds;
+    use crate::contracts::VoiceStrictness;
+
+    let obs = vec![LabelObservation {
+        label: "Speaker 1".into(),
+        embedding: Some(basis(0)),
+        speech_ms: VOICE_MIN_MATCH_MS,
+    }];
+    let empty = HashSet::new();
+
+    // 0.80 match: Auto under Balanced, Suggested under Strict.
+    let vp_80 = vec![Voiceprint {
+        speaker_id: "alice".into(),
+        embedding: vec_at_cosine(0.80, 1),
+    }];
+    let balanced_80 = classify_labels_with_thresholds(
+        &obs,
+        &vp_80,
+        &empty,
+        VoiceStrictness::Balanced.thresholds(),
+    );
+    assert_eq!(balanced_80[0].state, SpeakerMatchState::Auto);
+    assert_eq!(balanced_80[0].speaker_id.as_deref(), Some("alice"));
+
+    let strict_80 =
+        classify_labels_with_thresholds(&obs, &vp_80, &empty, VoiceStrictness::Strict.thresholds());
+    assert_eq!(strict_80[0].state, SpeakerMatchState::Suggested);
+    assert_eq!(strict_80[0].speaker_id.as_deref(), Some("alice"));
+
+    // 0.60 match: Suggested under Relaxed, Unknown under Balanced.
+    let vp_60 = vec![Voiceprint {
+        speaker_id: "bob".into(),
+        embedding: vec_at_cosine(0.60, 1),
+    }];
+    let relaxed_60 = classify_labels_with_thresholds(
+        &obs,
+        &vp_60,
+        &empty,
+        VoiceStrictness::Relaxed.thresholds(),
+    );
+    assert_eq!(relaxed_60[0].state, SpeakerMatchState::Suggested);
+    assert_eq!(relaxed_60[0].speaker_id.as_deref(), Some("bob"));
+
+    let balanced_60 = classify_labels_with_thresholds(
+        &obs,
+        &vp_60,
+        &empty,
+        VoiceStrictness::Balanced.thresholds(),
+    );
+    assert_eq!(balanced_60[0].state, SpeakerMatchState::Unknown);
+    assert_eq!(balanced_60[0].speaker_id, None);
+}
+
+#[test]
+fn voice_preset_read_from_settings_during_meeting_analysis() {
+    use crate::contracts::VoiceStrictness;
+
+    let env = TestEnv::new();
+
+    // Enroll Alice with basis(0) via a seed meeting.
+    let seed = env.create_meeting("Enroll");
+    env.store
+        .insert_segments(
+            &seed.id,
+            &[seg(
+                Track::Others,
+                "Speaker 1",
+                0,
+                VOICE_MIN_ENROLL_MS,
+                "enroll",
+            )],
+        )
+        .unwrap();
+    env.seed_meeting_speaker(&seed.id, "Speaker 1", Some(&basis(0)), VOICE_MIN_ENROLL_MS);
+    env.store
+        .assign_speaker(
+            &seed.id,
+            "Speaker 1",
+            &SpeakerTarget::New {
+                name: "Alice".into(),
+            },
+        )
+        .unwrap();
+
+    // A meeting with one 0.80-similar speaker (5 s of 500 Hz tone).
+    let run_with_strictness = |title: &str, strictness: VoiceStrictness| -> SpeakerMatchState {
+        let mut settings = env.store.settings().unwrap();
+        settings.voice_strictness = strictness;
+        env.store.save_settings(&settings).unwrap();
+
+        let meeting = env.create_meeting(title);
+        let wav = env.create_tagged_audio(&format!("{title}.wav"), 6, &[(0.0, 6.0, 500.0)]);
+        env.store
+            .finish_meeting(&meeting.id, 6, Some(&wav))
+            .unwrap();
+        env.store
+            .insert_segments(
+                &meeting.id,
+                &[seg(Track::Others, "Speaker 1", 0, 5_000, "hello")],
+            )
+            .unwrap();
+
+        let mut embedder = ToneEmbedder {
+            map: vec![(500.0, vec_at_cosine(0.80, 1))],
+            calls: 0,
+        };
+        analyze_meeting_with_embedder(
+            &env.store,
+            &mut embedder,
+            VOICE_EMBEDDING_MODEL,
+            &meeting.id,
+        )
+        .unwrap();
+        let detail = env.store.meeting(&meeting.id).unwrap();
+        detail.speakers[0].state
+    };
+
+    assert_eq!(
+        run_with_strictness("balanced-call", VoiceStrictness::Balanced),
+        SpeakerMatchState::Auto
+    );
+    assert_eq!(
+        run_with_strictness("strict-call", VoiceStrictness::Strict),
+        SpeakerMatchState::Suggested
+    );
+}
