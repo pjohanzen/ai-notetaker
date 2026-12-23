@@ -225,20 +225,39 @@ impl Store {
     /// Marks it user-owned, so enhancing again leaves it alone.
     pub fn update_commitment(&self, id: &str, draft: &CommitmentDraft) -> AppResult<Commitment> {
         let (owner, text, due_hint) = validate_draft(draft)?;
-        let conn = self.lock_conn();
-        let changed = conn
-            .prepare_cached(
-                "UPDATE commitments
-                 SET owner = ?2, text = ?3, due_hint = ?4, timestamp_ms = ?5, user_owned = 1
-                 WHERE id = ?1",
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction().map_err(storage_err)?;
+        let existing: Option<(String, String)> = tx
+            .prepare_cached("SELECT meeting_id, text FROM commitments WHERE id = ?1")
+            .map_err(storage_err)?
+            .query_row(params![id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+            .map_err(storage_err)?;
+        let Some((meeting_id, old_text)) = existing else {
+            return Err(AppError::NotFound(format!("Commitment not found: {id}")));
+        };
+        let old_key = normalize_commitment_text(&old_text);
+        let new_key = normalize_commitment_text(&text);
+        if !old_key.is_empty() && old_key != new_key {
+            tx.prepare_cached(
+                "INSERT OR IGNORE INTO commitment_tombstones (meeting_id, text_key, created_at)
+                 VALUES (?1, ?2, ?3)",
             )
             .map_err(storage_err)?
-            .execute(params![id, owner, text, due_hint, draft.timestamp_ms])
+            .execute(params![meeting_id, old_key, now_rfc3339()])
             .map_err(storage_err)?;
-        if changed == 0 {
-            return Err(AppError::NotFound(format!("Commitment not found: {id}")));
         }
-        get_commitment_conn(&conn, id)
+        tx.prepare_cached(
+            "UPDATE commitments
+             SET owner = ?2, text = ?3, due_hint = ?4, timestamp_ms = ?5, user_owned = 1
+             WHERE id = ?1",
+        )
+        .map_err(storage_err)?
+        .execute(params![id, owner, text, due_hint, draft.timestamp_ms])
+        .map_err(storage_err)?;
+        let updated = get_commitment_conn(&tx, id)?;
+        tx.commit().map_err(storage_err)?;
+        Ok(updated)
     }
 
     /// Also marks it user-owned.
@@ -260,15 +279,32 @@ impl Store {
     }
 
     pub fn delete_commitment(&self, id: &str) -> AppResult<()> {
-        let conn = self.lock_conn();
-        let changed = conn
-            .prepare_cached("DELETE FROM commitments WHERE id = ?1")
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction().map_err(storage_err)?;
+        let existing: Option<(String, String)> = tx
+            .prepare_cached("SELECT meeting_id, text FROM commitments WHERE id = ?1")
+            .map_err(storage_err)?
+            .query_row(params![id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+            .map_err(storage_err)?;
+        let Some((meeting_id, text)) = existing else {
+            return Err(AppError::NotFound(format!("Commitment not found: {id}")));
+        };
+        let text_key = normalize_commitment_text(&text);
+        if !text_key.is_empty() {
+            tx.prepare_cached(
+                "INSERT OR IGNORE INTO commitment_tombstones (meeting_id, text_key, created_at)
+                 VALUES (?1, ?2, ?3)",
+            )
+            .map_err(storage_err)?
+            .execute(params![meeting_id, text_key, now_rfc3339()])
+            .map_err(storage_err)?;
+        }
+        tx.prepare_cached("DELETE FROM commitments WHERE id = ?1")
             .map_err(storage_err)?
             .execute(params![id])
             .map_err(storage_err)?;
-        if changed == 0 {
-            return Err(AppError::NotFound(format!("Commitment not found: {id}")));
-        }
+        tx.commit().map_err(storage_err)?;
         Ok(())
     }
 
@@ -303,6 +339,17 @@ impl Store {
             }
             set
         };
+        {
+            let mut stmt = tx
+                .prepare_cached("SELECT text_key FROM commitment_tombstones WHERE meeting_id = ?1")
+                .map_err(storage_err)?;
+            let rows = stmt
+                .query_map(params![meeting_id], |row| row.get::<_, String>(0))
+                .map_err(storage_err)?;
+            for row in rows {
+                seen.insert(row.map_err(storage_err)?);
+            }
+        }
 
         let created_at = now_rfc3339();
         let mut insert_stmt = tx
