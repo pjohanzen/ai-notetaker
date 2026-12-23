@@ -31,7 +31,7 @@ const WINDOWS_RESERVED: [&str; 22] = [
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-const MAX_TITLE_FILENAME_BYTES: usize = 100;
+pub(crate) const MAX_FILE_STEM_BYTES: usize = 100;
 
 /// Parsed contents of a vault `.md` file, preserving unknown frontmatter keys and
 /// any text placed outside the comment markers.
@@ -95,7 +95,7 @@ pub(crate) fn sanitize_filename_title(title: &str) -> String {
     let trimmed = cleaned.trim_matches(|c: char| c.is_whitespace() || c == '.' || c == '-');
     let mut truncated = String::new();
     for ch in trimmed.chars() {
-        if truncated.len() + ch.len_utf8() > MAX_TITLE_FILENAME_BYTES {
+        if truncated.len() + ch.len_utf8() > MAX_FILE_STEM_BYTES {
             break;
         }
         truncated.push(ch);

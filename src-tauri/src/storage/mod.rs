@@ -41,8 +41,10 @@ pub fn default_db_path() -> AppResult<PathBuf> {
         .join(DB_FILE_NAME))
 }
 
+pub(crate) use vault::MAX_FILE_STEM_BYTES;
+
 /// A file name stem made from a title, as meeting files are named: no path separators, no
-/// characters other systems reject, at most 100 bytes, never empty.
+/// characters other systems reject, at most [`MAX_FILE_STEM_BYTES`], never empty.
 pub fn safe_file_stem(title: &str) -> String {
     vault::sanitize_filename_title(title)
 }
