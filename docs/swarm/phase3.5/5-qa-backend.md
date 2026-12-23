@@ -35,7 +35,11 @@ and the pure state machines.
      meeting file.
    - Within 5 s, the read-only Store's search must find a word that is only in the new text. Use
      the same search code the MCP tools call.
-   - Our own Store write must cause no update.
+   - Our own Store write must cause no update: a notes save is recognised by the registry; a
+     metadata write (`set_status`, `finish_meeting`, the audio purge) is compared with the index
+     and found equal.
+   - An outside edit of the notes or the title, followed by one of those metadata writes before
+     the watcher looks: the edit must survive in the file, and still reach the index.
    - Report the real latency you measured.
 2. **Local-Only.** An outside edit to a `local_only = 1` meeting:
    - updates `notes_fts`;

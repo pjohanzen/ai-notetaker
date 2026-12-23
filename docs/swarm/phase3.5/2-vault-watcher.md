@@ -91,8 +91,10 @@ With a real `Store` on a temporary database and a temporary vault (see `storage/
 1. An outside edit of the raw notes is taken in: `raw_changed`, `notes_fts` updated, `search`
    finds the new word.
 2. An outside title edit in the frontmatter updates the title in `meetings` and `notes_fts`.
-3. Our own writes are ours: after `save_raw_notes`, `save_enhanced_notes` and `set_status`
-   (two writes in quick succession), the file on disk is recognised by the registry.
+3. Our own writes are ours: after `save_raw_notes` and `save_enhanced_notes` (two writes in quick
+   succession), the file on disk is recognised by the registry. A write that only changes metadata
+   (`set_status`) is not recorded, since it can carry an outside edit the index does not have yet:
+   the watcher compares it with the index and finds nothing (changed in `915bd13`).
 4. Malformed YAML, unclosed frontmatter, stripped markers, stripped enhanced markers with enhanced
    notes indexed, an empty file: `None`, and the index exactly as before.
 5. `status`, `duration_sec` and `audio_path` changed in the file: the row is unchanged.
