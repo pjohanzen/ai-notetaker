@@ -8,10 +8,17 @@
 //! The public signatures below are the contract.
 
 pub mod commands;
+mod deliver;
+mod payload;
+mod signing;
+mod validate;
 
 use tauri::AppHandle;
 
 use crate::contracts::WebhookEvent;
+
+#[allow(unused_imports)]
+pub use signing::{sign, verify};
 
 /// After notes are enhanced or a recipe finishes: sends to every enabled webhook subscribed
 /// to `event`, in the background. Privacy is checked per webhook with no override; a
@@ -22,6 +29,5 @@ pub fn dispatch_automatic(
     meeting_id: &str,
     recipe_run_id: Option<&str>,
 ) {
-    let _ = (app, event, meeting_id, recipe_run_id);
-    eprintln!("webhooks: automatic delivery is not built yet (recipes-webhooks).");
+    commands::dispatch_automatic(app, event, meeting_id, recipe_run_id);
 }
