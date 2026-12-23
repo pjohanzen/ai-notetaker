@@ -49,6 +49,15 @@ pub fn run_as_helper() -> bool {
     true
 }
 
+/// An agenda written for a calendar event moves to its meeting when the recording starts.
+/// Briefs only cover the next day, so one still unclaimed after a week never will be.
+const UNCLAIMED_AGENDA_DAYS: i64 = 7;
+
+fn unclaimed_agenda_cutoff(now: chrono::DateTime<chrono::Utc>) -> String {
+    (now - chrono::Duration::days(UNCLAIMED_AGENDA_DAYS))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 pub fn run() {
     // reqwest and tokio-tungstenite share this one TLS backend.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -67,6 +76,12 @@ pub fn run() {
                 (
                     "purge expired audio",
                     store.purge_expired_audio(chrono::Utc::now()),
+                ),
+                (
+                    "prune agendas of events that never became meetings",
+                    store
+                        .prune_event_agendas(&unclaimed_agenda_cutoff(chrono::Utc::now()))
+                        .map(|pruned| u32::try_from(pruned).unwrap_or(u32::MAX)),
                 ),
             ] {
                 if let Err(error) = result {
