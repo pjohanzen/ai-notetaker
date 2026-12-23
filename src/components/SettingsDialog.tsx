@@ -12,10 +12,12 @@ import type {
   ModelId,
   PrivacyMode,
   Settings,
+  VoiceStrictness,
 } from "../types/ipc";
 import { Dialog } from "./Dialog";
 import { SettingsAiTab } from "./SettingsAiTab";
 import { SettingsGeneralTab } from "./SettingsGeneralTab";
+import { SettingsIntegrationsTab } from "./SettingsIntegrationsTab";
 import { SettingsPeopleTab } from "./SettingsPeopleTab";
 import { SettingsTranscriptionTab } from "./SettingsTranscriptionTab";
 
@@ -41,6 +43,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "transcription", label: "Transcription" },
   { id: "ai", label: "AI" },
   { id: "people", label: "People" },
+  { id: "integrations", label: "Integrations" },
 ];
 
 export function SettingsDialog() {
@@ -72,6 +75,9 @@ export function SettingsDialog() {
   );
   const [embeddingBaseUrl, setEmbeddingBaseUrl] = useState(initial.embedding_base_url ?? "");
   const [embeddingModel, setEmbeddingModel] = useState(initial.embedding_model);
+  const [mcpAllowLocalOnly, setMcpAllowLocalOnly] = useState(initial.mcp_allow_local_only);
+  const [voiceStrictness, setVoiceStrictness] = useState<VoiceStrictness>(initial.voice_strictness);
+  const [copilotEnabled, setCopilotEnabled] = useState(initial.copilot_enabled);
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -119,6 +125,9 @@ export function SettingsDialog() {
         embedding_provider: embeddingProvider,
         embedding_base_url: trimmedEmbedBaseUrl.length > 0 ? trimmedEmbedBaseUrl : null,
         embedding_model: embeddingModel.trim(),
+        mcp_allow_local_only: mcpAllowLocalOnly,
+        voice_strictness: voiceStrictness,
+        copilot_enabled: copilotEnabled,
       });
       if (ok) {
         setSettingsOpen(false);
@@ -185,8 +194,10 @@ export function SettingsDialog() {
             <SettingsGeneralTab
               vaultPath={vaultPath}
               audioRetention={audioRetention}
+              copilotEnabled={copilotEnabled}
               onPickVault={() => void handlePickVault()}
               onAudioRetentionChange={setAudioRetention}
+              onCopilotEnabledChange={setCopilotEnabled}
             />
           ) : activeTab === "transcription" ? (
             <SettingsTranscriptionTab
@@ -221,8 +232,16 @@ export function SettingsDialog() {
               onEmbeddingModelChange={setEmbeddingModel}
               onSaveSecret={setSecret}
             />
+          ) : activeTab === "people" ? (
+            <SettingsPeopleTab
+              voiceStrictness={voiceStrictness}
+              onVoiceStrictnessChange={setVoiceStrictness}
+            />
           ) : (
-            <SettingsPeopleTab />
+            <SettingsIntegrationsTab
+              mcpAllowLocalOnly={mcpAllowLocalOnly}
+              onMcpAllowLocalOnlyChange={setMcpAllowLocalOnly}
+            />
           )}
         </div>
 

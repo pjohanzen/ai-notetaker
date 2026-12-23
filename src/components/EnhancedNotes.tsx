@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { renderEnhancedMarkdown } from "../lib/citations";
+import { ENHANCED_MARKDOWN_CLASS, renderEnhancedMarkdown } from "../lib/citations";
 import { useAppStore } from "../stores/appStore";
 import { usePlayerStore } from "../stores/playerStore";
 
@@ -69,7 +69,7 @@ export function EnhancedNotes() {
     >
       <article
         aria-label="Enhanced notes"
-        className="max-w-2xl font-notes text-notes text-ink [&_a]:underline [&_a]:text-ink [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-4 [&_blockquote]:text-muted [&_button.citation]:mx-0.5 [&_button.citation]:rounded-control [&_button.citation]:px-1 [&_button.citation]:font-ui [&_button.citation]:text-xs [&_button.citation]:tabular-nums [&_button.citation]:text-others [&_button.citation]:hover:underline [&_code]:rounded-control [&_code]:bg-rail [&_code]:px-1 [&_code]:font-mono [&_code]:text-[13px] [&_h1]:mt-5 [&_h1]:mb-2 [&_h1]:text-title [&_h1]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:text-[19px] [&_h2]:leading-6 [&_h2]:font-semibold [&_h3]:mt-4 [&_h3]:mb-1.5 [&_h3]:text-notes [&_h3]:font-semibold [&_hr]:my-5 [&_hr]:border-line [&_li]:my-1 [&_ol]:my-2.5 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-2.5 [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-line [&_pre]:bg-rail [&_pre]:p-3 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_strong]:font-semibold [&_table]:my-3 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-line [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-line [&_th]:bg-rail [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_ul]:my-2.5 [&_ul]:list-disc [&_ul]:pl-6"
+        className={ENHANCED_MARKDOWN_CLASS}
         dangerouslySetInnerHTML={{ __html: html }}
       />
     </div>

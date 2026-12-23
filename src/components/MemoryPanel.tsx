@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { renderMemoryMarkdown } from "../lib/citations";
+import { MEMORY_MARKDOWN_CLASS, renderMemoryMarkdown } from "../lib/citations";
 import { commitmentDetails } from "../lib/commitments";
 import { useAppStore } from "../stores/appStore";
 import { useMemoryStore, type MemoryMessage } from "../stores/memoryStore";
-import { usePlayerStore } from "../stores/playerStore";
-import { useTranscriptStore } from "../stores/transcriptStore";
 import type { MemoryCitation } from "../types/ipc";
 
 function MemoryAnswerBody({
@@ -62,7 +60,7 @@ function MemoryAnswerBody({
       onKeyDown={(event) => {
         if (event.key === "Enter") open(event);
       }}
-      className="font-notes text-sm text-ink [&_a]:underline [&_a]:text-ink [&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-3 [&_blockquote]:text-muted [&_.memory-citation]:rounded-control [&_.memory-citation]:font-ui [&_.memory-citation]:text-xs [&_.memory-citation]:tabular-nums [&_.memory-citation]:text-others [&_.memory-citation]:hover:underline [&_code]:rounded-control [&_code]:bg-paper [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_li]:my-0.5 [&_ol]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1.5 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-line [&_pre]:bg-paper [&_pre]:p-2 [&_strong]:font-semibold [&_ul]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5"
+      className={MEMORY_MARKDOWN_CLASS}
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
@@ -71,9 +69,8 @@ function MemoryAnswerBody({
 export function MemoryPanel() {
   const activeRail = useAppStore((s) => s.activeRail);
   const selectMeeting = useAppStore((s) => s.selectMeeting);
-  const setActiveRail = useAppStore((s) => s.setActiveRail);
+  const openMemoryCitation = useAppStore((s) => s.openMemoryCitation);
   const openSettings = useAppStore((s) => s.openSettings);
-  const playFrom = usePlayerStore((s) => s.playFrom);
 
   const messages = useMemoryStore((s) => s.messages);
   const isAsking = useMemoryStore((s) => s.isAsking);
@@ -112,24 +109,8 @@ export function MemoryPanel() {
     void ask(trimmed);
   };
 
-  const handleCitationClick = async (citation: MemoryCitation) => {
-    await selectMeeting(citation.meeting_id, null);
-    const { activeMeeting } = useAppStore.getState();
-    // It may have been deleted since, or unsaved notes kept the other meeting open.
-    if (activeMeeting?.id !== citation.meeting_id) return;
-    // A passage from the notes has no time to go to.
-    if (citation.start_ms === null) return;
-
-    // Checked now, because the recording may have expired since the answer.
-    if (citation.has_audio && activeMeeting.audio_path !== null) {
-      // `playFrom` starts 2 s early by itself.
-      playFrom(citation.meeting_id, citation.start_ms, null);
-      return;
-    }
-    useTranscriptStore
-      .getState()
-      .requestScrollTo(citation.start_ms, "The recording for this meeting is no longer kept.");
-    setActiveRail("transcript");
+  const handleCitationClick = (citation: MemoryCitation) => {
+    void openMemoryCitation(citation, { allowAudio: true });
   };
 
   const keywordOnly =

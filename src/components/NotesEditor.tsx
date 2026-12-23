@@ -303,6 +303,7 @@ export function NotesEditor() {
 
           <textarea
             ref={textareaRef}
+            data-notes-editor="true"
             aria-label="My notes"
             value={rawNotes}
             onChange={handleChange}

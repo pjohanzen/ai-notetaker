@@ -63,3 +63,20 @@ export function buildCloudBlockedBody(
       : "This involves a meeting recorded in Local-Only mode.";
   return `${reason} Allowing this once will send ${whatWillBeSent} to ${destination}. This permission applies to this request only and is not saved.`;
 }
+
+export function extractHost(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.host || url;
+  } catch {
+    return url;
+  }
+}
+
+export function buildWebhookCloudBlockedBody(
+  webhookUrl: string,
+  whatWillBeSent: string,
+): string {
+  const host = extractHost(webhookUrl);
+  return `Local-Only mode is on. Allowing this once will send ${whatWillBeSent} to ${host}. This permission applies to this request only and is not saved.`;
+}

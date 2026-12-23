@@ -4,6 +4,7 @@ import type { SttStatusEvent, Track, TranscriptSegment } from "../types/ipc";
 interface TranscriptStoreState {
   meetingId: string | null;
   segments: TranscriptSegment[];
+  latestFinalTextByMeeting: Record<string, string>;
   sttStatus: Partial<Record<Track, SttStatusEvent>>;
   pendingScrollMs: number | null;
   transcriptNotice: string | null;
@@ -63,27 +64,56 @@ export function mergeTranscriptSegment(
 export const useTranscriptStore = create<TranscriptStoreState>((set, get) => ({
   meetingId: null,
   segments: [],
+  latestFinalTextByMeeting: {},
   sttStatus: {},
   pendingScrollMs: null,
   transcriptNotice: null,
 
   setMeetingTranscript: (meetingId, segments) => {
     const ordered = segments.slice().sort((a, b) => a.start_ms - b.start_ms);
+    let latestFinal = "";
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const seg = ordered[i];
+      if (seg && seg.is_final && seg.text.trim().length > 0) {
+        latestFinal = seg.text.trim();
+        break;
+      }
+    }
     set((state) => ({
       meetingId,
       segments: ordered,
+      latestFinalTextByMeeting: latestFinal
+        ? { ...state.latestFinalTextByMeeting, [meetingId]: latestFinal }
+        : state.latestFinalTextByMeeting,
       // A scroll target and its notice belong to the meeting they were set for.
       ...(state.meetingId === meetingId ? {} : { pendingScrollMs: null, transcriptNotice: null }),
     }));
   },
 
   upsertSegment: (segment) => {
+    const trimmed = segment.is_final ? segment.text.trim() : "";
     const currentMeetingId = get().meetingId;
     if (currentMeetingId !== segment.meeting_id) {
+      if (trimmed.length > 0) {
+        set((state) => ({
+          latestFinalTextByMeeting: {
+            ...state.latestFinalTextByMeeting,
+            [segment.meeting_id]: trimmed,
+          },
+        }));
+      }
       return;
     }
     set((state) => ({
       segments: mergeTranscriptSegment(state.segments, segment),
+      ...(trimmed.length > 0
+        ? {
+            latestFinalTextByMeeting: {
+              ...state.latestFinalTextByMeeting,
+              [segment.meeting_id]: trimmed,
+            },
+          }
+        : {}),
     }));
   },
 
@@ -106,6 +136,7 @@ export const useTranscriptStore = create<TranscriptStoreState>((set, get) => ({
     set({
       meetingId: null,
       segments: [],
+      latestFinalTextByMeeting: {},
       sttStatus: {},
       pendingScrollMs: null,
       transcriptNotice: null,

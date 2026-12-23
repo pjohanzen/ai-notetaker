@@ -11,6 +11,7 @@ import {
   type Meeting,
   type MeetingInsights,
   type MeetingSpeaker,
+  type MemoryCitation,
   type PermissionReport,
   type PrivacyPane,
   type SecretId,
@@ -20,15 +21,17 @@ import {
   type SpeakerTarget,
 } from "../types/ipc";
 import { useAgendaStore } from "./agendaStore";
+import { useCopilotStore } from "./copilotStore";
 import { useMemoryStore } from "./memoryStore";
 import { useModelStore } from "./modelStore";
 import { usePlayerStore } from "./playerStore";
 import { useRecordingStore } from "./recordingStore";
 import { useTranscriptStore } from "./transcriptStore";
+import { useWorkflowStore } from "./workflowStore";
 
-export type NotesTab = "notes" | "enhanced" | "commitments";
-export type RightRail = "transcript" | "memory" | null;
-export type SettingsTab = "general" | "transcription" | "ai" | "people";
+export type NotesTab = "notes" | "enhanced" | "commitments" | "recipes";
+export type RightRail = "transcript" | "memory" | "copilot" | null;
+export type SettingsTab = "general" | "transcription" | "ai" | "people" | "integrations";
 export type SaveStatus = "idle" | "saving" | "saved" | "error";
 
 export interface PermissionDialogState {
@@ -110,6 +113,11 @@ interface AppStoreState {
 
   saveSettings: (settings: Settings) => Promise<boolean>;
   togglePrivacyMode: () => Promise<boolean>;
+  setCopilotEnabled: (enabled: boolean) => Promise<boolean>;
+  openMemoryCitation: (
+    citation: MemoryCitation,
+    options?: { allowAudio?: boolean },
+  ) => Promise<void>;
   setSecret: (id: SecretId, value: string | null) => Promise<boolean>;
   openPrivacySettings: (pane: PrivacyPane) => Promise<void>;
   retryPermissions: () => Promise<void>;
@@ -117,6 +125,7 @@ interface AppStoreState {
   setActiveTab: (tab: NotesTab) => void;
   toggleTranscript: () => void;
   toggleMemory: () => void;
+  toggleCopilot: () => void;
   setActiveRail: (rail: RightRail) => void;
   setSettingsOpen: (open: boolean) => void;
   openSettings: (tab?: SettingsTab) => void;
@@ -575,6 +584,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
       const meeting = await api.stopRecording();
       useRecordingStore.getState().applyRecordingState({ meeting_id: null, elapsed_ms: 0 });
+      useCopilotStore.getState().clearSuggestions();
       set((state) => ({
         isRecordingActionPending: false,
         meetings: upsertMeeting(state.meetings, meeting),
@@ -830,6 +840,39 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 
+  setCopilotEnabled: async (enabled) => {
+    const current = get().settings;
+    if (!current) return false;
+    return get().saveSettings({
+      ...current,
+      copilot_enabled: enabled,
+    });
+  },
+
+  openMemoryCitation: async (citation, options = {}) => {
+    const allowAudio = options.allowAudio ?? true;
+    await get().selectMeeting(citation.meeting_id, null);
+    const { activeMeeting } = get();
+    // It may have been deleted since, or unsaved notes kept the other meeting open.
+    if (activeMeeting?.id !== citation.meeting_id) return;
+    // A passage from the notes has no time to go to.
+    if (citation.start_ms === null) return;
+
+    // Checked now, because the recording may have expired since the answer.
+    if (allowAudio && citation.has_audio && activeMeeting.audio_path !== null) {
+      // `playFrom` starts 2 s early by itself.
+      usePlayerStore.getState().playFrom(citation.meeting_id, citation.start_ms, null);
+      return;
+    }
+    useTranscriptStore
+      .getState()
+      .requestScrollTo(
+        citation.start_ms,
+        allowAudio ? "The recording for this meeting is no longer kept." : null,
+      );
+    get().setActiveRail("transcript");
+  },
+
   setSecret: async (id, value) => {
     set({ noticeError: null });
     try {
@@ -883,6 +926,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set((state) => ({
       activeRail: state.activeRail === "memory" ? null : "memory",
     })),
+  toggleCopilot: () =>
+    set((state) => ({
+      activeRail: state.activeRail === "copilot" ? null : "copilot",
+    })),
   setActiveRail: (activeRail) => set({ activeRail }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   openSettings: (tab = "general") => set({ settingsOpen: true, settingsTab: tab }),
@@ -904,6 +951,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     useModelStore.getState().resetForTests();
     useMemoryStore.getState().resetForTests();
     useAgendaStore.getState().resetForTests();
+    useWorkflowStore.getState().resetForTests();
+    useCopilotStore.getState().resetForTests();
     set({
       bootstrapped: false,
       loadingMeetings: false,
