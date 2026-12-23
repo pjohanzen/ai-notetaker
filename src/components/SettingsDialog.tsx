@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { formatAppError } from "../lib/errors";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore, type SettingsTab } from "../stores/appStore";
@@ -15,11 +15,13 @@ import type {
   VoiceStrictness,
 } from "../types/ipc";
 import { Dialog } from "./Dialog";
-import { SettingsAiTab } from "./SettingsAiTab";
-import { SettingsGeneralTab } from "./SettingsGeneralTab";
-import { SettingsIntegrationsTab } from "./SettingsIntegrationsTab";
-import { SettingsPeopleTab } from "./SettingsPeopleTab";
-import { SettingsTranscriptionTab } from "./SettingsTranscriptionTab";
+import {
+  LazySettingsAiTab,
+  LazySettingsGeneralTab,
+  LazySettingsIntegrationsTab,
+  LazySettingsPeopleTab,
+  LazySettingsTranscriptionTab,
+} from "./lazy";
 
 const DEFAULT_SETTINGS: Settings = {
   vault_path: null,
@@ -194,59 +196,61 @@ export function SettingsDialog() {
           id={`settings-panel-${activeTab}`}
           aria-labelledby={`settings-tab-${activeTab}`}
         >
-          {activeTab === "general" ? (
-            <SettingsGeneralTab
-              vaultPath={vaultPath}
-              audioRetention={audioRetention}
-              copilotEnabled={copilotEnabled}
-              onPickVault={() => void handlePickVault()}
-              onAudioRetentionChange={setAudioRetention}
-              onCopilotEnabledChange={setCopilotEnabled}
-            />
-          ) : activeTab === "transcription" ? (
-            <SettingsTranscriptionTab
-              privacyMode={privacyMode}
-              sttModel={sttModel}
-              whisperModel={whisperModel}
-              secretsStatus={secretsStatus}
-              onPrivacyModeChange={setPrivacyMode}
-              onSttModelChange={setSttModel}
-              onWhisperModelChange={setWhisperModel}
-              onSaveSecret={setSecret}
-            />
-          ) : activeTab === "ai" ? (
-            <SettingsAiTab
-              llmProvider={llmProvider}
-              llmBaseUrl={llmBaseUrl}
-              llmModel={llmModel}
-              embeddingProvider={embeddingProvider}
-              embeddingBaseUrl={embeddingBaseUrl}
-              embeddingModel={embeddingModel}
-              searchUnsaved={
-                embeddingProvider !== initial.embedding_provider ||
-                embeddingBaseUrl.trim() !== (initial.embedding_base_url ?? "") ||
-                embeddingModel.trim() !== initial.embedding_model
-              }
-              secretsStatus={secretsStatus}
-              onLlmProviderChange={setLlmProvider}
-              onLlmBaseUrlChange={setLlmBaseUrl}
-              onLlmModelChange={setLlmModel}
-              onEmbeddingProviderChange={setEmbeddingProvider}
-              onEmbeddingBaseUrlChange={setEmbeddingBaseUrl}
-              onEmbeddingModelChange={setEmbeddingModel}
-              onSaveSecret={setSecret}
-            />
-          ) : activeTab === "people" ? (
-            <SettingsPeopleTab
-              voiceStrictness={voiceStrictness}
-              onVoiceStrictnessChange={setVoiceStrictness}
-            />
-          ) : (
-            <SettingsIntegrationsTab
-              mcpAllowLocalOnly={mcpAllowLocalOnly}
-              onMcpAllowLocalOnlyChange={setMcpAllowLocalOnly}
-            />
-          )}
+          <Suspense fallback={<div className="min-h-40" />}>
+            {activeTab === "general" ? (
+              <LazySettingsGeneralTab
+                vaultPath={vaultPath}
+                audioRetention={audioRetention}
+                copilotEnabled={copilotEnabled}
+                onPickVault={() => void handlePickVault()}
+                onAudioRetentionChange={setAudioRetention}
+                onCopilotEnabledChange={setCopilotEnabled}
+              />
+            ) : activeTab === "transcription" ? (
+              <LazySettingsTranscriptionTab
+                privacyMode={privacyMode}
+                sttModel={sttModel}
+                whisperModel={whisperModel}
+                secretsStatus={secretsStatus}
+                onPrivacyModeChange={setPrivacyMode}
+                onSttModelChange={setSttModel}
+                onWhisperModelChange={setWhisperModel}
+                onSaveSecret={setSecret}
+              />
+            ) : activeTab === "ai" ? (
+              <LazySettingsAiTab
+                llmProvider={llmProvider}
+                llmBaseUrl={llmBaseUrl}
+                llmModel={llmModel}
+                embeddingProvider={embeddingProvider}
+                embeddingBaseUrl={embeddingBaseUrl}
+                embeddingModel={embeddingModel}
+                searchUnsaved={
+                  embeddingProvider !== initial.embedding_provider ||
+                  embeddingBaseUrl.trim() !== (initial.embedding_base_url ?? "") ||
+                  embeddingModel.trim() !== initial.embedding_model
+                }
+                secretsStatus={secretsStatus}
+                onLlmProviderChange={setLlmProvider}
+                onLlmBaseUrlChange={setLlmBaseUrl}
+                onLlmModelChange={setLlmModel}
+                onEmbeddingProviderChange={setEmbeddingProvider}
+                onEmbeddingBaseUrlChange={setEmbeddingBaseUrl}
+                onEmbeddingModelChange={setEmbeddingModel}
+                onSaveSecret={setSecret}
+              />
+            ) : activeTab === "people" ? (
+              <LazySettingsPeopleTab
+                voiceStrictness={voiceStrictness}
+                onVoiceStrictnessChange={setVoiceStrictness}
+              />
+            ) : (
+              <LazySettingsIntegrationsTab
+                mcpAllowLocalOnly={mcpAllowLocalOnly}
+                onMcpAllowLocalOnlyChange={setMcpAllowLocalOnly}
+              />
+            )}
+          </Suspense>
         </div>
 
         {localError ? (

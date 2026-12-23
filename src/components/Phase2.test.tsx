@@ -746,16 +746,16 @@ describe("Phase 2 UI", () => {
     render(<SettingsDialog />);
 
     // Edit General tab
-    fireEvent.click(screen.getByLabelText("30 days"));
+    fireEvent.click(await screen.findByLabelText("30 days"));
 
     // Switch to Transcription tab and edit
     fireEvent.click(screen.getByRole("tab", { name: "Transcription" }));
-    fireEvent.click(screen.getByLabelText(/Local-Only Private/));
+    fireEvent.click(await screen.findByLabelText(/Local-Only Private/));
     fireEvent.change(screen.getByLabelText("Deepgram model"), { target: { value: "nova-2" } });
 
     // Switch to AI tab and edit
     fireEvent.click(screen.getByRole("tab", { name: "AI" }));
-    fireEvent.change(screen.getByLabelText("Embedding provider"), { target: { value: "ollama" } });
+    fireEvent.change(await screen.findByLabelText("Embedding provider"), { target: { value: "ollama" } });
     fireEvent.change(screen.getByLabelText("Embedding model"), {
       target: { value: "nomic-embed-text" },
     });
@@ -763,7 +763,7 @@ describe("Phase 2 UI", () => {
 
     // Switch to People tab and back
     fireEvent.click(screen.getByRole("tab", { name: "People" }));
-    expect(screen.getByText(/stay on this Mac/)).toBeTruthy();
+    expect(await screen.findByText(/stay on this Mac/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
 

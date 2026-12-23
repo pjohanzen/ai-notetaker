@@ -907,7 +907,7 @@ describe("Phase 3 UI", () => {
 
     render(<SettingsDialog />);
 
-    fireEvent.click(screen.getByLabelText(/Strict/i));
+    fireEvent.click(await screen.findByLabelText(/Strict/i));
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
 
     await waitFor(() => {

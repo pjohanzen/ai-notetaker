@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { useAutosave } from "../hooks/useAutosave";
 import { useBackendEvents } from "../hooks/useBackendEvents";
 import { useMarkerShortcuts } from "../hooks/useMarkerShortcuts";
@@ -6,18 +6,22 @@ import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore, type NotesTab } from "../stores/appStore";
 import { useMemoryStore } from "../stores/memoryStore";
 import { AudioPlayer } from "./AudioPlayer";
-import { CommitmentsTab } from "./CommitmentsTab";
-import { ConfirmDialog } from "./ConfirmDialog";
-import { CopilotPanel } from "./CopilotPanel";
-import { EnhancedNotes } from "./EnhancedNotes";
 import { FirstRunVault } from "./FirstRunVault";
 import { InlineStatusBar } from "./InlineStatusBar";
-import { MeetingBriefView } from "./MeetingBriefView";
-import { MemoryPanel } from "./MemoryPanel";
+import {
+  LazyCommitmentsTab,
+  LazyConfirmDialog,
+  LazyCopilotPanel,
+  LazyEnhancedNotes,
+  LazyMeetingBriefView,
+  LazyMemoryPanel,
+  LazyPermissionDialog,
+  LazyRecipesTab,
+  LazySettingsDialog,
+  RailFallback,
+  TabPanelFallback,
+} from "./lazy";
 import { NotesEditor } from "./NotesEditor";
-import { PermissionDialog } from "./PermissionDialog";
-import { RecipesTab } from "./RecipesTab";
-import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 import { TranscriptRail } from "./TranscriptRail";
@@ -91,7 +95,9 @@ export function AppShell() {
             {needsVault ? (
               <FirstRunVault />
             ) : selectedEventId !== null ? (
-              <MeetingBriefView />
+              <Suspense fallback={<TabPanelFallback />}>
+                <LazyMeetingBriefView />
+              </Suspense>
             ) : loadingMeetingDetail && !activeMeeting ? (
               <div className="flex flex-1 items-center justify-center text-sm text-muted">
                 Loading meeting…
@@ -204,7 +210,9 @@ export function AppShell() {
                     aria-labelledby="tab-enhanced"
                     className="flex min-h-0 flex-1 flex-col"
                   >
-                    <EnhancedNotes />
+                    <Suspense fallback={<TabPanelFallback />}>
+                      <LazyEnhancedNotes />
+                    </Suspense>
                   </div>
                 ) : activeTab === "commitments" ? (
                   <div
@@ -213,7 +221,9 @@ export function AppShell() {
                     aria-labelledby="tab-commitments"
                     className="flex min-h-0 flex-1 flex-col"
                   >
-                    <CommitmentsTab />
+                    <Suspense fallback={<TabPanelFallback />}>
+                      <LazyCommitmentsTab />
+                    </Suspense>
                   </div>
                 ) : (
                   <div
@@ -222,7 +232,9 @@ export function AppShell() {
                     aria-labelledby="tab-recipes"
                     className="flex min-h-0 flex-1 flex-col"
                   >
-                    <RecipesTab />
+                    <Suspense fallback={<TabPanelFallback />}>
+                      <LazyRecipesTab />
+                    </Suspense>
                   </div>
                 )}
               </>
@@ -230,9 +242,13 @@ export function AppShell() {
           </main>
 
           {!needsVault && activeRail === "memory" ? (
-            <MemoryPanel />
+            <Suspense fallback={<RailFallback title="Memory" />}>
+              <LazyMemoryPanel />
+            </Suspense>
           ) : !needsVault && activeRail === "copilot" ? (
-            <CopilotPanel />
+            <Suspense fallback={<RailFallback title="Co-Pilot" />}>
+              <LazyCopilotPanel />
+            </Suspense>
           ) : !needsVault && activeMeeting && selectedEventId === null ? (
             <TranscriptRail />
           ) : null}
@@ -256,27 +272,35 @@ export function AppShell() {
         {liveAnnouncement}
       </div>
 
-      {settingsOpen ? <SettingsDialog /> : null}
+      {settingsOpen ? (
+        <Suspense fallback={null}>
+          <LazySettingsDialog />
+        </Suspense>
+      ) : null}
 
       {permissionDialog ? (
-        <PermissionDialog
-          missing={permissionDialog.missing}
-          message={permissionDialog.message}
-          onOpenSettings={(pane) => void openPrivacySettings(pane)}
-          onRetry={() => void retryPermissions()}
-          onClose={dismissPermissionDialog}
-        />
+        <Suspense fallback={null}>
+          <LazyPermissionDialog
+            missing={permissionDialog.missing}
+            message={permissionDialog.message}
+            onOpenSettings={(pane) => void openPrivacySettings(pane)}
+            onRetry={() => void retryPermissions()}
+            onClose={dismissPermissionDialog}
+          />
+        </Suspense>
       ) : null}
 
       {confirmDialog ? (
-        <ConfirmDialog
-          title={confirmDialog.title}
-          body={confirmDialog.body}
-          confirmLabel={confirmDialog.confirmLabel}
-          destructive={confirmDialog.destructive}
-          onConfirm={confirmDialog.onConfirm}
-          onCancel={() => setConfirmDialog(null)}
-        />
+        <Suspense fallback={null}>
+          <LazyConfirmDialog
+            title={confirmDialog.title}
+            body={confirmDialog.body}
+            confirmLabel={confirmDialog.confirmLabel}
+            destructive={confirmDialog.destructive}
+            onConfirm={confirmDialog.onConfirm}
+            onCancel={() => setConfirmDialog(null)}
+          />
+        </Suspense>
       ) : null}
     </div>
   );

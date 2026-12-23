@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { formatMemoryCitationLabel } from "../lib/citations";
+import { formatMemoryCitationLabel } from "../lib/citationLabels";
 import { formatTimestamp } from "../lib/time";
 import { useAppStore } from "../stores/appStore";
 import { useCopilotStore } from "../stores/copilotStore";
