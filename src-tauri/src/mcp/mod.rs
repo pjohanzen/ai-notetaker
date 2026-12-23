@@ -12,9 +12,9 @@ mod server;
 mod tools;
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod qa_tests;
+#[cfg(test)]
+mod tests;
 
 /// Serves MCP on stdin and stdout until the client closes stdin. Returns the exit code.
 pub fn run_stdio() -> i32 {

@@ -145,9 +145,7 @@ fn qa_attack1_external_edit_reaches_read_only_mcp_live() {
     // Immediately query the read-only MCP Store (same code path as --mcp-stdio).
     let search_out = mcp_search(&ro_store, "albatross");
     let mcp_ms = started.elapsed().as_millis();
-    eprintln!(
-        "QA-1 Attack 1 latency: watcher={watcher_ms} ms, read-only MCP search={mcp_ms} ms"
-    );
+    eprintln!("QA-1 Attack 1 latency: watcher={watcher_ms} ms, read-only MCP search={mcp_ms} ms");
     let hits = search_out["hits"].as_array().unwrap();
     assert_eq!(hits.len(), 1, "MCP search should find new word: {hits:?}");
     assert_eq!(hits[0]["meeting_id"], meeting.id);
@@ -220,10 +218,7 @@ fn qa_attack1_outside_edit_survives_metadata_writes_and_reaches_mcp() {
     {
         let meeting = env
             .store
-            .create_meeting(
-                Some(&format!("Meta Case {idx}")),
-                MeetingStatus::Recording,
-            )
+            .create_meeting(Some(&format!("Meta Case {idx}")), MeetingStatus::Recording)
             .unwrap();
         let path = PathBuf::from(&meeting.vault_path);
         let audio = env.audio_dir.join(format!("{}.m4a", meeting.id));
@@ -247,7 +242,9 @@ fn qa_attack1_outside_edit_survives_metadata_writes_and_reaches_mcp() {
             )
             .replace(
                 "<!-- notetaker:raw:start -->\n<!-- notetaker:raw:end -->",
-                &format!("<!-- notetaker:raw:start -->\n- {unique_note}\n<!-- notetaker:raw:end -->"),
+                &format!(
+                    "<!-- notetaker:raw:start -->\n- {unique_note}\n<!-- notetaker:raw:end -->"
+                ),
             );
         rewrite_like_editor(&path, &edited);
 
@@ -318,7 +315,8 @@ impl EmbeddingProvider for CountingEmbedder {
 }
 
 #[tokio::test]
-async fn qa_attack2_local_only_outside_edit_updates_fts_stays_hidden_from_mcp_and_never_embeds_to_cloud() {
+async fn qa_attack2_local_only_outside_edit_updates_fts_stays_hidden_from_mcp_and_never_embeds_to_cloud()
+ {
     let env = QaEnv::new(PrivacyMode::LocalOnly);
     let meeting = env
         .store
@@ -384,7 +382,10 @@ async fn qa_attack2_local_only_outside_edit_updates_fts_stays_hidden_from_mcp_an
     let embedded = memory::embed_pending(&env.store, &cloud_config)
         .await
         .unwrap();
-    assert_eq!(embedded, 0, "Local-Only chunks must never be embedded off-Mac");
+    assert_eq!(
+        embedded, 0,
+        "Local-Only chunks must never be embedded off-Mac"
+    );
     assert_eq!(
         calls.load(std::sync::atomic::Ordering::SeqCst),
         0,

@@ -59,7 +59,11 @@ fn qa_attack4_flapping_microphone_every_500ms_for_10s() {
         .filter(|e| matches!(e, Effect::ClearPrompt { .. }))
         .collect();
     assert_eq!(opens.len(), 1, "expected exactly 1 prompt: {all_effects:?}");
-    assert_eq!(clears.len(), 0, "no MicIdle clear during 500ms flaps: {all_effects:?}");
+    assert_eq!(
+        clears.len(),
+        0,
+        "no MicIdle clear during 500ms flaps: {all_effects:?}"
+    );
 }
 
 #[test]
@@ -76,7 +80,10 @@ fn qa_attack4_sustain_exact_and_one_ms_less() {
     let effects = sm.tick(500 + DETECTION_SUSTAIN_MS, None);
     assert!(matches!(
         effects.as_slice(),
-        [Effect::OpenPrompt { started_at_ms: 500, .. }]
+        [Effect::OpenPrompt {
+            started_at_ms: 500,
+            ..
+        }]
     ));
 }
 
@@ -91,7 +98,10 @@ fn qa_attack4_gap_minus_one_exact_and_plus_one() {
     let effects = sm.tick(DETECTION_SUSTAIN_MS, None);
     assert!(matches!(
         effects.as_slice(),
-        [Effect::OpenPrompt { started_at_ms: 0, .. }]
+        [Effect::OpenPrompt {
+            started_at_ms: 0,
+            ..
+        }]
     ));
 
     // 2. Gap of exactly DETECTION_GAP_MS: ends stretch; new stretch starts on resume.
@@ -293,15 +303,25 @@ fn qa_attack4_event_correlation_edges() {
         now + lead + TimeDelta::minutes(30),
     );
     assert_eq!(
-        pick_event(std::slice::from_ref(&exact_lead), now)
-            .map(|e| e.id),
+        pick_event(std::slice::from_ref(&exact_lead), now).map(|e| e.id),
         Some("lead-exact".into())
     );
 
     // 4. All-day events (8h exact and 24h) -> ignored; 7h59m59s -> matched.
-    let all_day_8h = make_event("all-day-8h", now - TimeDelta::hours(1), now + TimeDelta::hours(7));
-    let all_day_24h = make_event("all-day-24h", now - TimeDelta::hours(2), now + TimeDelta::hours(22));
-    assert_eq!(pick_event(&[all_day_8h.clone(), all_day_24h.clone()], now), None);
+    let all_day_8h = make_event(
+        "all-day-8h",
+        now - TimeDelta::hours(1),
+        now + TimeDelta::hours(7),
+    );
+    let all_day_24h = make_event(
+        "all-day-24h",
+        now - TimeDelta::hours(2),
+        now + TimeDelta::hours(22),
+    );
+    assert_eq!(
+        pick_event(&[all_day_8h.clone(), all_day_24h.clone()], now),
+        None
+    );
 
     let just_under_8h = make_event(
         "under-8h",
@@ -314,9 +334,21 @@ fn qa_attack4_event_correlation_edges() {
     );
 
     // 5. Overlapping events: latest start wins.
-    let early_long = make_event("early", now - TimeDelta::minutes(40), now + TimeDelta::minutes(50));
-    let mid = make_event("mid", now - TimeDelta::minutes(5), now + TimeDelta::minutes(25));
-    let soon = make_event("soon", now + TimeDelta::minutes(2), now + TimeDelta::minutes(32));
+    let early_long = make_event(
+        "early",
+        now - TimeDelta::minutes(40),
+        now + TimeDelta::minutes(50),
+    );
+    let mid = make_event(
+        "mid",
+        now - TimeDelta::minutes(5),
+        now + TimeDelta::minutes(25),
+    );
+    let soon = make_event(
+        "soon",
+        now + TimeDelta::minutes(2),
+        now + TimeDelta::minutes(32),
+    );
     assert_eq!(
         pick_event(&[early_long, soon, mid], now).map(|e| e.id),
         Some("soon".into())

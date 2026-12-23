@@ -32,9 +32,7 @@ fn make_store(root: &Path, vault_dir: &Path) -> Arc<Store> {
     let store = Store::open_with_trasher(
         &db_path,
         &audio_dir,
-        Box::new(|path: &Path| {
-            fs::remove_file(path).map_err(|e| AppError::Storage(e.to_string()))
-        }),
+        Box::new(|path: &Path| fs::remove_file(path).map_err(|e| AppError::Storage(e.to_string()))),
     )
     .unwrap();
     store
@@ -67,7 +65,11 @@ fn qa_attack3_burst_50_writes_in_1s_coalesces_within_max_debounce() {
     let expected_due = last_event + quiet; // 1580ms <= 2000ms
     assert!(expected_due <= t0 + max_wait);
     assert_eq!(debouncer.next_deadline(), Some(expected_due));
-    assert!(debouncer.take_due(expected_due - Duration::from_millis(1)).is_empty());
+    assert!(
+        debouncer
+            .take_due(expected_due - Duration::from_millis(1))
+            .is_empty()
+    );
     assert_eq!(debouncer.take_due(expected_due), vec![p]);
     assert_eq!(debouncer.next_deadline(), None);
 
@@ -404,7 +406,10 @@ fn qa_attack3_stop_stays_bounded_while_events_keep_arriving() {
     watch.stop();
     let stop_elapsed = stop_started.elapsed();
     stopped_flag.store(true, Ordering::SeqCst);
-    eprintln!("QA-1 Attack 3 stop under load took {} ms", stop_elapsed.as_millis());
+    eprintln!(
+        "QA-1 Attack 3 stop under load took {} ms",
+        stop_elapsed.as_millis()
+    );
 
     assert!(
         stop_elapsed < Duration::from_millis(2_500),

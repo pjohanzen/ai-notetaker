@@ -101,9 +101,7 @@ fn assert_safe_html(input: &str, html: &str) {
                     !href.contains('"') && !href.contains('\'') && !href.contains('<'),
                     "attribute breakout in <{tag}> for input {input:?}"
                 );
-                let scheme = href
-                    .split_once(':')
-                    .map(|(s, _)| s.to_ascii_lowercase());
+                let scheme = href.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
                 assert!(
                     matches!(scheme.as_deref(), Some("http" | "https" | "mailto")),
                     "disallowed href scheme in <{tag}> for input {input:?}"
@@ -245,7 +243,7 @@ const FUZZ_ATOMS: &[&str] = &[
 
 #[test]
 fn qa_attack5_fuzz_markdown_to_html_5500_inputs() {
-    let mut rng = Rng::new(0xA1_35_0001_CAFE_BABEu64);
+    let mut rng = Rng::new(0xA135_0001_CAFE_BABE_u64);
 
     // First test every single atom individually.
     for &atom in FUZZ_ATOMS {
@@ -282,12 +280,18 @@ fn qa_attack5_citation_edge_cases() {
     };
 
     // [00:00], [99:59], [100:00] are valid citations -> stripped.
-    assert_eq!(body("Start [00:00] mid [99:59] late [100:00] end"), "<p>Start mid late end</p>");
+    assert_eq!(
+        body("Start [00:00] mid [99:59] late [100:00] end"),
+        "<p>Start mid late end</p>"
+    );
     // [1:00] has only 1 minute digit -> NOT a citation -> kept.
     assert_eq!(body("Short [1:00] stays"), "<p>Short [1:00] stays</p>");
 
     // Citation inside inline code and fenced code -> kept.
-    assert_eq!(body("Code `[00:00]` and `[99:59]`"), "<p>Code <code>[00:00]</code> and <code>[99:59]</code></p>");
+    assert_eq!(
+        body("Code `[00:00]` and `[99:59]`"),
+        "<p>Code <code>[00:00]</code> and <code>[99:59]</code></p>"
+    );
     assert_eq!(
         body("```\n[100:00]\n```"),
         "<pre><code>[100:00]\n</code></pre>"
@@ -305,7 +309,10 @@ fn qa_attack5_citation_edge_cases() {
 
     // Citation at end of line before punctuation.
     assert_eq!(body("Ship it [01:02]."), "<p>Ship it.</p>");
-    assert_eq!(body("Ready [01:02], right [03:04]?"), "<p>Ready, right?</p>");
+    assert_eq!(
+        body("Ready [01:02], right [03:04]?"),
+        "<p>Ready, right?</p>"
+    );
     assert_eq!(body("Done [01:02]!\nNext [03:04];"), "<p>Done!\nNext;</p>");
 }
 

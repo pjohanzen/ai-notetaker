@@ -15,9 +15,9 @@
 //! [`SELF_WRITE_TTL_MS`]: crate::contracts::SELF_WRITE_TTL_MS
 
 mod debounce;
-mod registry;
 #[cfg(test)]
 mod qa_tests;
+mod registry;
 
 use std::{
     collections::HashSet,
