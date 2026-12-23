@@ -16,6 +16,8 @@
 
 mod debounce;
 mod registry;
+#[cfg(test)]
+mod qa_tests;
 
 use std::{
     collections::HashSet,
