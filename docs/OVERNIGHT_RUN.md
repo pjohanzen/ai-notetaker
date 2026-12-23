@@ -44,7 +44,7 @@ None yet.
 
 | When | Who | What | Resume |
 |---|---|---|---|
-| 2026-12-24 02:14–02:16 PST | W1, W2, W3 (Antigravity, gemini-4-neon medium) | "Individual quota reached … Resets in 3h28m" | After about 05:43 PST: `t3_thread_send` to each paused child thread (same thread, worktree and model; context kept), telling it to finish from its uncommitted files. A quota stop does not count as a retry. No other provider or model is used |
+| 2026-12-24 02:14–02:16 PST | W1, W2, W3 (Antigravity, gemini-4-neon medium) | "Individual quota reached … Resets in 3h28m" | Scheduled self-resume of this thread at 05:50 PST (scheduled task 1b701d66). Then: `t3_thread_send` to each paused child thread (same thread, worktree and model; context kept), telling it to finish from its uncommitted files. A quota stop does not count as a retry. No other provider or model is used |
 
 ## Next step
 
