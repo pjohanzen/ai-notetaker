@@ -124,7 +124,7 @@ export function Sidebar() {
   return (
     <aside
       aria-label="Meetings"
-      className="flex h-full w-60 shrink-0 flex-col border-r border-line bg-rail"
+      className="flex h-full w-52 shrink-0 flex-col border-r border-line bg-rail lg:w-60"
     >
       <div className="border-b border-line p-2.5">
         <input

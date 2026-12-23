@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
+import { useDetectStore } from "../stores/detectStore";
 import { useModelStore } from "../stores/modelStore";
 import { useRecordingStore } from "../stores/recordingStore";
-import type { MeetingBrief } from "../types/ipc";
+import type { MeetingBrief, MeetingDetection } from "../types/ipc";
 
 const SMALL_BUTTON =
   "rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-raised";
@@ -66,21 +67,41 @@ function ReadyBriefLine({ brief }: { brief: MeetingBrief }) {
   );
 }
 
+function detectionText(detection: MeetingDetection): string {
+  if (detection.event) {
+    return `Meeting in progress: ${detection.event.title}`;
+  }
+  if (detection.app_name) {
+    return `Meeting in progress in ${detection.app_name}`;
+  }
+  return "Meeting in progress";
+}
+
 export function InlineStatusBar() {
   const noticeError = useAppStore((s) => s.noticeError);
   const dismissNoticeError = useAppStore((s) => s.dismissNoticeError);
+  const externalConflict = useAppStore((s) => s.externalConflict);
+  const reloadActiveMeetingFromDisk = useAppStore((s) => s.reloadActiveMeetingFromDisk);
+  const keepMyRawNotes = useAppStore((s) => s.keepMyRawNotes);
   const insightWarning = useAppStore((s) => s.insightWarning);
   const dismissInsightWarning = useAppStore((s) => s.dismissInsightWarning);
   const secretsStatus = useAppStore((s) => s.secretsStatus);
   const settings = useAppStore((s) => s.settings);
   const openSettings = useAppStore((s) => s.openSettings);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
+  const startRecording = useAppStore((s) => s.startRecording);
 
   const models = useModelStore((s) => s.models);
+  const isRecording = useRecordingStore((s) => s.meetingId !== null);
   const warnings = useRecordingStore((s) => s.warnings);
   const clearWarnings = useRecordingStore((s) => s.clearWarnings);
 
   const readyBrief = useAgendaStore((s) => s.readyBrief);
+  const detection = useDetectStore((s) => s.detection);
+  const snoozeDetection = useDetectStore((s) => s.snoozeDetection);
+  const dismissDetection = useDetectStore((s) => s.dismissDetection);
+
+  const showDetection = detection !== null && !isRecording;
 
   const isLocalOnly = settings?.privacy_mode === "local_only";
   const missingDeepgram =
@@ -98,11 +119,13 @@ export function InlineStatusBar() {
 
   if (
     !noticeError &&
+    !externalConflict &&
     !insightWarning &&
     warnings.length === 0 &&
     !missingDeepgram &&
     !missingLocalModel &&
-    !readyBrief
+    !readyBrief &&
+    !showDetection
   ) {
     return null;
   }
@@ -122,6 +145,30 @@ export function InlineStatusBar() {
         </div>
       ) : null}
 
+      {externalConflict ? (
+        <div className="flex items-center justify-between gap-3 py-0.5 text-ink" role="status">
+          <span className="min-w-0 truncate">
+            This meeting&apos;s notes were changed in another app.
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void reloadActiveMeetingFromDisk()}
+              className={SMALL_BUTTON}
+            >
+              Reload
+            </button>
+            <button
+              type="button"
+              onClick={() => void keepMyRawNotes()}
+              className={SMALL_BUTTON}
+            >
+              Keep mine
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {insightWarning ? (
         <div className="flex items-center justify-between gap-3 py-0.5 text-muted" role="status">
           <span>{insightWarning}</span>
@@ -135,6 +182,38 @@ export function InlineStatusBar() {
         </div>
       ) : null}
 
+      {showDetection ? (
+        <div
+          className="flex items-center justify-between gap-3 py-0.5 text-ink"
+          role="status"
+        >
+          <span className="min-w-0 truncate">{detectionText(detection)}</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void startRecording(null, detection.event?.id ?? null)}
+              className={SMALL_BUTTON}
+            >
+              Start recording
+            </button>
+            <button
+              type="button"
+              onClick={() => void snoozeDetection(detection.id)}
+              className={SMALL_BUTTON}
+            >
+              Snooze 30 min
+            </button>
+            <button
+              type="button"
+              onClick={() => void dismissDetection(detection.id)}
+              className="rounded-control px-1.5 py-0.5 text-muted hover:text-ink"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {readyBrief ? <ReadyBriefLine brief={readyBrief} /> : null}
 
       {missingDeepgram ? (
@@ -143,7 +222,7 @@ export function InlineStatusBar() {
           <button
             type="button"
             onClick={() => openSettings("transcription")}
-            className="shrink-0 rounded-control border border-line bg-paper px-2 py-0.5 text-ink hover:bg-raised"
+            className={`shrink-0 ${SMALL_BUTTON}`}
           >
             Open Settings
           </button>
@@ -159,7 +238,7 @@ export function InlineStatusBar() {
           <button
             type="button"
             onClick={() => openSettings("transcription")}
-            className="shrink-0 rounded-control border border-line bg-paper px-2 py-0.5 text-ink hover:bg-raised"
+            className={`shrink-0 ${SMALL_BUTTON}`}
           >
             Open Settings
           </button>

@@ -6,6 +6,7 @@ import { emitAudioLevel } from "../lib/levelBus";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useCopilotStore } from "../stores/copilotStore";
+import { useDetectStore } from "../stores/detectStore";
 import { useModelStore } from "../stores/modelStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import { useTranscriptStore } from "../stores/transcriptStore";
@@ -137,6 +138,34 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
       lifecycle,
     );
 
+    attach(
+      on("meeting-detected", (payload) => {
+        useDetectStore.getState().setDetection(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("meeting-detection-cleared", (payload) => {
+        useDetectStore.getState().clearDetection(payload.id);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("vault-meeting-updated", (payload) => {
+        void useAppStore.getState().handleVaultMeetingUpdated(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("recording-changed-outside", (payload) => {
+        void useAppStore.getState().handleOutsideRecording(payload);
+      }),
+      lifecycle,
+    );
+
     try {
       const webview = getCurrentWebview();
       attach(
@@ -167,16 +196,23 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
 
     try {
       const win = getCurrentWindow();
-      let allowClose = false;
       attach(
         win.onCloseRequested(async (event) => {
-          if (allowClose || !useAppStore.getState().isDirty) {
+          const settings = useAppStore.getState().settings;
+          const keepRunningInTray = Boolean(
+            settings?.tray_enabled && settings?.keep_running_in_tray,
+          );
+          if (keepRunningInTray) {
+            // Must run synchronously before any await: Tauri's JS wrapper calls destroy()
+            // whenever isPreventDefault() is false after this handler resolves.
+            event.preventDefault();
+            await useAppStore.getState().flushRawNotes();
             return;
           }
-          event.preventDefault();
-          await useAppStore.getState().flushRawNotes();
-          allowClose = true;
-          await win.close();
+          // Unless prevented, the same wrapper closes the window once this returns.
+          if (!(await useAppStore.getState().leaveNotes(() => void win.destroy()))) {
+            event.preventDefault();
+          }
         }),
         lifecycle,
       );

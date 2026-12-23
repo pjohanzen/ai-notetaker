@@ -79,7 +79,7 @@ export function MeetingBriefView() {
   return (
     <section
       aria-label="Meeting brief"
-      className="min-h-0 flex-1 overflow-y-auto px-16 py-6"
+      className="min-h-0 flex-1 overflow-y-auto px-6 py-6 lg:px-16"
     >
       <div className="max-w-2xl space-y-6">
         <header className="space-y-2 border-b border-line pb-4">

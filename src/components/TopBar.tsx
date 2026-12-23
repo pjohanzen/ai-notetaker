@@ -56,8 +56,8 @@ export function TopBar() {
     .join(", ");
 
   return (
-    <header className="flex min-h-12 shrink-0 items-center justify-between gap-3 border-b border-line bg-paper px-4 py-1.5">
-      <div className="min-w-0 flex-1">
+    <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line bg-paper px-4 py-1.5">
+      <div className="min-w-40 flex-1">
         {activeMeeting ? (
           <div>
             {editingTitle ? (

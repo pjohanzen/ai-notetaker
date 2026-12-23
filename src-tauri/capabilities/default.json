@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Only what the main window needs: app commands, events, drag-and-drop, and the native folder/file picker.",
+  "description": "Only what the main window needs: app commands, events, drag-and-drop, the native folder/file picker, and closing itself once unsaved notes are saved.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open"]
+  "permissions": ["core:default", "core:window:allow-destroy", "dialog:allow-open"]
 }

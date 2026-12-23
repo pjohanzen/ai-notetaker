@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { formatMemoryCitationLabel } from "../lib/citations";
+import { formatMemoryCitationLabel } from "../lib/citationLabels";
 import { formatTimestamp } from "../lib/time";
 import { useAppStore } from "../stores/appStore";
 import { useCopilotStore } from "../stores/copilotStore";
@@ -89,7 +89,7 @@ export function CopilotPanel() {
   return (
     <aside
       aria-label="Co-Pilot"
-      className="flex h-full w-80 shrink-0 flex-col border-l border-line bg-rail"
+      className="flex h-full w-64 shrink-0 flex-col border-l border-line bg-rail lg:w-80"
     >
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-3">
         <h2 className="text-xs font-medium text-muted">Co-Pilot</h2>
