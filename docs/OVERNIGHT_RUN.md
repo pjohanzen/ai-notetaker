@@ -1,0 +1,46 @@
+# Overnight run: Phase 3.5 (daily-driver polish)
+
+Read this first after any pause. Then `git status`, `git log -n 10 --oneline` and
+`git worktree list`, and continue from **Next step**.
+
+- Base: `main` at `b9ede6a` (Phase 3 complete).
+- Workers: only `antigravity` / `gemini-4-neon`, `thought_level: medium`. Confirmed with
+  `orchestrator_capabilities` on 2026-12-24. Never switch provider or model; if a worker hits a
+  usage limit, record it here and wait.
+- Never push. Never touch files outside this repository. Tests use temporary HOME and vault
+  folders only.
+- Before every merge commit on `main`: `cargo fmt --check`, `cargo clippy --all-targets`,
+  `cargo test` (in `src-tauri`), `npm run typecheck`, `npm test`.
+- Max 2 retries per task, max 2 QA fix rounds.
+
+## Stages
+
+| Stage | Status | Commit | Notes |
+|---|---|---|---|
+| 0a Audit, crates, plan | COMPLETED | (this commit) | `docs/swarm/phase3.5/PLAN.md`. Cargo.toml edits staged for Wave 0, not committed yet |
+| 0b Neon plan challenger | PLANNED | — | Read-only review of PLAN.md and Phase 3 files |
+| 0c Wave 0 baseline | PLANNED | — | Contracts, ipc.ts, settings keys, stubs, wiring, briefs |
+| 1 W1 tray-detection, W2 vault-watcher, W3 export-clipboard | PLANNED | — | Parallel worktrees |
+| Gate 1 merge and wiring | PLANNED | — | |
+| 2 W4 frontend-perf-layout | PLANNED | — | |
+| Gate 2 merge | PLANNED | — | |
+| 3 QA-1 backend, QA-2 frontend visual | PLANNED | — | |
+| Final fixes, release build, measurements, docs | PLANNED | — | |
+
+## Worktrees
+
+| Worker | Thread | Branch / worktree | Status |
+|---|---|---|---|
+
+## Open QA findings
+
+None yet.
+
+## Limit pauses
+
+None yet.
+
+## Next step
+
+Stage 0b: delegate the plan challenger (read-only) with PLAN.md, then write the Wave 0 contracts
+while it runs.
