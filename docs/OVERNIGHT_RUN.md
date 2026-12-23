@@ -66,6 +66,7 @@ there means the orchestrator is limited too, and both pause until T3 resumes the
 | 05:45 | QA-1 | — | Neon, medium | Tier 1 primary. New worktree from `f778b35`. Claude models finished the backend it checks; parts of the first drafts were Neon's own |
 | about 05:50 | W4 | Helium, high | — | Completed in about 5 minutes (5 commits to `3d1f74e`). No quota stop |
 | 05:58 | QA-2 | — | Neon, medium | Not W4's model (Helium), so the frontend gets a second model's look. Tier 2's fallback model |
+| about 06:02 | QA-1 | Neon, medium | — | Completed (6 commits to `5d1bf7c`). No quota stop |
 
 ## Stages
 
@@ -86,7 +87,7 @@ there means the orchestrator is limited too, and both pause until T3 resumes the
 | Gate 2, W4 merge | COMPLETED | `9010caa` | 325 Rust tests, 91 Vitest, clippy, fmt, tsc clean. Entry 99.71 kB gzip. 35 screens rendered in WKWebView at 820, 1024 and 1280 px, light and dark: title readable, four tabs visible, nothing clipped. Opus fixed in review (`f59302c`, 11 tests, all failing without the fixes): a refused save dropped the text on a meeting switch, a recording start or a close; text typed while a recording starts was lost; two close outside changes hid one of them; undo wrote replaced text back |
 | Gate 2, older bug found | COMPLETED | `f59302c` | Since Phase 1 the web view had no permission to destroy its window, and Tauri leaves the closing to it, so the red close button could do nothing. Added `core:window:allow-destroy`. Checked in the real app in the final stage |
 | Gate 2, real app | COMPLETED | — | The release build on a throwaway `HOME`, with a test probe pressing the red button from inside a copy of the app. Before W4: with keep-running off, the button did nothing. Now: it saves text typed 50 ms earlier and quits; with keep-running on it hides the window, saves, and Quit still quits; notes that cannot be saved keep the window open and ask. An outside edit shows in the open window; with unsaved text the banner opens, and Keep mine keeps it. `.app` 9.60 MiB |
-| 3a QA-1 backend | IN PROGRESS | — | Started 05:45 on Neon, medium. The backend does not depend on W4 |
+| 3a QA-1 backend | COMPLETED | `1efc394` | 20 new tests (345 Rust tests in all), no bug found. Because a report without findings proves little, Opus broke four things on purpose (link schemes, the detection gap, the Local-Only filter for MCP, the debounce limit): four of its tests failed, one for each |
 | 3b QA-2 frontend visual | IN PROGRESS | — | Started 05:58 on Neon, medium |
 | Final fixes, release build, measurements, docs | PLANNED | — | |
 
@@ -99,12 +100,12 @@ there means the orchestrator is limited too, and both pause until T3 resumes the
 | W2 vault-watcher | delegate-task d4ac9e0a | `t3/vault-watcher` (t3-5e6a4a28), fast-forwarded to `915bd13` | COMPLETED on Claude Opus 5.5 (Claude provider), `8a5f542` and `cfce4e3`, merged |
 | W3 export-clipboard | delegate-task 7530bdfb | `t3/phase3-5-export-clipboard` (t3-374c5582), from `02b9be2` | COMPLETED on Claude Sonnet 5.6 (Claude provider), 3 commits to `6e567ab`, merged |
 | W4 frontend-perf-layout | delegate-task 25eb26d0 | `t3/phase3-5-frontend-perf-layout` (t3-336531f7), from `adf989b` | COMPLETED on Helium, `3d1f74e`, plus Opus's `f59302c`, merged |
-| QA-1 backend-qa-hardening | delegate-task 6c16b3be | new worktree from `f778b35` | IN PROGRESS on Neon since 05:45 |
+| QA-1 backend-qa-hardening | delegate-task 6c16b3be | `t3/phase3-5-backend-qa-hardening` (t3-1190d9f2), from `f778b35` | COMPLETED on Neon, `5d1bf7c`, merged |
 | QA-2 frontend-visual-qa | see the routing log | new worktree from `main` after Gate 2 | IN PROGRESS on Neon since 05:58 |
 
-## Open QA findings
+## QA findings
 
-None yet.
+QA-1 (backend): none.
 
 ## Limit pauses
 
@@ -116,7 +117,7 @@ None yet.
 
 ## Next step
 
-1. Wait for QA-1 and QA-2 (both Neon); their completion wakes the thread. On a quota stop: read the
+1. Wait for QA-2 (Neon); its completion wakes the thread. On a quota stop: read the
    worktree's diff, then follow "Model routing" and log it.
 2. Check each finding. Fix the real ones on `main`, un-ignore or un-skip their tests, and run all
    checks. At most two rounds each.
