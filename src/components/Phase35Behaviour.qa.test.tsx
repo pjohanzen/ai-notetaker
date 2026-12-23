@@ -84,6 +84,18 @@ function CloseHarness() {
   return null;
 }
 
+function makeDetail(id: string, rawNotes: string): MeetingDetail {
+  return {
+    meeting: makeMeeting(id),
+    raw_notes: rawNotes,
+    enhanced_notes: null,
+    segments: [],
+    anchors: [],
+    speakers: [],
+    attendees: [],
+  };
+}
+
 describe("QA-2: Phase 3.5 behaviour and adversarial attacks", () => {
   beforeEach(() => {
     invokeMock.mockReset();
@@ -434,9 +446,9 @@ describe("QA-2: Phase 3.5 behaviour and adversarial attacks", () => {
     for (const r of resolvers) r();
   });
 
-  // --- Proven bug tests (committed as it.skip so main stays green) ---
+  // --- Bugs found by QA-2, fixed since ---
 
-  it.skip("QA-2 finding 1: selectMeeting switches activeMeetingId before getMeeting resolves, so typing during a slow or failed switch writes m1 notes into m2", async () => {
+  it("QA-2 finding 1: selectMeeting switches activeMeetingId before getMeeting resolves, so typing during a slow or failed switch writes m1 notes into m2", async () => {
     let rejectRead: ((err: unknown) => void) | null = null;
     const savedCalls: Array<{ id: string; rawNotes: string }> = [];
 
@@ -477,7 +489,7 @@ describe("QA-2: Phase 3.5 behaviour and adversarial attacks", () => {
     expect(savedCalls).toEqual([{ id: "m1", rawNotes: "first meeting text edited" }]);
   });
 
-  it.skip("QA-2 finding 2: meeting-detection-cleared arriving before meeting-detected for the same id does not show a stale banner", () => {
+  it("QA-2 finding 2: meeting-detection-cleared arriving before meeting-detected for the same id does not show a stale banner", () => {
     useDetectStore.getState().clearDetection("det-race");
     useDetectStore.getState().setDetection({
       id: "det-race",
@@ -489,7 +501,7 @@ describe("QA-2: Phase 3.5 behaviour and adversarial attacks", () => {
     expect(useDetectStore.getState().detection).toBeNull();
   });
 
-  it.skip("QA-2 finding 3: in-flight save resolving after vault-meeting-updated sets externalConflict must not show Saved while banner is open", async () => {
+  it("QA-2 finding 3: in-flight save resolving after vault-meeting-updated sets externalConflict must not show Saved while banner is open", async () => {
     let resolveSave: (() => void) | null = null;
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "save_raw_notes") {
@@ -530,5 +542,67 @@ describe("QA-2: Phase 3.5 behaviour and adversarial attacks", () => {
 
     expect(useAppStore.getState().externalConflict).toBe(true);
     expect(useAppStore.getState().saveStatus).not.toBe("saved");
+  });
+
+  it("text typed while the next meeting is read is saved to the meeting it was typed in", async () => {
+    let answer: ((detail: MeetingDetail) => void) | null = null;
+    const saves: unknown[] = [];
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_meeting") {
+        return new Promise<MeetingDetail>((resolve) => {
+          answer = resolve;
+        });
+      }
+      if (cmd === "save_raw_notes") saves.push([args?.id, args?.rawNotes, args?.baseRawNotes]);
+      return Promise.resolve(undefined);
+    });
+    useAppStore.setState({
+      meetings: [makeMeeting("m1", "First"), makeMeeting("m2", "Second")],
+      activeMeetingId: "m1",
+      activeMeeting: makeMeeting("m1", "First"),
+      rawNotes: "first",
+      savedRawNotes: "first",
+    });
+
+    const switching = useAppStore.getState().selectMeeting("m2");
+    await waitFor(() => {
+      expect(answer).not.toBeNull();
+    });
+    useAppStore.getState().updateRawNotes("first, and more", []);
+    answer!(makeDetail("m2", "second"));
+    await switching;
+
+    expect(saves).toEqual([["m1", "first, and more", "first"]]);
+    expect(useAppStore.getState().activeMeetingId).toBe("m2");
+    expect(useAppStore.getState().rawNotes).toBe("second");
+  });
+
+  it("choosing the open meeting again stops another one still being read", async () => {
+    let answer: ((detail: MeetingDetail) => void) | null = null;
+    invokeMock.mockImplementation((cmd: string) =>
+      cmd === "get_meeting"
+        ? new Promise<MeetingDetail>((resolve) => {
+            answer = resolve;
+          })
+        : Promise.resolve(undefined),
+    );
+    useAppStore.setState({
+      activeMeetingId: "m1",
+      activeMeeting: makeMeeting("m1", "First"),
+      rawNotes: "first",
+      savedRawNotes: "first",
+    });
+
+    const switching = useAppStore.getState().selectMeeting("m2");
+    await waitFor(() => {
+      expect(answer).not.toBeNull();
+    });
+    await useAppStore.getState().selectMeeting("m1");
+    answer!(makeDetail("m2", "second"));
+    await switching;
+
+    expect(useAppStore.getState().activeMeetingId).toBe("m1");
+    expect(useAppStore.getState().rawNotes).toBe("first");
+    expect(useAppStore.getState().loadingMeetingDetail).toBe(false);
   });
 });
