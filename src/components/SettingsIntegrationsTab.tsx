@@ -511,7 +511,17 @@ export function SettingsIntegrationsTab({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleRotateSecret(webhook)}
+                    onClick={() =>
+                      setConfirmDialog({
+                        title: `New signing secret for "${webhook.name}"?`,
+                        body: "The current secret stops working at once. Deliveries fail to verify until you give the receiving tool the new one.",
+                        confirmLabel: "Create new secret",
+                        destructive: true,
+                        onConfirm: async () => {
+                          await handleRotateSecret(webhook);
+                        },
+                      })
+                    }
                     className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail"
                   >
                     New signing secret

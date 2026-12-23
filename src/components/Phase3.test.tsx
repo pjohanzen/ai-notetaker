@@ -325,6 +325,56 @@ describe("Phase 3 UI", () => {
     });
   });
 
+  it("Webhooks: a new signing secret is only created after confirming", async () => {
+    const webhook: Webhook = {
+      id: "wh-9",
+      name: "CRM hook",
+      url: "https://hooks.example.com/crm",
+      enabled: true,
+      event_types: [],
+      header_names: [],
+      created_at: "2026-01-05T09:00:00Z",
+      updated_at: "2026-01-05T09:00:00Z",
+    };
+    const calls: string[] = [];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      calls.push(cmd);
+      if (cmd === "list_models") return [];
+      if (cmd === "memory_status") {
+        return { chunks: 0, embedded: 0, mode: "keyword_only", reason: null };
+      }
+      if (cmd === "list_speakers") return [];
+      if (cmd === "get_calendar_permission") return "not_determined";
+      if (cmd === "mcp_config") return { binary_path: "/bin/app", config_json: "{}" };
+      if (cmd === "list_webhooks") return [webhook];
+      if (cmd === "list_webhook_deliveries") return [];
+      if (cmd === "rotate_webhook_secret") {
+        return { webhook, signing_secret: "rotated_secret_value" };
+      }
+      return undefined;
+    });
+
+    useAppStore.setState({
+      settings: BASE_SETTINGS,
+      settingsOpen: true,
+      settingsTab: "integrations",
+    });
+    render(<SettingsDialog />);
+
+    const rotate = await screen.findByRole("button", { name: "New signing secret" });
+    fireEvent.click(rotate);
+    expect(calls).not.toContain("rotate_webhook_secret");
+    const dialog = useAppStore.getState().confirmDialog;
+    expect(dialog?.confirmLabel).toBe("Create new secret");
+
+    await act(async () => {
+      await dialog!.onConfirm();
+    });
+    expect(calls).toContain("rotate_webhook_secret");
+    const secretInput = (await screen.findByLabelText("Webhook signing secret")) as HTMLInputElement;
+    expect(secretInput.value).toBe("rotated_secret_value");
+  });
+
   it("Webhooks on RecipesTab: Local-Only disables send with visible text; privacy_locked offers no Send once; cloud_blocked confirms then retries with allowCloud: true", async () => {
     const webhook: Webhook = {
       id: "wh-1",
@@ -673,6 +723,24 @@ describe("Phase 3 UI", () => {
       timestampMs: 80_000,
       text: "Send the launch checklist",
     });
+
+    // Another meeting is recording while m1 is open: m1's notes line never becomes its
+    // marker, and a long transcript line is cut to what Rust accepts.
+    const longLine = `${"word ".repeat(150)}end`;
+    useRecordingStore.getState().applyRecordingState({ meeting_id: "m2", elapsed_ms: 90_000 });
+    useTranscriptStore.setState({ latestFinalTextByMeeting: { m2: longLine } });
+    setLatestElapsedMs(90_000);
+    textarea.focus();
+    textarea.setSelectionRange(5, 5);
+
+    fireEvent.keyDown(window, { key: "d", metaKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(markerCalls).toHaveLength(3);
+    });
+    expect(markerCalls[2]!.meetingId).toBe("m2");
+    expect(markerCalls[2]!.text).not.toContain("Ship on Friday");
+    expect([...markerCalls[2]!.text].length).toBeLessThanOrEqual(500);
+    expect(markerCalls[2]!.text.endsWith("…")).toBe(true);
   });
 
   it("Co-pilot rail: caps cards at 2, ignores other meetings, checks off suggestion with timestamp_ms, preserves focus, and handles opt-in", async () => {

@@ -7,6 +7,18 @@ import { useRecordingStore } from "../stores/recordingStore";
 import { useTranscriptStore } from "../stores/transcriptStore";
 import type { MarkerKind } from "../types/ipc";
 
+/** The most `create_marker` accepts. */
+const MARKER_TEXT_MAX_CHARS = 500;
+
+/** Cuts at a word, by characters, as Rust counts them. */
+function clampMarkerText(text: string): string {
+  const letters = [...text];
+  if (letters.length <= MARKER_TEXT_MAX_CHARS) return text;
+  const cut = letters.slice(0, MARKER_TEXT_MAX_CHARS - 1).join("");
+  const lastSpace = cut.lastIndexOf(" ");
+  return `${(lastSpace > 0 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+}
+
 function stripLeadingBullet(line: string): string {
   return line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").trim();
 }
@@ -59,7 +71,10 @@ export function useMarkerShortcuts(): void {
 
       e.preventDefault();
       const kind: MarkerKind = key === "d" ? "decision" : "action";
-      const text = focusedNotesLine() || latestFinalTranscriptLine(recordingMeetingId);
+      // The editor shows the open meeting, which may not be the one recording.
+      const notesLine =
+        useAppStore.getState().activeMeetingId === recordingMeetingId ? focusedNotesLine() : "";
+      const text = clampMarkerText(notesLine || latestFinalTranscriptLine(recordingMeetingId));
       if (!text) {
         const message = "Nothing to mark yet: type it in your notes first.";
         useCopilotStore.getState().setMarkerNotice(message);
