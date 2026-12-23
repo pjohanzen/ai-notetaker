@@ -14,6 +14,8 @@ pub mod commands;
 mod correlate;
 mod mic;
 mod state;
+#[cfg(test)]
+mod qa_tests;
 
 use std::sync::{
     Arc, Mutex,
