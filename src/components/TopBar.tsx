@@ -27,6 +27,7 @@ export function TopBar() {
   const toggleMemory = useAppStore((s) => s.toggleMemory);
   const toggleCopilot = useAppStore((s) => s.toggleCopilot);
   const setMoveMeetingId = useAppStore((s) => s.setMoveMeetingId);
+  const setEchoSuppression = useAppStore((s) => s.setEchoSuppression);
   const spaceFilter = useSpacesStore((s) => s.filter);
   const transcriptOpen = activeRail === "transcript" && activeMeeting !== null;
   const vaultMissing = useAppStore((s) => s.bootstrapped && s.settings !== null && !s.settings.vault_path);
@@ -35,6 +36,7 @@ export function TopBar() {
   const elapsedSec = useRecordingStore((s) => s.elapsedSec);
   const isRecording = recordingMeetingId !== null;
   const isLocalOnly = settings?.privacy_mode === "local_only";
+  const bleedOn = settings?.echo_suppression === true;
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -156,6 +158,31 @@ export function TopBar() {
             errorIn="notice"
             className="whitespace-nowrap rounded-control border border-line bg-paper px-2.5 py-1 text-xs text-ink hover:bg-rail disabled:opacity-40"
           />
+        ) : null}
+
+        {isRecording ? (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={bleedOn}
+            disabled={!settings}
+            title={
+              bleedOn
+                ? "Speaker-bleed suppression is on"
+                : "Turn on speaker-bleed suppression (for calls without headphones)"
+            }
+            onClick={() => void setEchoSuppression(!bleedOn)}
+            className={`flex items-center gap-1 whitespace-nowrap rounded-control border px-2 py-1 text-xs disabled:opacity-40 ${
+              bleedOn
+                ? "border-ink bg-ink text-paper"
+                : "border-line bg-paper text-muted hover:text-ink"
+            }`}
+          >
+            <span>Speaker bleed</span>
+            <span aria-hidden="true" className="text-xs font-medium">
+              {bleedOn ? "On" : "Off"}
+            </span>
+          </button>
         ) : null}
 
         {isRecording ? null : (

@@ -143,6 +143,7 @@ interface AppStoreState {
   saveSettings: (settings: Settings) => Promise<boolean>;
   togglePrivacyMode: () => Promise<boolean>;
   setCopilotEnabled: (enabled: boolean) => Promise<boolean>;
+  setEchoSuppression: (enabled: boolean) => Promise<void>;
   openMemoryCitation: (
     citation: MemoryCitation,
     options?: { allowAudio?: boolean },
@@ -182,6 +183,7 @@ let insightsSeq = 0;
 let knownSpeakersSeq = 0;
 let outsideRawSeq = 0;
 let outsideEnhancedSeq = 0;
+let echoSeq = 0;
 /** Rust asks once per token, and waits only a moment for the one answer. */
 const answeredQuitTokens = new Set<number>();
 
@@ -1294,6 +1296,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 
+  setEchoSuppression: async (enabled) => {
+    const before = get().settings;
+    if (!before) return;
+    const seq = ++echoSeq;
+    // The switch moves at once; the gate in Rust follows mid-recording.
+    set({ settings: { ...before, echo_suppression: enabled } });
+    try {
+      const saved = await api.setEchoSuppression(enabled);
+      if (seq === echoSeq) set({ settings: saved });
+    } catch (error) {
+      if (seq !== echoSeq) return;
+      set((state) => ({
+        settings: state.settings
+          ? { ...state.settings, echo_suppression: before.echo_suppression }
+          : state.settings,
+        noticeError: formatAppError(error, "Could not change speaker-bleed suppression").message,
+      }));
+    }
+  },
+
   openMemoryCitation: async (citation, options = {}) => {
     const allowAudio = options.allowAudio ?? true;
     await get().selectMeeting(citation.meeting_id, null);
@@ -1396,6 +1418,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     knownSpeakersSeq = 0;
     outsideRawSeq = 0;
     outsideEnhancedSeq = 0;
+    echoSeq = 0;
     answeredQuitTokens.clear();
     useRecordingStore.getState().reset();
     useTranscriptStore.getState().clear();
