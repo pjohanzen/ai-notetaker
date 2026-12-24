@@ -806,6 +806,42 @@ fn the_engine_settings_are_local_when_the_inbox_or_the_meeting_is() {
     assert_eq!(mode(&inbox, false), PrivacyMode::LocalOnly);
 }
 
+#[test]
+fn a_file_that_changed_while_its_import_failed_is_not_given_up() {
+    let mut env = Env::new();
+    let import = cut_off(&mut env);
+    // A sync client rewrites it under the converter.
+    fs::write(env.inbox.join("a.wav"), b"half written").unwrap();
+    let result = run_import(&env.store, import);
+    assert!(result.is_err());
+    env.engine.import_finished(result, env.now);
+    fs::write(env.inbox.join("a.wav"), tone(440.0)).unwrap();
+    env.pass(30);
+    env.assert_imported(&["a"]);
+}
+
+#[test]
+fn a_meeting_file_that_vanishes_during_an_import_does_not_loop() {
+    let mut env = Env::new();
+    let import = cut_off(&mut env);
+    let meeting = env.meetings().remove(0);
+    fs::remove_file(&meeting.vault_path).unwrap();
+    let result = run_import(&env.store, import);
+    assert!(matches!(result, Err(AppError::NotFound(_))), "{result:?}");
+    env.engine.import_finished(result, env.now);
+    env.pass(600);
+    // Not tried again by itself: each try would leave another meeting behind.
+    assert_eq!(env.app().asked.len(), 1);
+    assert_eq!(env.app().added.len(), 1);
+    assert!(env.status().message.is_some());
+
+    // A save of Settings tries it again. Whether that makes a meeting is up to the wall clock: the
+    // lost one still holds the file name of this minute.
+    env.save(|_| {});
+    env.pass(1);
+    assert_eq!(env.app().asked.len(), 2);
+}
+
 // ------------------------------------------------------------------ cut off
 
 /// An import that stops right after it started, as when the app quits.

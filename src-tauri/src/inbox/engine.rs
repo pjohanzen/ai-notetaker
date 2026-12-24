@@ -32,6 +32,8 @@ const FOLDER_GONE: &str = "The folder is not there. It is looked for again by it
 const FOLDER_CLOSED: &str = "macOS does not let the app read the Audio Inbox folder.";
 const FILE_CLOSED: &str =
     "macOS does not let the app read a file in the folder. Save Settings to try it again.";
+const MEETING_GONE: &str =
+    "A meeting's file went away while it was imported. Save Settings to import it again.";
 const DATABASE: &str = "The Audio Inbox could not use the app's database. It will try again.";
 
 #[derive(Debug, Clone, Copy)]
@@ -799,22 +801,27 @@ impl<H: Host> Engine<H> {
             return Ok(());
         }
         self.remove_if_empty(&job.meeting_id)?;
-        match error {
+        let source = files::inspect(&job.folder.join(&job.name)).map(|(stamp, _)| stamp);
+        let why = match error {
+            // It went away or was written again meanwhile, so the error says nothing about it.
+            _ if source != job.stamp => return self.store.inbox_forget_import(&job.hash),
             // macOS cannot read it: final.
             AppError::InvalidInput(_) => {
-                self.store
-                    .inbox_settle(&job.hash, InboxImportState::Failed, Some(&reason(&error)))
+                return self.store.inbox_settle(
+                    &job.hash,
+                    InboxImportState::Failed,
+                    Some(&reason(&error)),
+                );
             }
-            // It went away while it was being converted.
-            AppError::NotFound(_) => self.store.inbox_forget_import(&job.hash),
-            // Not the file's fault. Trying at once would make and remove meetings for ever.
-            _ => {
-                if let Some(stamp) = job.stamp {
-                    self.set_aside.insert(job.name, (stamp, reason(&error)));
-                }
-                self.store.inbox_forget_import(&job.hash)
-            }
+            // Not the audio file, which is still there.
+            AppError::NotFound(_) => MEETING_GONE.to_owned(),
+            _ => reason(&error),
+        };
+        // Not the file's fault. Trying at once would make a meeting each time, for ever.
+        if let Some(stamp) = job.stamp {
+            self.set_aside.insert(job.name, (stamp, why));
         }
+        self.store.inbox_forget_import(&job.hash)
     }
 
     fn verdict_due(&self) -> Option<Instant> {
