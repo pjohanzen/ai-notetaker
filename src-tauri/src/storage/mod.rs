@@ -439,7 +439,7 @@ impl Store {
     /// Replaces the enhanced notes. Never touches raw notes or anchors.
     pub fn save_enhanced_notes(&self, id: &str, enhanced_notes: &str) -> AppResult<()> {
         let enhanced_notes = &enhanced_notes.replace("\r\n", "\n");
-        let conn = self.lock_conn();
+        let mut conn = self.lock_conn();
         let meeting = db::get_meeting(&conn, id)?;
         let path = Path::new(&meeting.vault_path);
         let mut doc = vault::read_doc(path)?;
@@ -448,13 +448,20 @@ impl Store {
         doc.set_enhanced_notes(enhanced_notes);
         vault::write_doc(path, &doc, &meeting)?;
 
-        search::upsert_notes_fts(
-            &conn,
+        let tx = conn.transaction().map_err(db::storage_err)?;
+        tx.execute(
+            "DELETE FROM enhanced_provenance WHERE meeting_id = ?1",
+            rusqlite::params![id],
+        )
+        .map_err(db::storage_err)?;
+        search::upsert_notes_fts_tx(
+            &tx,
             &meeting.id,
             &meeting.title,
             &doc.raw_notes,
             Some(enhanced_notes),
         )?;
+        tx.commit().map_err(db::storage_err)?;
         Ok(())
     }
 

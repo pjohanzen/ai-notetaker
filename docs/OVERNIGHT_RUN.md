@@ -63,9 +63,9 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 | Stage | Status |
 |---|---|
 | 0. Plan, challenger, Wave 0 (migration 0005, contracts, stubs, wiring) | COMPLETED: 16 challenger findings taken; 362 Rust (6 ignored) and 121 frontend tests |
-| 1. W1 hardening, W2 audio and transcription, W3 Spaces and calendar, W4 Audio Inbox; Gate 1 | IN PROGRESS: W1 merged (`cbbf17c`, 397 Rust tests), W3 merged (`19afcf9`, 430). W4 merged (`eb7b2dc`, 485) before W2, because W2 is not finished |
-| 2. W5 frontend; Gate 2 | IN PROGRESS: started at 16:15, before Gate 1 |
-| 3. QA-1 backend, QA-2 frontend and visual; fixes; final build | PLANNED |
+| 1. W1 hardening, W2 audio and transcription, W3 Spaces and calendar, W4 Audio Inbox; Gate 1 | COMPLETED: W1 (`cbbf17c`), W2 (`efd9b6d` + `87d44c3`), W3 (`19afcf9`), W4 (`eb7b2dc`) |
+| 2. W5 frontend; Gate 2 | COMPLETED: W5 (`d01298e` + `91e3574`); 532 Rust (6 ignored) and 208 frontend tests; entry 104.55 kB gzip |
+| 3. QA-1 backend, QA-2 frontend and visual; fixes; final build | IN PROGRESS: QA-1 and QA-2 launched on Gemini Helium, high |
 
 ### Gate 1 reading (done while the workers build; the merge still needs each worker's report)
 
