@@ -3,11 +3,17 @@ import { useEffect, useRef, useState } from "react";
 import { AUDIO_EXTENSIONS } from "../lib/audio";
 import { formatAppError } from "../lib/errors";
 import { splitSearchSnippet } from "../lib/search";
+import { inSpace } from "../lib/spaces";
 import { formatDuration, formatMeetingDate, formatTimestamp } from "../lib/time";
 import { useAppStore } from "../stores/appStore";
 import { useRecordingStore } from "../stores/recordingStore";
+import { useSpacesStore } from "../stores/spacesStore";
 import { api, type ImportProgress, type SearchHit } from "../types/ipc";
+import { SpaceSelect } from "./SpaceSelect";
 import { UpcomingSection } from "./UpcomingSection";
+
+const ROW_ACTION =
+  "rounded-control px-1.5 py-0.5 text-xs text-muted hover:text-ink disabled:opacity-40";
 
 function SnippetText({ snippet }: { snippet: string }) {
   const parts = splitSearchSnippet(snippet);
@@ -51,7 +57,13 @@ export function Sidebar() {
   const importAudio = useAppStore((s) => s.importAudio);
   const setConfirmDialog = useAppStore((s) => s.setConfirmDialog);
   const deleteMeeting = useAppStore((s) => s.deleteMeeting);
+  const setMoveMeetingId = useAppStore((s) => s.setMoveMeetingId);
+  const setSpacesDialogOpen = useAppStore((s) => s.setSpacesDialogOpen);
+  const hasVault = useAppStore((s) => Boolean(s.settings?.vault_path));
   const recordingMeetingId = useRecordingStore((s) => s.meetingId);
+  const spaces = useSpacesStore((s) => s.spaces);
+  const filter = useSpacesStore((s) => s.filter);
+  const setFilter = useSpacesStore((s) => s.setFilter);
 
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -120,6 +132,8 @@ export function Sidebar() {
   };
 
   const showingSearch = query.trim().length > 0;
+  const shownMeetings = meetings.filter((m) => inSpace(m.space, filter));
+  const spaceOf = (meetingId: string) => meetings.find((m) => m.id === meetingId)?.space ?? "";
 
   return (
     <aside
@@ -135,6 +149,35 @@ export function Sidebar() {
           placeholder="Search"
           className="w-full rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
         />
+        {!hasVault ? null : spaces.length > 0 ? (
+          <div className="mt-2 flex items-center gap-1.5">
+            <label htmlFor="space-filter" className="sr-only">
+              Space
+            </label>
+            <SpaceSelect
+              id="space-filter"
+              value={filter}
+              spaces={spaces}
+              onChange={setFilter}
+              withCounts
+            />
+            <button
+              type="button"
+              onClick={() => setSpacesDialogOpen(true)}
+              className="shrink-0 rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-raised"
+            >
+              Spaces…
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setSpacesDialogOpen(true)}
+            className="mt-2 rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-raised"
+          >
+            New Space
+          </button>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto px-1.5 py-2">
@@ -168,19 +211,24 @@ export function Sidebar() {
                     ) : null}
                   </div>
                   <div className="mt-0.5 line-clamp-2 text-xs text-muted">
+                    {spaceOf(hit.meeting_id) ? <span>{spaceOf(hit.meeting_id)} · </span> : null}
                     <SnippetText snippet={hit.snippet} />
                   </div>
                 </button>
               ))
             )}
           </div>
-        ) : meetings.length === 0 ? (
+        ) : meetings.length === 0 && filter === null ? (
           <p className="px-2 py-3 text-xs text-muted">
             No meetings yet. Start recording or drop an audio file anywhere on this window.
           </p>
+        ) : shownMeetings.length === 0 ? (
+          <p className="px-2 py-3 text-xs text-muted">
+            No meetings in this Space yet. New recordings go here while it is selected.
+          </p>
         ) : (
           <ul className="space-y-0.5">
-            {meetings.map((meeting) => {
+            {shownMeetings.map((meeting) => {
               const selected = meeting.id === activeMeetingId;
               const isLive = meeting.id === recordingMeetingId;
               const progress = importProgress[meeting.id];
@@ -222,22 +270,35 @@ export function Sidebar() {
                     ) : null}
                   </button>
 
-                  <button
-                    type="button"
-                    aria-label={`Delete ${meeting.title}`}
-                    title="Delete meeting"
-                    onClick={() =>
-                      setConfirmDialog({
-                        title: `Delete "${meeting.title}"?`,
-                        body: "This removes the Markdown notes file, transcript, anchors, and any saved audio recording for this meeting. This cannot be undone.",
-                        confirmLabel: "Delete meeting",
-                        onConfirm: () => deleteMeeting(meeting.id),
-                      })
-                    }
-                    className="absolute top-1.5 right-1 rounded-control px-1.5 py-0.5 text-xs text-muted opacity-0 hover:text-record focus:opacity-100 group-hover:opacity-100"
-                  >
-                    ×
-                  </button>
+                  {/* Siblings of the row's button: a button never sits inside another. */}
+                  <div className="absolute top-1 right-1 flex items-center rounded-control bg-raised opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                    <button
+                      type="button"
+                      aria-label={`Move ${meeting.title}`}
+                      disabled={isLive}
+                      title={isLive ? "Stop the recording to move this meeting." : "Move to another Space"}
+                      onClick={() => setMoveMeetingId(meeting.id)}
+                      className={ROW_ACTION}
+                    >
+                      Move
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${meeting.title}`}
+                      title="Delete meeting"
+                      onClick={() =>
+                        setConfirmDialog({
+                          title: `Delete "${meeting.title}"?`,
+                          body: "This removes the Markdown notes file, transcript, anchors, and any saved audio recording for this meeting. This cannot be undone.",
+                          confirmLabel: "Delete meeting",
+                          onConfirm: () => deleteMeeting(meeting.id),
+                        })
+                      }
+                      className={`${ROW_ACTION} hover:text-record`}
+                    >
+                      ×
+                    </button>
+                  </div>
                 </li>
               );
             })}

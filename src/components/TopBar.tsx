@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
+import { spaceLabel } from "../lib/spaces";
 import { formatTimestamp } from "../lib/time";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useRecordingStore } from "../stores/recordingStore";
+import { useSpacesStore } from "../stores/spacesStore";
+import { CopyNoticeButton } from "./CopyNoticeButton";
 import { LevelMeters } from "./LevelMeters";
 
 export function TopBar() {
@@ -23,6 +26,9 @@ export function TopBar() {
   const toggleTranscript = useAppStore((s) => s.toggleTranscript);
   const toggleMemory = useAppStore((s) => s.toggleMemory);
   const toggleCopilot = useAppStore((s) => s.toggleCopilot);
+  const setMoveMeetingId = useAppStore((s) => s.setMoveMeetingId);
+  const setEchoSuppression = useAppStore((s) => s.setEchoSuppression);
+  const spaceFilter = useSpacesStore((s) => s.filter);
   const transcriptOpen = activeRail === "transcript" && activeMeeting !== null;
   const vaultMissing = useAppStore((s) => s.bootstrapped && s.settings !== null && !s.settings.vault_path);
 
@@ -30,6 +36,7 @@ export function TopBar() {
   const elapsedSec = useRecordingStore((s) => s.elapsedSec);
   const isRecording = recordingMeetingId !== null;
   const isLocalOnly = settings?.privacy_mode === "local_only";
+  const bleedOn = settings?.echo_suppression === true;
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -87,16 +94,30 @@ export function TopBar() {
                 {activeMeeting.title}
               </button>
             )}
-            {attendeeNames ? (
-              <p className="truncate px-1 text-xs text-muted">{attendeeNames}</p>
-            ) : null}
+            <div className="flex min-w-0 items-center gap-1 text-xs text-muted">
+              <button
+                type="button"
+                disabled={recordingMeetingId === activeMeeting.id}
+                title={
+                  recordingMeetingId === activeMeeting.id
+                    ? "Stop the recording to move this meeting."
+                    : "Move to another Space"
+                }
+                onClick={() => setMoveMeetingId(activeMeeting.id)}
+                className="max-w-48 shrink-0 truncate rounded-control px-1 text-left hover:bg-rail hover:text-ink disabled:hover:bg-transparent"
+              >
+                {spaceLabel(activeMeeting.space)}
+              </button>
+              {attendeeNames ? <p className="min-w-0 truncate">{attendeeNames}</p> : null}
+            </div>
           </div>
         ) : (
           <span className="text-sm text-muted">AI Notetaker</span>
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      {/* Wraps on its own row in a narrow window; the title keeps its 160 px. */}
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
         {isRecording ? (
           <>
             <LevelMeters active />
@@ -122,12 +143,47 @@ export function TopBar() {
           <button
             type="button"
             disabled={isRecordingActionPending || vaultMissing}
+            title={spaceFilter === null ? undefined : `Records into ${spaceLabel(spaceFilter)}`}
             onClick={() => void startRecording(null)}
             className="whitespace-nowrap rounded-control border border-line bg-raised px-2.5 py-1 text-xs font-medium text-ink hover:bg-rail disabled:opacity-40"
           >
             Start
           </button>
         )}
+
+        {isRecording ? (
+          <CopyNoticeButton
+            label="Copy notice"
+            title="Copy the disclosure notice to paste into the call's chat"
+            errorIn="notice"
+            className="whitespace-nowrap rounded-control border border-line bg-paper px-2.5 py-1 text-xs text-ink hover:bg-rail disabled:opacity-40"
+          />
+        ) : null}
+
+        {isRecording ? (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={bleedOn}
+            disabled={!settings}
+            title={
+              bleedOn
+                ? "Speaker-bleed suppression is on"
+                : "Turn on speaker-bleed suppression (for calls without headphones)"
+            }
+            onClick={() => void setEchoSuppression(!bleedOn)}
+            className={`flex items-center gap-1 whitespace-nowrap rounded-control border px-2 py-1 text-xs disabled:opacity-40 ${
+              bleedOn
+                ? "border-ink bg-ink text-paper"
+                : "border-line bg-paper text-muted hover:text-ink"
+            }`}
+          >
+            <span>Speaker bleed</span>
+            <span aria-hidden="true" className="text-xs font-medium">
+              {bleedOn ? "On" : "Off"}
+            </span>
+          </button>
+        ) : null}
 
         {isRecording ? null : (
           <button

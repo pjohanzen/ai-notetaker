@@ -1,7 +1,17 @@
 import { useModelStore } from "../stores/modelStore";
 import { useRecordingStore } from "../stores/recordingStore";
-import type { ModelId, PrivacyMode, SecretId, SecretsStatus } from "../types/ipc";
+import {
+  STT_LANGUAGE_LABELS,
+  type ModelId,
+  type PrivacyMode,
+  type SecretId,
+  type SecretsStatus,
+  type SttLanguage,
+} from "../types/ipc";
+import { GlossaryEditor } from "./GlossaryEditor";
 import { LocalModelRow } from "./LocalModelRow";
+
+const LANGUAGE_OPTIONS = Object.entries(STT_LANGUAGE_LABELS) as Array<[SttLanguage, string]>;
 import { SecretRow } from "./SecretRow";
 
 type WhisperModelId = Exclude<ModelId, "voice_embedding">;
@@ -11,6 +21,10 @@ interface SettingsTranscriptionTabProps {
   sttModel: string;
   whisperModel: WhisperModelId;
   secretsStatus: SecretsStatus | null;
+  sttLanguage: SttLanguage | null;
+  echoSuppression: boolean;
+  onSttLanguageChange: (value: SttLanguage | null) => void;
+  onEchoSuppressionChange: (value: boolean) => void;
   onPrivacyModeChange: (mode: PrivacyMode) => void;
   onSttModelChange: (value: string) => void;
   onWhisperModelChange: (id: WhisperModelId) => void;
@@ -22,6 +36,10 @@ export function SettingsTranscriptionTab({
   sttModel,
   whisperModel,
   secretsStatus,
+  sttLanguage,
+  echoSuppression,
+  onSttLanguageChange,
+  onEchoSuppressionChange,
   onPrivacyModeChange,
   onSttModelChange,
   onWhisperModelChange,
@@ -111,6 +129,59 @@ export function SettingsTranscriptionTab({
             className="w-full rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
           />
         </div>
+      </fieldset>
+
+      <fieldset className="space-y-2 border-t border-line pt-4">
+        <legend className="pr-2 text-sm font-medium text-ink">Language</legend>
+        <div className="space-y-1">
+          <label htmlFor="stt-language" className="block text-xs font-medium text-ink">
+            Spoken language
+          </label>
+          <select
+            id="stt-language"
+            value={sttLanguage ?? ""}
+            onChange={(e) =>
+              onSttLanguageChange(e.target.value ? (e.target.value as SttLanguage) : null)
+            }
+            className="w-full rounded-control border border-line bg-paper px-2 py-1 text-sm text-ink"
+          >
+            <option value="">Detect automatically</option>
+            {LANGUAGE_OPTIONS.map(([code, label]) => (
+              <option key={code} value={code}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <p className="text-xs text-muted">
+          Used by Deepgram and by the local models. Choose one if detection picks the wrong
+          language.
+        </p>
+      </fieldset>
+
+      <fieldset className="space-y-2 border-t border-line pt-4">
+        <legend className="pr-2 text-sm font-medium text-ink">Calls without headphones</legend>
+        <label className="flex items-center gap-2 text-sm text-ink">
+          <input
+            type="checkbox"
+            checked={echoSuppression}
+            onChange={(e) => onEchoSuppressionChange(e.target.checked)}
+          />
+          <span>Speaker-bleed suppression (no headphones)</span>
+        </label>
+        <p className="text-xs text-muted">
+          Leaves out other people&apos;s voices that your microphone picks up from the speakers,
+          so they are not transcribed as yours. The recording itself does not change.
+        </p>
+      </fieldset>
+
+      <fieldset className="space-y-2 border-t border-line pt-4">
+        <legend className="pr-2 text-sm font-medium text-ink">Personal vocabulary</legend>
+        <p className="text-xs text-muted">
+          Names, products and jargon that transcription should get right. Sent with the audio or
+          notes to the services you already use, never anywhere else. Saved at once.
+        </p>
+        <GlossaryEditor />
       </fieldset>
 
       <fieldset className="space-y-3 border-t border-line pt-4">

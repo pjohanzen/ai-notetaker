@@ -46,6 +46,13 @@ export const LazyConfirmDialog = lazy(() =>
   import("./ConfirmDialog").then((m) => ({ default: m.ConfirmDialog })),
 );
 
+export const LazySpacesDialog = lazy(() =>
+  import("./SpacesDialog").then((m) => ({ default: m.SpacesDialog })),
+);
+export const LazyMoveMeetingDialog = lazy(() =>
+  import("./MoveMeetingDialog").then((m) => ({ default: m.MoveMeetingDialog })),
+);
+
 export function RailFallback({ title }: { title: string }) {
   return (
     <aside

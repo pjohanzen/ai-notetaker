@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { joinTitle } from "../lib/join";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useDetectStore } from "../stores/detectStore";
+import { latestInboxFailure, useInboxStore } from "../stores/inboxStore";
 import { useModelStore } from "../stores/modelStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import type { MeetingBrief, MeetingDetection } from "../types/ipc";
@@ -22,6 +24,7 @@ function ReadyBriefLine({ brief }: { brief: MeetingBrief }) {
   const { event } = brief;
   const isRecording = useRecordingStore((s) => s.meetingId !== null);
   const startRecording = useAppStore((s) => s.startRecording);
+  const startPending = useAppStore((s) => s.isRecordingActionPending);
   const openReadyBrief = useAgendaStore((s) => s.openReadyBrief);
   const dismissReadyBrief = useAgendaStore((s) => s.dismissReadyBrief);
   const [now, setNow] = useState(() => Date.now());
@@ -46,7 +49,17 @@ function ReadyBriefLine({ brief }: { brief: MeetingBrief }) {
         <button type="button" onClick={openReadyBrief} className={SMALL_BUTTON}>
           Open brief
         </button>
-        {!isRecording ? (
+        {isRecording ? null : event.join_service ? (
+          <button
+            type="button"
+            disabled={startPending}
+            title={joinTitle(event.join_service)}
+            onClick={() => void startRecording(null, event.id, { join: true })}
+            className={SMALL_BUTTON}
+          >
+            Join &amp; Record
+          </button>
+        ) : (
           <button
             type="button"
             onClick={() => void startRecording(null, event.id)}
@@ -54,7 +67,7 @@ function ReadyBriefLine({ brief }: { brief: MeetingBrief }) {
           >
             Start meeting
           </button>
-        ) : null}
+        )}
         <button
           type="button"
           onClick={() => dismissReadyBrief()}
@@ -103,6 +116,16 @@ export function InlineStatusBar() {
 
   const showDetection = detection !== null && !isRecording;
 
+  const inboxStatus = useInboxStore((s) => s.status);
+  const dismissedInboxFailure = useInboxStore((s) => s.dismissedFailure);
+  const dismissInboxFailure = useInboxStore((s) => s.dismissFailure);
+  const inboxFailure = latestInboxFailure(inboxStatus, dismissedInboxFailure);
+  // While a recording runs the inbox waits for it, which needs nothing from the person.
+  const inboxWaiting =
+    inboxStatus?.state === "waiting" && inboxStatus.message && !isRecording
+      ? inboxStatus.message
+      : null;
+
   const isLocalOnly = settings?.privacy_mode === "local_only";
   const missingDeepgram =
     bootstrapped && !isLocalOnly && secretsStatus !== null && !secretsStatus.deepgram;
@@ -125,7 +148,9 @@ export function InlineStatusBar() {
     !missingDeepgram &&
     !missingLocalModel &&
     !readyBrief &&
-    !showDetection
+    !showDetection &&
+    !inboxFailure &&
+    !inboxWaiting
   ) {
     return null;
   }
@@ -235,6 +260,35 @@ export function InlineStatusBar() {
             Recording works, but there will be no transcript until {chosenWhisper.name} is
             installed.
           </span>
+          <button
+            type="button"
+            onClick={() => openSettings("transcription")}
+            className={`shrink-0 ${SMALL_BUTTON}`}
+          >
+            Open Settings
+          </button>
+        </div>
+      ) : null}
+
+      {inboxFailure ? (
+        <div className="flex items-center justify-between gap-3 py-0.5 text-muted" role="status">
+          <span className="min-w-0 truncate">
+            Could not import {inboxFailure.file_name}
+            {inboxFailure.error ? `: ${inboxFailure.error}` : ""}
+          </span>
+          <button
+            type="button"
+            onClick={dismissInboxFailure}
+            className="shrink-0 rounded-control px-1.5 py-0.5 text-muted hover:text-ink"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {inboxWaiting ? (
+        <div className="flex items-center justify-between gap-3 py-0.5 text-muted" role="status">
+          <span className="min-w-0 truncate">{inboxWaiting}</span>
           <button
             type="button"
             onClick={() => openSettings("transcription")}

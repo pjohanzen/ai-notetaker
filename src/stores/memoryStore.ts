@@ -25,11 +25,20 @@ export interface MemoryMessage {
    * model must not carry this answer along as conversation history.
    */
   keepLocal: boolean;
+  /** Where it was asked: `null` every meeting, `""` General, or a Space's path. */
+  space: string | null;
+}
+
+/** What a repeated question carries, so "Send once" asks exactly what was blocked. */
+export interface AskRetry {
+  history: ChatTurn[];
+  space: string | null;
 }
 
 interface MemoryStoreState {
   messages: MemoryMessage[];
   isAsking: boolean;
+  askSpace: string | null;
 
   status: MemoryStatus | null;
   loadingStatus: boolean;
@@ -42,7 +51,8 @@ interface MemoryStoreState {
   loadingCommitments: boolean;
   commitmentError: string | null;
 
-  ask: (question: string, allowCloud?: boolean, retryHistory?: ChatTurn[]) => Promise<void>;
+  ask: (question: string, allowCloud?: boolean, retry?: AskRetry) => Promise<void>;
+  setAskSpace: (space: string | null) => void;
   loadStatus: () => Promise<void>;
   updateMemory: () => Promise<void>;
 
@@ -68,12 +78,13 @@ function isLocalOnly(): boolean {
   return useAppStore.getState().settings?.privacy_mode === "local_only";
 }
 
-function recentHistory(messages: MemoryMessage[]): ChatTurn[] {
+/** Turns asked in another Space are about other meetings, so they stay out. */
+function recentHistory(messages: MemoryMessage[], space: string | null): ChatTurn[] {
   const localOnly = isLocalOnly();
   return messages
     .filter(
       (m): m is MemoryMessage & { answer: MemoryAnswer } =>
-        m.answer !== null && (localOnly || !m.keepLocal),
+        m.answer !== null && m.space === space && (localOnly || !m.keepLocal),
     )
     .slice(-MAX_HISTORY_TURNS)
     .map((m) => ({
@@ -89,6 +100,7 @@ function replaceCommitment(list: Commitment[], updated: Commitment): Commitment[
 export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
   messages: [],
   isAsking: false,
+  askSpace: null,
 
   status: null,
   loadingStatus: false,
@@ -101,12 +113,13 @@ export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
   loadingCommitments: false,
   commitmentError: null,
 
-  ask: async (rawQuestion, allowCloud = false, retryHistory) => {
+  ask: async (rawQuestion, allowCloud = false, retry) => {
     const question = rawQuestion.trim();
     if (!question) return;
     if (get().isAsking) return;
 
-    const history = retryHistory ?? recentHistory(get().messages);
+    const space = retry ? retry.space : get().askSpace;
+    const history = retry ? retry.history : recentHistory(get().messages, space);
     const seq = ++askSeq;
     const messageId = `mem-${++msgCounter}`;
 
@@ -121,12 +134,13 @@ export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
           error: null,
           pending: true,
           keepLocal: allowCloud || isLocalOnly(),
+          space,
         },
       ],
     }));
 
     try {
-      const answer = await api.askMemory(question, history, allowCloud);
+      const answer = await api.askMemory(question, history, allowCloud, space);
       if (seq !== askSeq) return;
       set((state) => ({
         isAsking: false,
@@ -156,7 +170,7 @@ export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
           destructive: false,
           // Not awaited: the dialog closes and the panel shows that it is looking.
           onConfirm: async () => {
-            void get().ask(question, true, history);
+            void get().ask(question, true, { history, space });
           },
         });
         return;
@@ -171,6 +185,8 @@ export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
       }));
     }
   },
+
+  setAskSpace: (askSpace) => set({ askSpace }),
 
   loadStatus: async () => {
     const seq = ++statusSeq;
@@ -363,6 +379,7 @@ export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
     set({
       messages: [],
       isAsking: false,
+      askSpace: null,
       status: null,
       loadingStatus: false,
       updatingStatus: false,

@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MEMORY_MARKDOWN_CLASS, renderMemoryMarkdown } from "../lib/citations";
 import { commitmentDetails } from "../lib/commitments";
+import { spaceLabel } from "../lib/spaces";
 import { useAppStore } from "../stores/appStore";
 import { useMemoryStore, type MemoryMessage } from "../stores/memoryStore";
+import { useSpacesStore } from "../stores/spacesStore";
 import type { MemoryCitation } from "../types/ipc";
+import { SpaceSelect } from "./SpaceSelect";
 
 function MemoryAnswerBody({
   message,
@@ -81,6 +84,9 @@ export function MemoryPanel() {
   const loadStatus = useMemoryStore((s) => s.loadStatus);
   const loadOpenCommitments = useMemoryStore((s) => s.loadOpenCommitments);
   const toggleCommitmentStatus = useMemoryStore((s) => s.toggleCommitmentStatus);
+  const askSpace = useMemoryStore((s) => s.askSpace);
+  const setAskSpace = useMemoryStore((s) => s.setAskSpace);
+  const spaces = useSpacesStore((s) => s.spaces);
 
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -199,6 +205,9 @@ export function MemoryPanel() {
                 <p className="rounded-control border border-line bg-paper px-2.5 py-1.5 text-xs font-medium text-ink">
                   {message.question}
                 </p>
+                {message.space !== null ? (
+                  <p className="px-0.5 text-xs text-muted">In {spaceLabel(message.space)}</p>
+                ) : null}
                 <div className="px-0.5">
                   <MemoryAnswerBody
                     message={message}
@@ -218,6 +227,12 @@ export function MemoryPanel() {
         }}
         className="shrink-0 space-y-2 border-t border-line p-2.5"
       >
+        <div className="flex items-center gap-2">
+          <label htmlFor="memory-space" className="shrink-0 text-xs text-muted">
+            Ask in
+          </label>
+          <SpaceSelect id="memory-space" value={askSpace} spaces={spaces} onChange={setAskSpace} />
+        </div>
         <label htmlFor="memory-question" className="sr-only">
           Ask across your meetings
         </label>

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { commitmentDetails } from "../lib/commitments";
+import { joinTitle } from "../lib/join";
 import { formatEventTime, formatMeetingDate } from "../lib/time";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
@@ -7,6 +8,12 @@ import { useMemoryStore } from "../stores/memoryStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import type { Attendee, PastMeeting } from "../types/ipc";
 import { AgendaList } from "./AgendaList";
+import { CopyNoticeButton } from "./CopyNoticeButton";
+
+const MAIN_BUTTON =
+  "rounded-control bg-ink px-3.5 py-1.5 text-sm font-medium text-paper hover:opacity-90 disabled:opacity-50";
+const OTHER_BUTTON =
+  "rounded-control border border-line bg-paper px-3 py-1 text-xs text-ink hover:bg-rail disabled:opacity-40";
 
 function formatAttendee(attendee: Attendee): string {
   if (attendee.name && attendee.email) {
@@ -93,20 +100,32 @@ export function MeetingBriefView() {
               {event.attendees.map(formatAttendee).join(", ")}
             </p>
           ) : null}
-          <div className="flex items-center gap-2 pt-2">
+          <div className="flex flex-wrap items-center gap-2 pt-2">
+            {event.join_service ? (
+              <button
+                type="button"
+                disabled={isRecording || isRecordingActionPending}
+                title={joinTitle(event.join_service)}
+                onClick={() => void startRecording(null, event.id, { join: true })}
+                className={MAIN_BUTTON}
+              >
+                Join &amp; Record
+              </button>
+            ) : null}
             <button
               type="button"
               disabled={isRecording || isRecordingActionPending}
               onClick={() => void startRecording(null, event.id)}
-              className="rounded-control bg-ink px-3.5 py-1.5 text-sm font-medium text-paper hover:opacity-90 disabled:opacity-50"
+              className={event.join_service ? OTHER_BUTTON : MAIN_BUTTON}
             >
               Start meeting
             </button>
-            <button
-              type="button"
-              onClick={closeBrief}
-              className="rounded-control border border-line bg-paper px-3 py-1 text-xs text-ink hover:bg-rail"
-            >
+            <CopyNoticeButton
+              label="Copy disclosure notice"
+              className={OTHER_BUTTON}
+              errorIn="alert"
+            />
+            <button type="button" onClick={closeBrief} className={OTHER_BUTTON}>
               Close
             </button>
           </div>

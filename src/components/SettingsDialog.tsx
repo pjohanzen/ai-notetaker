@@ -13,8 +13,10 @@ import type {
   ModelId,
   PrivacyMode,
   Settings,
+  SttLanguage,
   VoiceStrictness,
 } from "../types/ipc";
+import type { InboxAfterImport } from "./SettingsGeneralTab";
 import { Dialog } from "./Dialog";
 import {
   LazySettingsAiTab,
@@ -100,6 +102,16 @@ export function SettingsDialog() {
     initial.meeting_detection_enabled,
   );
   const [globalHotkey, setGlobalHotkey] = useState<HotkeyPreset | null>(initial.global_hotkey);
+  const [sttLanguage, setSttLanguage] = useState<SttLanguage | null>(initial.stt_language);
+  const [echoSuppression, setEchoSuppression] = useState(initial.echo_suppression);
+  const [disclosureNotice, setDisclosureNotice] = useState(initial.disclosure_notice);
+  const [inboxEnabled, setInboxEnabled] = useState(initial.inbox_enabled);
+  const [inboxPath, setInboxPath] = useState<string | null>(initial.inbox_path);
+  const [inboxSpace, setInboxSpace] = useState(initial.inbox_space);
+  const [inboxLocalOnly, setInboxLocalOnly] = useState(initial.inbox_local_only);
+  const [inboxAfterImport, setInboxAfterImport] = useState<InboxAfterImport>(
+    initial.inbox_after_import,
+  );
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -121,6 +133,23 @@ export function SettingsDialog() {
       });
       if (typeof selected === "string" && selected.trim().length > 0) {
         setVaultPath(selected);
+      }
+    } catch (error) {
+      setLocalError(formatAppError(error, "Could not open folder picker").message);
+    }
+  };
+
+  const handlePickInbox = async () => {
+    setLocalError(null);
+    try {
+      const selected = await open({
+        title: "Choose the Audio Inbox folder",
+        directory: true,
+        multiple: false,
+        canCreateDirectories: true,
+      });
+      if (typeof selected === "string" && selected.trim().length > 0) {
+        setInboxPath(selected);
       }
     } catch (error) {
       setLocalError(formatAppError(error, "Could not open folder picker").message);
@@ -154,6 +183,14 @@ export function SettingsDialog() {
         keep_running_in_tray: keepRunningInTray,
         meeting_detection_enabled: meetingDetectionEnabled,
         global_hotkey: globalHotkey,
+        stt_language: sttLanguage,
+        echo_suppression: echoSuppression,
+        disclosure_notice: disclosureNotice.trim(),
+        inbox_enabled: inboxEnabled && inboxPath !== null,
+        inbox_path: inboxPath,
+        inbox_space: inboxSpace,
+        inbox_local_only: inboxLocalOnly,
+        inbox_after_import: inboxAfterImport,
       });
       if (ok) {
         setSettingsOpen(false);
@@ -226,7 +263,19 @@ export function SettingsDialog() {
                 keepRunningInTray={keepRunningInTray}
                 meetingDetectionEnabled={meetingDetectionEnabled}
                 globalHotkey={globalHotkey}
+                disclosureNotice={disclosureNotice}
+                inboxEnabled={inboxEnabled}
+                inboxPath={inboxPath}
+                inboxSpace={inboxSpace}
+                inboxLocalOnly={inboxLocalOnly}
+                inboxAfterImport={inboxAfterImport}
                 onPickVault={() => void handlePickVault()}
+                onPickInbox={() => void handlePickInbox()}
+                onDisclosureNoticeChange={setDisclosureNotice}
+                onInboxEnabledChange={setInboxEnabled}
+                onInboxSpaceChange={setInboxSpace}
+                onInboxLocalOnlyChange={setInboxLocalOnly}
+                onInboxAfterImportChange={setInboxAfterImport}
                 onAudioRetentionChange={setAudioRetention}
                 onCopilotEnabledChange={setCopilotEnabled}
                 onTrayEnabledChange={setTrayEnabled}
@@ -240,6 +289,10 @@ export function SettingsDialog() {
                 sttModel={sttModel}
                 whisperModel={whisperModel}
                 secretsStatus={secretsStatus}
+                sttLanguage={sttLanguage}
+                echoSuppression={echoSuppression}
+                onSttLanguageChange={setSttLanguage}
+                onEchoSuppressionChange={setEchoSuppression}
                 onPrivacyModeChange={setPrivacyMode}
                 onSttModelChange={setSttModel}
                 onWhisperModelChange={setWhisperModel}

@@ -92,6 +92,7 @@ describe("citations", () => {
           error: null,
           pending: false,
           keepLocal: false,
+          space: null,
         },
       ],
     });

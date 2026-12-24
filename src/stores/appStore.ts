@@ -25,10 +25,12 @@ import {
 import { useAgendaStore } from "./agendaStore";
 import { useCopilotStore } from "./copilotStore";
 import { useDetectStore } from "./detectStore";
+import { useInboxStore } from "./inboxStore";
 import { useMemoryStore } from "./memoryStore";
 import { useModelStore } from "./modelStore";
 import { usePlayerStore } from "./playerStore";
 import { useRecordingStore } from "./recordingStore";
+import { useSpacesStore } from "./spacesStore";
 import { useTranscriptStore } from "./transcriptStore";
 import { useWorkflowStore } from "./workflowStore";
 
@@ -40,6 +42,13 @@ export type SaveStatus = "idle" | "saving" | "saved" | "error";
 export interface PermissionDialogState {
   missing: PrivacyPane[];
   message: string;
+}
+
+export interface StartRecordingOptions {
+  /** Opens the event's call once the recording runs. */
+  join?: boolean;
+  /** Where the meeting goes. Left out: the Space the sidebar shows. */
+  space?: string | null;
 }
 
 export interface ConfirmDialogState {
@@ -84,6 +93,9 @@ interface AppStoreState {
   settingsTab: SettingsTab;
   permissionDialog: PermissionDialogState | null;
   confirmDialog: ConfirmDialogState | null;
+  spacesDialogOpen: boolean;
+  /** The meeting the Move dialog is open for. */
+  moveMeetingId: string | null;
   isEnhancing: boolean;
   isRecordingActionPending: boolean;
   noticeError: string | null;
@@ -103,14 +115,22 @@ interface AppStoreState {
   leaveNotes: (leaveAnyway: () => void) => Promise<boolean>;
   reloadActiveMeetingFromDisk: () => Promise<void>;
   keepMyRawNotes: () => Promise<boolean>;
+  flushBeforeQuit: (token: number) => Promise<void>;
 
   enhanceNotes: (id: string, allowCloud?: boolean) => Promise<void>;
-  startRecording: (title?: string | null, eventId?: string | null) => Promise<void>;
+  startRecording: (
+    title?: string | null,
+    eventId?: string | null,
+    options?: StartRecordingOptions,
+  ) => Promise<void>;
   stopRecording: () => Promise<void>;
   handleOutsideRecording: (payload: OutsideRecording) => Promise<void>;
   handleVaultMeetingUpdated: (payload: VaultMeetingUpdated) => Promise<void>;
   importAudio: (path: string) => Promise<void>;
   handleImportProgress: (progress: ImportProgress) => Promise<void>;
+  applyMovedMeeting: (meeting: Meeting) => void;
+  /** The Audio Inbox made a meeting: listed, never opened. */
+  addMeeting: (meeting: Meeting) => void;
   handleMeetingInsights: (payload: MeetingInsights) => Promise<void>;
 
   loadKnownSpeakers: () => Promise<void>;
@@ -126,6 +146,7 @@ interface AppStoreState {
   saveSettings: (settings: Settings) => Promise<boolean>;
   togglePrivacyMode: () => Promise<boolean>;
   setCopilotEnabled: (enabled: boolean) => Promise<boolean>;
+  setEchoSuppression: (enabled: boolean) => Promise<void>;
   openMemoryCitation: (
     citation: MemoryCitation,
     options?: { allowAudio?: boolean },
@@ -144,6 +165,8 @@ interface AppStoreState {
   setSettingsTab: (tab: SettingsTab) => void;
   dismissPermissionDialog: () => void;
   setConfirmDialog: (dialog: ConfirmDialogState | null) => void;
+  setSpacesDialogOpen: (open: boolean) => void;
+  setMoveMeetingId: (id: string | null) => void;
   dismissNoticeError: () => void;
   dismissInsightWarning: () => void;
   announce: (message: string) => void;
@@ -163,6 +186,14 @@ let insightsSeq = 0;
 let knownSpeakersSeq = 0;
 let outsideRawSeq = 0;
 let outsideEnhancedSeq = 0;
+let echoSeq = 0;
+/**
+ * Imports started in this window. Only their failures are this window's to report: the Audio
+ * Inbox reports its own, once, in its own line.
+ */
+const windowImports = new Set<string>();
+/** Rust asks once per token, and waits only a moment for the one answer. */
+const answeredQuitTokens = new Set<number>();
 
 const CONFLICT_GUARD_MESSAGE = "Choose Reload or Keep mine first.";
 
@@ -207,6 +238,18 @@ function recordingErrorState(error: unknown): Partial<AppStoreState> {
   };
 }
 
+/** The recording runs whatever happens here; only the call may not open. */
+async function joinCall(
+  eventId: string,
+  set: (partial: Partial<AppStoreState>) => void,
+): Promise<void> {
+  try {
+    await api.joinMeeting(eventId);
+  } catch (error) {
+    set({ noticeError: formatAppError(error, "Could not open the call").message });
+  }
+}
+
 /** Shows a meeting whose recording has just started, here or outside the window. */
 function openStartedMeeting(
   started: Meeting,
@@ -222,6 +265,7 @@ function openStartedMeeting(
   useRecordingStore.getState().applyRecordingState({ meeting_id: started.id, elapsed_ms: 0 });
   useTranscriptStore.getState().clearSttStatus();
   useTranscriptStore.getState().setMeetingTranscript(started.id, []);
+  useSpacesStore.getState().reveal(started.space);
   set((state) => ({
     isRecordingActionPending: false,
     loadingMeetingDetail: false,
@@ -306,6 +350,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   settingsTab: "general",
   permissionDialog: null,
   confirmDialog: null,
+  spacesDialogOpen: false,
+  moveMeetingId: null,
   isEnhancing: false,
   isRecordingActionPending: false,
   noticeError: null,
@@ -372,6 +418,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     // Load secondary Phase 2 data without blocking startup or vault setup.
+    void useSpacesStore.getState().load();
+    void useInboxStore.getState().load();
     void useModelStore.getState().loadModels();
     void useMemoryStore.getState().loadStatus();
     void useMemoryStore.getState().loadOpenCommitments();
@@ -432,6 +480,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       useTranscriptStore.getState().setMeetingTranscript(detail.meeting.id, detail.segments);
       void useMemoryStore.getState().loadMeetingCommitments(detail.meeting.id);
+      // Opened from a search, a citation or a brief: the list must show where it is.
+      useSpacesStore.getState().reveal(detail.meeting.space);
       set((state) => ({
         meetings: upsertMeeting(state.meetings, detail.meeting),
         activeMeetingId: detail.meeting.id,
@@ -739,6 +789,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     return next;
   },
 
+  flushBeforeQuit: async (token) => {
+    if (answeredQuitTokens.has(token)) return;
+    answeredQuitTokens.add(token);
+    try {
+      // Typing goes on while a save runs. No dialog may open here: nobody is left to answer it.
+      while (get().activeMeetingId && get().isDirty && !get().externalConflict) {
+        const meetingId = get().activeMeetingId;
+        if (!(await get().flushRawNotes()) && get().activeMeetingId === meetingId) break;
+      }
+      const { activeMeetingId, isDirty, rawNotes } = get();
+      // Refused or behind the banner: a new file beside the meeting's overwrites nothing.
+      if (activeMeetingId && isDirty) await api.saveNotesCopy(activeMeetingId, rawNotes);
+    } catch {
+      // A failed copy has nobody left to tell, and quitting goes on.
+    } finally {
+      try {
+        await api.quitFlushed(token);
+      } catch {
+        // Rust stops waiting by itself.
+      }
+    }
+  },
+
   enhanceNotes: async (id, allowCloud = false) => {
     if (get().isEnhancing) return;
     if (get().externalConflict && get().activeMeetingId === id) {
@@ -789,16 +862,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  startRecording: async (title = null, eventId = null) => {
+  startRecording: async (title = null, eventId = null, options = {}) => {
     if (get().isRecordingActionPending) return;
+    // Taken once, so that "Leave without saving?" starts it where it was asked for.
+    const space = options.space !== undefined ? options.space : useSpacesStore.getState().filter;
+    const again = { ...options, space };
     set({ isRecordingActionPending: true, noticeError: null });
 
     try {
-      if (!(await get().leaveNotes(() => void get().startRecording(title, eventId)))) {
+      if (!(await get().leaveNotes(() => void get().startRecording(title, eventId, again)))) {
         set({ isRecordingActionPending: false });
         return;
       }
-      const meeting = await api.startRecording(title, eventId);
+      const meeting = await api.startRecording(title, eventId, space);
+      // Only once the recording runs: a call that opens first would hide our own errors.
+      if (options.join && eventId) void joinCall(eventId, set);
       const open = () => openStartedMeeting(meeting, eventId, set, get);
       // Starting takes a moment, and the open notes can be typed in until it is done.
       if (await get().leaveNotes(open)) {
@@ -973,7 +1051,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   importAudio: async (path) => {
     set({ noticeError: null });
     try {
-      const meeting = await api.importAudio(path);
+      const meeting = await api.importAudio(path, useSpacesStore.getState().filter);
+      windowImports.add(meeting.id);
       set((state) => ({
         meetings: upsertMeeting(state.meetings, meeting),
         importProgress: {
@@ -999,8 +1078,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       },
     }));
 
+    const fromWindow = windowImports.has(progress.meeting_id);
+    if (progress.stage === "done" || progress.stage === "failed") {
+      windowImports.delete(progress.meeting_id);
+    }
     if (progress.stage === "done") {
-      set({ liveAnnouncement: "Audio import finished" });
+      if (fromWindow) set({ liveAnnouncement: "Audio import finished" });
       await get().refreshMeetings();
       if (get().activeMeetingId === progress.meeting_id) {
         try {
@@ -1017,12 +1100,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           // Keep current state; refreshMeetings already reported any storage error.
         }
       }
-    } else if (progress.stage === "failed") {
+    } else if (progress.stage === "failed" && fromWindow) {
       set({
         noticeError: progress.message || "Audio import failed. Check the file format and try again.",
         liveAnnouncement: "Audio import failed",
       });
     }
+  },
+
+  applyMovedMeeting: (meeting) => {
+    set((state) => ({
+      meetings: upsertMeeting(state.meetings, meeting),
+      activeMeeting: state.activeMeetingId === meeting.id ? meeting : state.activeMeeting,
+    }));
+  },
+
+  addMeeting: (meeting) => {
+    set((state) => ({ meetings: upsertMeeting(state.meetings, meeting) }));
   },
 
   handleMeetingInsights: async (payload) => {
@@ -1220,6 +1314,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 
+  setEchoSuppression: async (enabled) => {
+    const before = get().settings;
+    if (!before) return;
+    const seq = ++echoSeq;
+    // The switch moves at once; the gate in Rust follows mid-recording.
+    set({ settings: { ...before, echo_suppression: enabled } });
+    try {
+      const saved = await api.setEchoSuppression(enabled);
+      if (seq === echoSeq) set({ settings: saved });
+    } catch (error) {
+      if (seq !== echoSeq) return;
+      set((state) => ({
+        settings: state.settings
+          ? { ...state.settings, echo_suppression: before.echo_suppression }
+          : state.settings,
+        noticeError: formatAppError(error, "Could not change speaker-bleed suppression").message,
+      }));
+    }
+  },
+
   openMemoryCitation: async (citation, options = {}) => {
     const allowAudio = options.allowAudio ?? true;
     await get().selectMeeting(citation.meeting_id, null);
@@ -1307,6 +1421,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setSettingsTab: (settingsTab) => set({ settingsTab }),
   dismissPermissionDialog: () => set({ permissionDialog: null }),
   setConfirmDialog: (confirmDialog) => set({ confirmDialog }),
+  setSpacesDialogOpen: (spacesDialogOpen) => set({ spacesDialogOpen }),
+  setMoveMeetingId: (moveMeetingId) => set({ moveMeetingId }),
   dismissNoticeError: () => set({ noticeError: null }),
   dismissInsightWarning: () => set({ insightWarning: null }),
   announce: (liveAnnouncement) => set({ liveAnnouncement }),
@@ -1320,6 +1436,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     knownSpeakersSeq = 0;
     outsideRawSeq = 0;
     outsideEnhancedSeq = 0;
+    echoSeq = 0;
+    windowImports.clear();
+    answeredQuitTokens.clear();
     useRecordingStore.getState().reset();
     useTranscriptStore.getState().clear();
     usePlayerStore.getState().clearRequest();
@@ -1329,6 +1448,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     useDetectStore.getState().resetForTests();
     useWorkflowStore.getState().resetForTests();
     useCopilotStore.getState().resetForTests();
+    useSpacesStore.getState().resetForTests();
+    useInboxStore.getState().resetForTests();
     set({
       bootstrapped: false,
       loadingMeetings: false,
@@ -1359,6 +1480,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       settingsTab: "general",
       permissionDialog: null,
       confirmDialog: null,
+      spacesDialogOpen: false,
+      moveMeetingId: null,
       isEnhancing: false,
       isRecordingActionPending: false,
       noticeError: null,
@@ -1368,3 +1491,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 }));
+
+// A recipe chosen in Recipes counts for the meeting it was chosen in, until another one opens.
+useAppStore.subscribe((state, previous) => {
+  if (state.activeMeetingId === previous.activeMeetingId) return;
+  const choice = useWorkflowStore.getState().recipeChoice;
+  if (choice && choice.meetingId !== state.activeMeetingId) {
+    useWorkflowStore.setState({ recipeChoice: null });
+  }
+});
