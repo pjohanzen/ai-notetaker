@@ -24,6 +24,7 @@ Read this first after any pause. Then `git status`, `git log -n 10 --oneline` an
 - Neon and Helium share one Gemini quota, so one is no failover for the other.
 - On a limit: look at the worktree's diff first, then hand over only what is left, in the same
   worktree and branch.
+- Since 15:46 the only workers left are the Claude provider's, until Gemini is back at about 20:15.
 - When every worker model is limited, Opus finishes the current milestone. The thread only pauses
   when Opus is limited.
 
@@ -38,13 +39,21 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 |---|---|---|---|---|
 | 15:21 | Deepgram docs lookup (read-only) | — | Claude provider, web-fetch subagent of Opus | A lookup, not a worker. Done in half a minute; the limits are in the plan |
 | 15:20 | Stage 0 plan challenger | — | Gemini Neon, medium | Primary for this task. Done at about 15:27: 16 findings, all taken (`PLAN.md`, "Stage 0b") |
+| 15:42 | W1 hardening, quit, export, watcher | — | Gemini Neon, medium | Primary for this task. Launched in its own worktree from `42fcd84` |
+| 15:42 | W2 glossary, echo gate, re-transcription | — | Gemini Neon, medium | Primary for this task. Launched in its own worktree from `42fcd84` |
+| 15:42 | W3 Spaces, join links, scoped memory and MCP | — | Gemini Neon, medium | Primary for this task. Launched in its own worktree from `42fcd84` |
+| 15:42 | W4 Audio Inbox | — | Gemini Neon, medium | Primary for this task. Launched in its own worktree from `42fcd84` |
+| 15:43 | W1, W2, W3, W4 | Gemini Neon, medium | — | Quota, before any of them wrote a file: "Individual quota reached … Resets in 4h31m34s", so about 20:15. Helium shares it. The four worktrees are empty |
+| 15:44 | W1, W2 | Gemini Neon, medium | Antigravity Claude Opus 5.5, high | Next registered provider, for the two hardest tasks. New worktrees from `42fcd84`; each commits after every part |
+| 15:44 | W3, W4 | Gemini Neon, medium | Claude provider, Sonnet 5.6, high | Antigravity's Claude quota is small (two to eight minutes for three workers in Phase 3.5), so only two workers go there. Sonnet, because this provider's limit is Opus's own |
+| 15:46 | W1, W2 | Antigravity Claude Opus 5.5, high | Claude provider, Sonnet 5.6, high | "Third-party quota reached … Resets in 154h56m53s": a weekly limit, so Antigravity's Claude models are out for the rest of this run. No file written. New worktrees from `42fcd84` |
 
 ## Stages
 
 | Stage | Status |
 |---|---|
 | 0. Plan, challenger, Wave 0 (migration 0005, contracts, stubs, wiring) | COMPLETED: 16 challenger findings taken; 362 Rust (6 ignored) and 121 frontend tests |
-| 1. W1 hardening, W2 audio and transcription, W3 Spaces and calendar, W4 Audio Inbox; Gate 1 | PLANNED |
+| 1. W1 hardening, W2 audio and transcription, W3 Spaces and calendar, W4 Audio Inbox; Gate 1 | IN PROGRESS: all four launched at 15:42 |
 | 2. W5 frontend; Gate 2 | PLANNED |
 | 3. QA-1 backend, QA-2 frontend and visual; fixes; final build | PLANNED |
 
@@ -58,6 +67,7 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 
 ## Next step
 
-Launch W1 to W4 in worktrees from the Wave 0 commit (briefs `docs/swarm/phase4/1` to `4`), then
-Gate 1 in the order W1, W3, W2, W4. After each merge remove the stub marks that are left and run the
-full checks.
+W1 to W4 are running (Wave 0 is `42fcd84`). Their worktrees are the newest ones in
+`git worktree list`. As they finish: Gate 1 in the order W1, W3, W2, W4. After each merge remove the
+stub marks that are left and run the full checks. The W5 brief is
+`docs/swarm/phase4/5-frontend.md`; launch W5 from the Gate 1 commit.
