@@ -6,6 +6,8 @@ mod citations;
 mod client;
 mod prompt;
 mod provenance;
+#[cfg(test)]
+mod qa4_tests;
 
 use crate::contracts::{AppResult, GlossaryTerm, LlmProvider, LlmProviderKind, MeetingDetail};
 

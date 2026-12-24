@@ -4,6 +4,8 @@
 
 mod engine;
 mod files;
+#[cfg(test)]
+mod qa4_tests;
 mod readiness;
 pub(crate) mod records;
 mod runner;

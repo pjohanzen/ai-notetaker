@@ -5,6 +5,8 @@ mod deepgram;
 mod glossary;
 mod import;
 pub mod models;
+#[cfg(test)]
+mod qa4_tests;
 pub(crate) mod whisper;
 
 use std::path::{Path, PathBuf};
