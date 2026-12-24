@@ -126,12 +126,14 @@ struct RankedHit {
     score: f64,
 }
 
-/// `include_local_only: false` leaves out meetings recorded in Local-Only mode.
+/// `include_local_only: false` leaves out meetings recorded in Local-Only mode. `spaces` keeps
+/// only meetings in one of these, a JSON array as `spaces::scope_json` makes it.
 pub(crate) fn search(
     conn: &Connection,
     query: &str,
     limit: u32,
     include_local_only: bool,
+    spaces: Option<&str>,
 ) -> AppResult<Vec<SearchHit>> {
     if limit == 0 {
         return Ok(Vec::new());
@@ -151,6 +153,7 @@ pub(crate) fn search(
     let scope = Scope {
         fetch_cap,
         include_local_only,
+        spaces,
     };
     let title_hits = query_notes_column(conn, &title_query, 1, SearchSource::Title, scope)?;
     let mut notes_hits = query_notes_column(conn, &raw_query, 2, SearchSource::Notes, scope)?;
@@ -199,9 +202,10 @@ pub(crate) fn search(
 }
 
 #[derive(Clone, Copy)]
-struct Scope {
+struct Scope<'a> {
     fetch_cap: i64,
     include_local_only: bool,
+    spaces: Option<&'a str>,
 }
 
 fn query_notes_column(
@@ -209,7 +213,7 @@ fn query_notes_column(
     match_expr: &str,
     col_idx: i64,
     source: SearchSource,
-    scope: Scope,
+    scope: Scope<'_>,
 ) -> AppResult<Vec<RankedHit>> {
     let mut stmt = conn
         .prepare_cached(
@@ -219,6 +223,7 @@ fn query_notes_column(
              FROM notes_fts
              JOIN meetings m ON m.id = notes_fts.meeting_id
              WHERE notes_fts MATCH ?1 AND (?8 OR m.local_only = 0)
+               AND (?9 IS NULL OR m.space IN (SELECT value FROM json_each(?9)))
              ORDER BY bm25(notes_fts) ASC, m.created_at DESC
              LIMIT ?7",
         )
@@ -235,6 +240,7 @@ fn query_notes_column(
                 SNIPPET_TOKENS,
                 scope.fetch_cap,
                 scope.include_local_only,
+                scope.spaces,
             ],
             |row| {
                 Ok(RankedHit {
@@ -262,7 +268,7 @@ fn query_notes_column(
 fn query_transcript(
     conn: &Connection,
     match_expr: &str,
-    scope: Scope,
+    scope: Scope<'_>,
 ) -> AppResult<Vec<RankedHit>> {
     let mut stmt = conn
         .prepare_cached(
@@ -273,6 +279,7 @@ fn query_transcript(
              JOIN transcript_segments s ON s.rowid = transcript_fts.rowid
              JOIN meetings m ON m.id = s.meeting_id
              WHERE transcript_fts MATCH ?1 AND (?7 OR m.local_only = 0)
+               AND (?8 IS NULL OR m.space IN (SELECT value FROM json_each(?8)))
              ORDER BY bm25(transcript_fts) ASC, m.created_at DESC
              LIMIT ?6",
         )
@@ -288,6 +295,7 @@ fn query_transcript(
                 SNIPPET_TOKENS,
                 scope.fetch_cap,
                 scope.include_local_only,
+                scope.spaces,
             ],
             |row| {
                 Ok(RankedHit {
@@ -310,4 +318,96 @@ fn query_transcript(
         hits.push(row.map_err(storage_err)?);
     }
     Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use crate::{
+        contracts::{
+            AppError, MeetingStatus, NewMeeting, PrivacyMode, SearchHit, SegmentDraft, Settings,
+            Track,
+        },
+        storage::Store,
+    };
+
+    #[test]
+    fn a_space_filters_every_kind_of_hit_before_the_limit() {
+        let root = TempDir::new().unwrap();
+        let vault = root.path().join("vault");
+        fs::create_dir_all(&vault).unwrap();
+        let store = Store::open(&root.path().join("data/db.sqlite3"), root.path()).unwrap();
+        store
+            .save_settings(&Settings {
+                vault_path: Some(vault.to_string_lossy().into_owned()),
+                privacy_mode: PrivacyMode::CloudFast,
+                ..Settings::default()
+            })
+            .unwrap();
+        let meeting = |space: &str, title: &str, local_only: bool| {
+            fs::create_dir_all(vault.join(space)).unwrap();
+            store
+                .create_meeting_in(
+                    Some(title),
+                    MeetingStatus::Ready,
+                    &NewMeeting {
+                        space: Some(space.into()),
+                        local_only,
+                        ..NewMeeting::default()
+                    },
+                )
+                .unwrap()
+                .id
+        };
+        // Enough title hits elsewhere to fill any limit.
+        for i in 0..30 {
+            meeting("Loud", &format!("zebra {i}"), false);
+        }
+        let title = meeting("Clients", "zebra title", false);
+        let notes = meeting("Clients/Acme", "notes", false);
+        store.save_raw_notes(&notes, "a zebra", &[]).unwrap();
+        let spoken = meeting("Clients/Acme", "spoken", false);
+        store
+            .insert_segments(
+                &spoken,
+                &[SegmentDraft {
+                    track: Track::Others,
+                    speaker_label: "Speaker 1".into(),
+                    start_ms: 0,
+                    end_ms: 900,
+                    text: "zebra".into(),
+                    is_final: true,
+                }],
+            )
+            .unwrap();
+        let hidden = meeting("Clients", "zebra hidden", true);
+        let neighbour = meeting("Clients 2", "zebra neighbour", false);
+        let in_vault = meeting("", "zebra at the top", false);
+
+        let found = |local: bool, space: Option<&str>| {
+            let hits: Vec<SearchHit> = store.search_scoped("zebra", 5, local, space).unwrap();
+            let mut ids: Vec<String> = hits.into_iter().map(|hit| hit.meeting_id).collect();
+            ids.sort();
+            ids
+        };
+        let sorted = |mut ids: Vec<String>| {
+            ids.sort();
+            ids
+        };
+        let visible = vec![title.clone(), notes.clone(), spoken.clone()];
+        assert_eq!(found(false, Some("Clients")), sorted(visible.clone()));
+        let all = [visible, vec![hidden]].concat();
+        assert_eq!(found(true, Some("clients")), sorted(all));
+        assert_eq!(found(false, Some("Clients 2")), vec![neighbour]);
+        assert_eq!(found(false, Some("")), vec![in_vault]);
+        assert_eq!(found(false, Some("Nope")), Vec::<String>::new());
+        assert_eq!(found(false, None).len(), 5);
+        assert!(matches!(
+            store.search_scoped("zebra", 5, true, Some("../x")),
+            Err(AppError::InvalidInput(_))
+        ));
+    }
 }

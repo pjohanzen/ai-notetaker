@@ -472,18 +472,23 @@ impl Store {
     /// including FTS5 operators and unbalanced quotes. Blank input returns nothing.
     pub fn search(&self, query: &str, limit: u32) -> AppResult<Vec<SearchHit>> {
         let conn = self.lock_conn();
-        search::search(&conn, query, limit, true)
+        search::search(&conn, query, limit, true, None)
     }
 
-    /// As `search`, leaving out Local-Only meetings unless `include_local_only`.
+    /// As `search`, leaving out Local-Only meetings unless `include_local_only`, and keeping to
+    /// `space` when there is one: `""` for the vault folder itself, and a Space's path for that
+    /// folder and the ones below it.
     pub fn search_scoped(
         &self,
         query: &str,
         limit: u32,
         include_local_only: bool,
+        space: Option<&str>,
     ) -> AppResult<Vec<SearchHit>> {
+        let space = space.map(SpacePath::parse).transpose()?;
         let conn = self.lock_conn();
-        search::search(&conn, query, limit, include_local_only)
+        let spaces = spaces::scope_json(&conn, space.as_ref())?;
+        search::search(&conn, query, limit, include_local_only, spaces.as_deref())
     }
 
     /// Deletes the recording and clears `audio_path` and `audio_expires_at`. Only ever

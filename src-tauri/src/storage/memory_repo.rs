@@ -17,6 +17,7 @@ use crate::memory::{
 
 use super::Store;
 use super::db::storage_err;
+use super::spaces::{SpacePath, scope_json};
 
 fn status_to_str(status: CommitmentStatus) -> &'static str {
     match status {
@@ -698,41 +699,55 @@ impl Store {
         Ok(updated)
     }
 
-    /// Returns whether any chunk is embedded with `model`.
-    pub(crate) fn has_embeddings_for_model(&self, model: &str) -> AppResult<bool> {
+    /// Returns whether any chunk in `scope` is embedded with `model`.
+    pub(crate) fn has_embeddings_for_model(
+        &self,
+        model: &str,
+        scope: Option<&SpacePath>,
+    ) -> AppResult<bool> {
         let conn = self.lock_conn();
+        let spaces = scope_json(&conn, scope)?;
         let found: Option<i64> = conn
             .prepare_cached(
                 "SELECT 1 FROM meeting_chunks
                  WHERE embedding IS NOT NULL AND embedding_model = ?1
+                   AND (?2 IS NULL OR meeting_id IN
+                        (SELECT id FROM meetings
+                         WHERE space IN (SELECT value FROM json_each(?2))))
                  LIMIT 1",
             )
             .map_err(storage_err)?
-            .query_row(params![model], |row| row.get(0))
+            .query_row(params![model, spaces], |row| row.get(0))
             .optional()
             .map_err(storage_err)?;
         Ok(found.is_some())
     }
 
-    /// Keyword retrieval via FTS5 `bm25()`.
+    /// Keyword retrieval via FTS5 `bm25()`. `scope` is applied before `limit` is.
     pub(crate) fn search_chunk_keywords(
         &self,
         fts_query: &str,
         limit: usize,
+        scope: Option<&SpacePath>,
     ) -> AppResult<Vec<i64>> {
         let conn = self.lock_conn();
+        let spaces = scope_json(&conn, scope)?;
         let mut stmt = conn
             .prepare_cached(
                 "SELECT c.rowid
                  FROM chunks_fts f
                  JOIN meeting_chunks c ON c.rowid = f.rowid
+                 JOIN meetings m ON m.id = c.meeting_id
                  WHERE chunks_fts MATCH ?1
+                   AND (?3 IS NULL OR m.space IN (SELECT value FROM json_each(?3)))
                  ORDER BY bm25(chunks_fts) ASC, c.rowid ASC
                  LIMIT ?2",
             )
             .map_err(storage_err)?;
         let rows = stmt
-            .query_map(params![fts_query, limit as i64], |row| row.get::<_, i64>(0))
+            .query_map(params![fts_query, limit as i64, spaces], |row| {
+                row.get::<_, i64>(0)
+            })
             .map_err(storage_err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(storage_err)
     }
@@ -745,16 +760,21 @@ impl Store {
         query: &[f32],
         top_k: usize,
         min_cosine: f32,
+        scope: Option<&SpacePath>,
     ) -> AppResult<(Vec<i64>, bool)> {
         let conn = self.lock_conn();
+        let spaces = scope_json(&conn, scope)?;
         let mut stmt = conn
             .prepare_cached(
                 "SELECT rowid, embedding
                  FROM meeting_chunks
-                 WHERE embedding IS NOT NULL AND embedding_model = ?1",
+                 WHERE embedding IS NOT NULL AND embedding_model = ?1
+                   AND (?2 IS NULL OR meeting_id IN
+                        (SELECT id FROM meetings
+                         WHERE space IN (SELECT value FROM json_each(?2))))",
             )
             .map_err(storage_err)?;
-        let mut rows = stmt.query(params![model]).map_err(storage_err)?;
+        let mut rows = stmt.query(params![model, spaces]).map_err(storage_err)?;
 
         let expected_bytes = query.len().saturating_mul(4);
         let mut heap: std::collections::BinaryHeap<VectorHeapItem> =

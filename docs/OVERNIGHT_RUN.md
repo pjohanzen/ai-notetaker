@@ -18,13 +18,15 @@ Read this first after any pause. Then `git status`, `git log -n 10 --oneline` an
 
 | Tasks | Primary | When it hits a limit |
 |---|---|---|
-| Plan challenger, Rust concurrency and DSP workers, both QA workers | Gemini Neon, medium | Antigravity Claude Opus 5.5, then the Claude provider |
-| Scoped UI and utility work | Gemini Helium, high | Antigravity Claude Sonnet 5.5, then the Claude provider |
+| Every subagent (the user's rule since 20:50) | Gemini Helium, high | Claude Opus 5.5 on the Claude provider |
+| Until 20:50: plan challenger, Rust workers | Gemini Neon, medium | Antigravity Claude Opus 5.5, then the Claude provider |
+| Until 20:50: scoped UI and utility work | Gemini Helium, high | Antigravity Claude Sonnet 5.5, then the Claude provider |
 
 - Neon and Helium share one Gemini quota, so one is no failover for the other.
 - On a limit: look at the worktree's diff first, then hand over only what is left, in the same
   worktree and branch.
-- Since 15:46 the only workers left are the Claude provider's, until Gemini is back at about 20:15.
+- Gemini is out until about 01:13. `task_cancel` a replaced task at once: T3 restarts quota-stopped threads by
+  itself when the limit resets.
 - When every worker model is limited, Opus finishes the current milestone. The thread only pauses
   when Opus is limited.
 
@@ -50,6 +52,11 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 | about 15:50 | W2, W3 | Claude Sonnet 5.6, high | same | "You've hit your 5-hour limit · resets 8:10pm". No file written. The user reset the limit at once; both went on in the same worktrees at 15:55 |
 | 16:01, 16:08 | all | — | same | The Mac restarted twice; macOS had logged low memory at 15:41 and 15:52. All files were intact and T3 resumed all four |
 | 16:15 | W5 frontend | — | Claude Sonnet 5.6, high | Helium, its primary model, is out until about 20:15. Started before Gate 1, against the plan's order: it needs only `ipc.ts`, which is final, and no Rust build |
+| about 16:21 | W1 to W5 | Claude Sonnet 5.6, high | — | "You've hit your 5-hour limit · resets 8:50pm", half an hour after the user's reset: five workers and the lead share it. Opus was stopped too, so the thread paused until 20:50. All commits and working copies were intact |
+| about 20:15 | W1, W2, W3, W4 (the first, replaced threads) | — | Gemini Neon, medium | T3 restarted them by itself when the Gemini quota reset. They repeated finished work in the old worktrees and used the quota up by 20:20 ("Resets in 4h54m", so about 01:13). Nothing of theirs is used. All replaced tasks are now cancelled |
+| 20:50 | all | — | — | **The user's rule from here on: subagents run on Gemini Helium only, and on Claude Opus 5.5 when Helium is not available** |
+| 20:51 | W1, W3, W4 | Claude Sonnet 5.6, high | the lead, Opus 5.6 | T3 restarted them at the reset. Everything but the last tests was committed and reviewed, so the lead finishes and merges them |
+| 20:52 | W2, W5 | Claude Sonnet 5.6, high | Claude Opus 5.5, high | A one-word test task on Helium was refused for quota at 20:51. Same threads, worktrees and context. Antigravity's own Opus 5.5 is on the weekly limit, so the Claude provider's is used |
 
 ## Stages
 
@@ -79,8 +86,6 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
   lock (one build, a second one while 45 % of memory is free), because rustc needs about 1 GB for this crate and the Mac ran out of memory. The
   rustup link that was there is `cargo-shim`; the script says how to put it back. At most four workers at a
   time that build Rust, for the same reason.
-- The user's rule since 16:03: when a model hits a limit, go straight to the next best one that is available.
-  Opus 5.6 and Gemini Neon are the usual two; use all quotas.
 - Tools that must survive a restart live in `.toolchain.nosync/qa-tools/` (ignored by git): the WKWebView
   screenshot harness (`look/`, with `mock4.js` and `steps4.json`), the MCP smoke test, the memory and dev-boot
   scripts, `gate.sh <name> [rust|front|all]` for all checks of the main checkout, and `live4/live4.py`: the real

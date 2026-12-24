@@ -305,6 +305,15 @@ file cannot be found, because Finder may have just moved its folder. The watcher
 its id and follows. The audio is on record as soon as the capture ends, before anything slow, so
 neither a failed transcription nor being ended during quitting loses it.
 
+**Quitting.** Cmd+Q, the menus, the Dock and logging out all end in macOS's own `terminate:`, which
+Tauri does not pass on, so the app answers `applicationShouldTerminate:` itself. It asks the window to
+save and quits when that is done, or after a limit when the window does not answer. Notes that cannot be saved
+go to a new file beside the meeting, so nothing on screen is dropped and nothing on disk is replaced.
+
+**A vault that goes away.** With the vault folder gone, every file in it looks deleted. The watcher
+checks that the folder is still the same one before it makes anything of a change, reports the vault as
+missing, looks for it again every 12 seconds, and then reads what changed meanwhile.
+
 **Transcribing again.** Recordings remember that Me is on the left and Others on the right
 (`meetings.audio_layout`), so a new transcript keeps them apart. `privacy::check_retranscribe` has no
 override: the audio of a Local-Only meeting never goes to the cloud, whatever the mode is now.

@@ -64,9 +64,10 @@ objc2-core-ml = { version = "0.3.2", default-features = false, features = ["std"
 # calendar-briefs
 objc2-event-kit = { version = "0.3.2", default-features = false, features = ["std", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKParticipant", "EKTypes", "bitflags", "block2"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime"] }
-# export-clipboard (pasteboard), tray-detection (the name of the app using the mic) and
-# hardening (quitting). Already compiled for the web view; this only names the headers.
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSPasteboard", "NSResponder", "NSRunningApplication", "libc"] }
+# export-clipboard (pasteboard), tray-detection (the name of the app using the mic), hardening
+# (quitting) and spaces-join-calendar (NSWorkspace opens a join link). Already compiled for the web
+# view; this only names the headers.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSWorkspace", "libc"] }
 # tray-detection: the serial queue for Core Audio listener blocks. Already built for
 # `objc2-core-audio`.
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }

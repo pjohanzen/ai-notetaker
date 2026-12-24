@@ -24,8 +24,8 @@ use super::{
 use crate::contracts::{
     AnchorDraft, ApiKey, AppError, AppResult, BoxFuture, ChatTurn, CommitmentDraft,
     CommitmentFilter, CommitmentStatus, EmbeddingProvider, EmbeddingProviderKind, EmbeddingRequest,
-    Meeting, MeetingDetail, MeetingSpeaker, MeetingStatus, MemoryCitation, PrivacyMode, RRF_K,
-    RetrievalMode, Settings, SpeakerMatchState, Track, TranscriptSegment,
+    Meeting, MeetingDetail, MeetingSpeaker, MeetingStatus, MemoryCitation, NewMeeting, PrivacyMode,
+    RRF_K, RetrievalMode, Settings, SpeakerMatchState, Track, TranscriptSegment,
 };
 use crate::storage::Store;
 
@@ -556,7 +556,7 @@ async fn retrieval_hybrid_fallback_cases_meeting_cap_and_has_audio() {
     index_meeting(&env.store, &m2.id).unwrap();
 
     // Hostile FTS input does not error.
-    let hostile = retrieve(&env.store, "roadmap \" * NEAR( - 🚀", None, 5)
+    let hostile = retrieve(&env.store, "roadmap \" * NEAR( - 🚀", None, 5, None)
         .await
         .unwrap();
     assert_eq!(hostile.mode, RetrievalMode::KeywordOnly);
@@ -565,7 +565,10 @@ async fn retrieval_hybrid_fallback_cases_meeting_cap_and_has_audio() {
 
     // Fallback 1: no config -> KeywordOnly.
     assert_eq!(
-        retrieve(&env.store, "roadmap", None, 5).await.unwrap().mode,
+        retrieve(&env.store, "roadmap", None, 5, None)
+            .await
+            .unwrap()
+            .mode,
         RetrievalMode::KeywordOnly
     );
 
@@ -578,7 +581,7 @@ async fn retrieval_hybrid_fallback_cases_meeting_cap_and_has_audio() {
         model: "embed-1".into(),
         local: true,
     };
-    let r2 = retrieve(&env.store, "roadmap", Some(&cfg_empty), 5)
+    let r2 = retrieve(&env.store, "roadmap", Some(&cfg_empty), 5, None)
         .await
         .unwrap();
     assert_eq!(r2.mode, RetrievalMode::KeywordOnly);
@@ -613,7 +616,7 @@ async fn retrieval_hybrid_fallback_cases_meeting_cap_and_has_audio() {
         model: "embed-1".into(),
         local: true,
     };
-    let hybrid = retrieve(&env.store, "roadmap", Some(&cfg_ok), 5)
+    let hybrid = retrieve(&env.store, "roadmap", Some(&cfg_ok), 5, None)
         .await
         .unwrap();
     assert_eq!(hybrid.mode, RetrievalMode::Hybrid);
@@ -639,7 +642,7 @@ async fn retrieval_hybrid_fallback_cases_meeting_cap_and_has_audio() {
         local: true,
     };
     assert_eq!(
-        retrieve(&env.store, "roadmap", Some(&cfg_err), 5)
+        retrieve(&env.store, "roadmap", Some(&cfg_err), 5, None)
             .await
             .unwrap()
             .mode,
@@ -656,7 +659,7 @@ async fn retrieval_hybrid_fallback_cases_meeting_cap_and_has_audio() {
         local: true,
     };
     assert_eq!(
-        retrieve(&env.store, "roadmap", Some(&cfg_dim), 5)
+        retrieve(&env.store, "roadmap", Some(&cfg_dim), 5, None)
             .await
             .unwrap()
             .mode,
@@ -681,7 +684,7 @@ async fn retrieval_caps_per_meeting_when_multiple_match_and_dedups_transcripts()
     index_meeting(&env.store, &m1.id).unwrap();
     index_meeting(&env.store, &m2.id).unwrap();
 
-    let r = retrieve(&env.store, "zebra", None, 10).await.unwrap();
+    let r = retrieve(&env.store, "zebra", None, 10, None).await.unwrap();
     let m1_count = r
         .passages
         .iter()
@@ -716,7 +719,7 @@ async fn retrieval_caps_per_meeting_when_multiple_match_and_dedups_transcripts()
         })
         .unwrap();
 
-    let dedup = retrieve(&env.store, "Tuesday search feature", None, 10)
+    let dedup = retrieve(&env.store, "Tuesday search feature", None, 10, None)
         .await
         .unwrap();
     let t_hits: Vec<_> = dedup
@@ -790,7 +793,7 @@ fn ranks_20000_vectors_of_768_dimensions_with_bounded_heap() {
     let start = Instant::now();
     let (top, saw_dim) = env
         .store
-        .rank_chunk_vectors("dim768", &query, 50, 0.3)
+        .rank_chunk_vectors("dim768", &query, 50, 0.3, None)
         .unwrap();
     let elapsed = start.elapsed();
     eprintln!("20,000 x 768-dim vector scan+rank took {elapsed:?}");
@@ -996,7 +999,7 @@ async fn a_local_only_meeting_stays_local_after_switching_to_cloud() {
     );
 
     // It is still found, and a request that quotes it falls back to Local-Only rules.
-    let found = retrieve(&env.store, "acquisition price", None, 5)
+    let found = retrieve(&env.store, "acquisition price", None, 5, None)
         .await
         .unwrap();
     let sources: Vec<&str> = found
@@ -1484,4 +1487,185 @@ fn commitments_crud_filtering_and_user_owned_preservation() {
             .len(),
         0
     );
+}
+
+/// A ready meeting in `space` with `notes`, indexed.
+fn meeting_in(env: &TestEnv, space: &str, title: &str, notes: &str) -> String {
+    fs::create_dir_all(env._root.path().join("vault").join(space)).unwrap();
+    let meeting = env
+        .store
+        .create_meeting_in(
+            Some(title),
+            MeetingStatus::Ready,
+            &NewMeeting {
+                space: Some(space.into()),
+                ..NewMeeting::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(meeting.space, space);
+    env.store.save_raw_notes(&meeting.id, notes, &[]).unwrap();
+    index_meeting(&env.store, &meeting.id).unwrap();
+    meeting.id
+}
+
+/// Embeds text with "faint" in it at a distance from everything else, which all looks alike.
+fn angled_embedder() -> EmbeddingConfig {
+    EmbeddingConfig {
+        provider: Box::new(StubEmbedder {
+            handler: Arc::new(|request| {
+                Ok(request
+                    .inputs
+                    .iter()
+                    .map(|text| {
+                        if text.contains("faint") {
+                            vec![0.5, 0.866]
+                        } else {
+                            vec![1.0, 0.0]
+                        }
+                    })
+                    .collect())
+            }),
+            calls: Arc::new(AtomicUsize::new(0)),
+        }),
+        api_key: None,
+        base_url: None,
+        model: "embed-1".into(),
+        local: true,
+    }
+}
+
+async fn meetings_found(
+    env: &TestEnv,
+    question: &str,
+    config: Option<&EmbeddingConfig>,
+    scope: Option<&str>,
+) -> Vec<String> {
+    let retrieval = retrieve(&env.store, question, config, 100, scope)
+        .await
+        .unwrap();
+    let mut ids: Vec<String> = retrieval
+        .passages
+        .into_iter()
+        .map(|p| p.citation.meeting_id)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn sorted(ids: &[&String]) -> Vec<String> {
+    let mut ids: Vec<String> = ids.iter().map(|id| (*id).clone()).collect();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn a_scope_keeps_to_one_space_and_the_folders_below_it_by_whole_names() {
+    let env = TestEnv::new();
+    let root = meeting_in(&env, "", "Root", "zephyr in the vault folder");
+    let clients = meeting_in(&env, "Clients", "Clients", "zephyr for clients");
+    let acme = meeting_in(&env, "Clients/Acme", "Acme", "zephyr for acme");
+    let other = meeting_in(&env, "Clients 2", "Neighbour", "zephyr next door");
+    let odd = meeting_in(&env, "50%_off", "Odd", "zephyr on sale");
+
+    for config in [None, Some(angled_embedder())] {
+        let config = config.as_ref();
+        if let Some(config) = config {
+            embed_pending(&env.store, config).await.unwrap();
+        }
+        let found = |scope| meetings_found(&env, "zephyr", config, scope);
+        assert_eq!(
+            found(None).await,
+            sorted(&[&root, &clients, &acme, &other, &odd])
+        );
+        assert_eq!(found(Some("Clients")).await, sorted(&[&clients, &acme]));
+        assert_eq!(found(Some("clients/ACME")).await, sorted(&[&acme]));
+        assert_eq!(found(Some("")).await, sorted(&[&root]));
+        assert_eq!(found(Some("50%_off")).await, sorted(&[&odd]));
+        for nothing in ["Nope", "Client", "%", "_"] {
+            assert!(found(Some(nothing)).await.is_empty(), "{nothing}");
+        }
+    }
+    for bad in ["..", "/Clients", "Clients/", ".hidden"] {
+        let refused = retrieve(&env.store, "zephyr", None, 5, Some(bad)).await;
+        assert!(matches!(refused, Err(AppError::InvalidInput(_))), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_scope_is_applied_before_either_ranking_is_cut_off() {
+    let env = TestEnv::new();
+    // Sixty meetings elsewhere that rank above the one in scope, on words and on vectors.
+    for i in 0..60 {
+        meeting_in(&env, "Loud", &format!("Loud {i}"), "zephyr zephyr zephyr");
+    }
+    let words = meeting_in(
+        &env,
+        "Quiet",
+        "Words",
+        "zephyr, said once among a great many other words about quite other things",
+    );
+    let meaning = meeting_in(&env, "Quiet", "Meaning", "a faint echo of it");
+    assert_eq!(
+        meetings_found(&env, "zephyr", None, Some("Quiet")).await,
+        sorted(&[&words])
+    );
+    let config = angled_embedder();
+    embed_pending(&env.store, &config).await.unwrap();
+    assert_eq!(
+        meetings_found(&env, "zephyr", Some(&config), Some("Quiet")).await,
+        sorted(&[&words, &meaning])
+    );
+}
+
+#[tokio::test]
+async fn nothing_embedded_in_a_scope_means_no_call_to_the_provider() {
+    let env = TestEnv::new();
+    meeting_in(&env, "Done", "a", "zephyr");
+    let (provider, calls) = StubEmbedder::fixed(vec![1.0, 0.0]);
+    let config = EmbeddingConfig {
+        provider,
+        api_key: None,
+        base_url: None,
+        model: "embed-1".into(),
+        local: true,
+    };
+    embed_pending(&env.store, &config).await.unwrap();
+    meeting_in(&env, "Waiting", "b", "zephyr");
+    let before = calls.load(Ordering::SeqCst);
+    let found = retrieve(&env.store, "zephyr", Some(&config), 5, Some("Waiting"))
+        .await
+        .unwrap();
+    assert_eq!(found.mode, RetrievalMode::KeywordOnly);
+    assert_eq!(found.passages.len(), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+}
+
+#[tokio::test]
+async fn a_local_only_meeting_in_a_scoped_answer_still_forces_local_only() {
+    let env = TestEnv::new();
+    let set_mode = |privacy_mode| {
+        let settings = Settings {
+            privacy_mode,
+            ..env.store.settings().unwrap()
+        };
+        env.store.save_settings(&settings).unwrap();
+    };
+    set_mode(PrivacyMode::LocalOnly);
+    let secret = meeting_in(&env, "Clients/Acme", "Secret", "the price is confidential");
+    set_mode(PrivacyMode::CloudFast);
+    meeting_in(&env, "Public", "Open", "the price is public");
+
+    let mode = async |scope| {
+        let found = meetings_found(&env, "price", None, Some(scope)).await;
+        let sources: Vec<&str> = found.iter().map(String::as_str).collect();
+        env.store.settings_for(&sources).unwrap().privacy_mode
+    };
+    assert_eq!(
+        meetings_found(&env, "price", None, Some("Clients")).await,
+        sorted(&[&secret])
+    );
+    assert_eq!(mode("Clients").await, PrivacyMode::LocalOnly);
+    assert_eq!(mode("Public").await, PrivacyMode::CloudFast);
 }

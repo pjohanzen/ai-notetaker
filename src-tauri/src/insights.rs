@@ -295,6 +295,7 @@ pub async fn ask_memory(
     question: String,
     history: Vec<ChatTurn>,
     allow_cloud: bool,
+    space: Option<String>,
 ) -> AppResult<MemoryAnswer> {
     let settings = state.store.settings()?;
     let config = embedding_config(&settings).ok();
@@ -303,6 +304,7 @@ pub async fn ask_memory(
         &question,
         config.as_ref(),
         PASSAGES_PER_ANSWER,
+        space.as_deref(),
     )
     .await?;
     if retrieval.passages.is_empty() {
