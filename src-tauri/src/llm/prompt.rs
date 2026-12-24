@@ -16,8 +16,11 @@ Rules:
 4. If a raw note line has no supporting transcript evidence, explicitly flag it (for example: `(no transcript evidence)`) instead of fabricating support or silently dropping the line.
 5. Output clean Markdown only. Do not include raw HTML or commentary outside the notes.";
 
+/// Added to enhancement prompts only (never recipes/grounding) so the app can mark lines that
+/// keep the user's own raw notes.
+const PROVENANCE_RULE: &str = "\n6. Place {me} at the start of the text of each line that keeps one of the user's raw notes (after any list mark, checkbox, heading mark, quote mark, or table bar). Never put {me} on lines added only from the transcript, headings, or inside code.";
 /// Added to the system prompt only when there is a terminology block.
-const TERMINOLOGY_RULE: &str = "\n6. Spell the names and terms listed under Terminology exactly as listed wherever the notes refer to them. Never mention the list itself, and never add a listed term that the meeting did not mention.";
+const TERMINOLOGY_RULE: &str = "\n7. Spell the names and terms listed under Terminology exactly as listed wherever the notes refer to them. Never mention the list itself, and never add a listed term that the meeting did not mention.";
 
 /// Formats meeting time in milliseconds as `[MM:SS]` with uncapped minutes.
 pub(crate) fn format_timestamp(ms: i64) -> String {
@@ -41,6 +44,7 @@ pub(crate) fn final_segments(detail: &MeetingDetail) -> Vec<&TranscriptSegment> 
 pub(crate) fn build_prompt(detail: &MeetingDetail, glossary: &[GlossaryTerm]) -> AppResult<Prompt> {
     let user = grounding(detail, glossary)?;
     let mut system = SYSTEM_PROMPT.to_owned();
+    system.push_str(PROVENANCE_RULE);
     if !glossary.is_empty() {
         system.push_str(TERMINOLOGY_RULE);
     }
@@ -340,5 +344,26 @@ mod tests {
         let prompt = build_prompt(&detail, &[]).unwrap();
         assert!(prompt.user.contains("(none)"));
         assert!(prompt.user.contains("[00:00] Me: Kickoff done."));
+    }
+
+    #[test]
+    fn provenance_mark_instruction_is_only_in_build_prompt_never_grounding() {
+        let detail = MeetingDetail {
+            meeting: sample_meeting(),
+            raw_notes: "- budget approved".into(),
+            enhanced_notes: None,
+            segments: vec![seg("1", "Me", 0, 5_000, "Budget is approved.", true)],
+            anchors: vec![],
+            speakers: Vec::new(),
+            attendees: Vec::new(),
+            enhanced_origins: Vec::new(),
+        };
+
+        let prompt = build_prompt(&detail, &[]).unwrap();
+        assert!(prompt.system.contains("{me}"));
+        assert!(!prompt.user.contains("{me}"));
+
+        let shared = grounding(&detail, &[]).unwrap();
+        assert!(!shared.contains("{me}"));
     }
 }

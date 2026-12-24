@@ -5,6 +5,7 @@
 mod citations;
 mod client;
 mod prompt;
+mod provenance;
 
 use crate::contracts::{AppResult, GlossaryTerm, LlmProvider, LlmProviderKind, MeetingDetail};
 
@@ -45,10 +46,16 @@ pub struct UserLine(pub String, pub u32);
 /// As `validate_response`, for the prompt of `build_prompt`: also takes out the marks that say
 /// which lines are the user's, and checks them against the raw notes.
 pub fn parse_enhanced(response: &str, detail: &MeetingDetail) -> AppResult<EnhancedNotes> {
-    Ok(EnhancedNotes {
-        markdown: validate_response(response, detail)?,
-        user_lines: Vec::new(),
-    })
+    provenance::parse_enhanced(response, detail)
+}
+
+/// Maps each line of `enhanced` (as `str::lines()` splits it) to its origin using stored
+/// [`UserLine`] entries.
+pub(crate) fn line_origins_for(
+    enhanced: &str,
+    user_lines: &[UserLine],
+) -> Vec<crate::contracts::LineOrigin> {
+    provenance::line_origins_for(enhanced, user_lines)
 }
 
 /// Checks a response before it is saved: removes citations that point outside the

@@ -97,6 +97,8 @@ impl Ord for VectorHeapItem {
     }
 }
 
+pub(crate) use chunk::chunk_meeting;
+
 pub(crate) fn cosine_top_k_update(
     heap: &mut BinaryHeap<VectorHeapItem>,
     rowid: i64,
