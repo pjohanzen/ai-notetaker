@@ -69,7 +69,13 @@ fn put_seen(
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (folder, file_name) DO UPDATE SET byte_size = excluded.byte_size,
              modified_ms = excluded.modified_ms, content_hash = excluded.content_hash",
-        params![folder, file_name, sql_size(stamp.size), stamp.modified_ms, hash],
+        params![
+            folder,
+            file_name,
+            sql_size(stamp.size),
+            stamp.modified_ms,
+            hash
+        ],
     )
     .map_err(storage_err)?;
     Ok(())
@@ -361,12 +367,15 @@ mod tests {
         let (vault, audio) = (root.path().join("vault"), root.path().join("audio"));
         fs::create_dir_all(&vault).unwrap();
         fs::create_dir_all(&audio).unwrap();
-        let store =
-            Store::open_with_trasher(&root.path().join("db.sqlite3"), &audio, Box::new(|path| {
+        let store = Store::open_with_trasher(
+            &root.path().join("db.sqlite3"),
+            &audio,
+            Box::new(|path| {
                 let _ = fs::remove_file(path);
                 Ok(())
-            }))
-            .unwrap();
+            }),
+        )
+        .unwrap();
         store
             .save_settings(&Settings {
                 vault_path: Some(vault.to_string_lossy().into_owned()),
@@ -465,7 +474,9 @@ mod tests {
             .unwrap();
         store.inbox_see("/in", "done.m4a", STAMP, Some(&a)).unwrap();
         // Looked at, but its import was taken back.
-        store.inbox_see("/in", "taken back.m4a", STAMP, Some(&b)).unwrap();
+        store
+            .inbox_see("/in", "taken back.m4a", STAMP, Some(&b))
+            .unwrap();
 
         assert!(!store.inbox_baseline_owed("/in").unwrap());
         store.inbox_owe_baseline("/in").unwrap();
@@ -474,8 +485,7 @@ mod tests {
         // The marker is not a file.
         assert_eq!(store.inbox_seen("/in").unwrap().len(), 2);
 
-        let there = ["done.m4a", "taken back.m4a", "old.m4a"]
-            .map(|name| (name.to_owned(), STAMP));
+        let there = ["done.m4a", "taken back.m4a", "old.m4a"].map(|name| (name.to_owned(), STAMP));
         store.inbox_save_baseline("/in", &there).unwrap();
         assert!(!store.inbox_baseline_owed("/in").unwrap());
         let seen = store.inbox_seen("/in").unwrap();
