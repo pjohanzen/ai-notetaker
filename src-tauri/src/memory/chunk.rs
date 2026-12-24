@@ -44,7 +44,7 @@ pub(super) fn sha256_hex(text: &str) -> String {
     hex
 }
 
-pub(super) fn chunk_meeting(detail: &MeetingDetail) -> Vec<ChunkDraft> {
+pub(crate) fn chunk_meeting(detail: &MeetingDetail) -> Vec<ChunkDraft> {
     let mut chunks = Vec::new();
     chunks.extend(chunk_transcript(detail));
 

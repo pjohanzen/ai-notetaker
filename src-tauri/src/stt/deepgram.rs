@@ -14,8 +14,8 @@ use tokio_tungstenite::{
 };
 
 use crate::contracts::{
-    ApiKey, AppError, AppResult, AudioFrame, BoxFuture, STT_SAMPLE_RATE_HZ, SegmentDraft,
-    SttBatchRequest, SttConnection, SttEvent, SttHints, SttProvider, SttStatusEvent,
+    ApiKey, AppError, AppResult, AudioFrame, AudioLayout, BoxFuture, STT_SAMPLE_RATE_HZ,
+    SegmentDraft, SttBatchRequest, SttConnection, SttEvent, SttHints, SttProvider, SttStatusEvent,
     SttStreamRequest, Track,
 };
 
@@ -114,14 +114,18 @@ fn build_live_url(base: &str, model: &str, diarize: bool, hints: &SttHints) -> S
 }
 
 /// `language` is checked: see [`super::check_language`].
-fn build_batch_url(base: &str, model: &str, hints: &SttHints) -> String {
+fn build_batch_url(base: &str, model: &str, hints: &SttHints, layout: AudioLayout) -> String {
     let sep = if base.contains('?') { '&' } else { '?' };
     let language = match hints.language.as_deref() {
         Some(code) => format!("&language={code}"),
         None => "&detect_language=true".to_owned(),
     };
+    let multichannel = match layout {
+        AudioLayout::MeOthers => "&multichannel=true",
+        AudioLayout::Mixed => "",
+    };
     format!(
-        "{base}{sep}model={}&smart_format=true&utterances=true&diarize_model=latest{language}{}",
+        "{base}{sep}model={}&smart_format=true&utterances=true&diarize_model=latest{multichannel}{language}{}",
         encode_query_value(model),
         keyterm_query(model, &hints.terms)
     )
@@ -695,6 +699,7 @@ struct BatchUtterance {
     #[serde(default)]
     transcript: String,
     speaker: Option<u32>,
+    channel: Option<u32>,
 }
 
 fn content_type_for_path(path: &Path) -> &'static str {
@@ -729,7 +734,7 @@ async fn run_batch(
             )),
         })?;
     let content_length = file.metadata().await.ok().map(|meta| meta.len());
-    let url = build_batch_url(http_url, &request.model, &request.hints);
+    let url = build_batch_url(http_url, &request.model, &request.hints, request.layout);
 
     let mut builder = http
         .post(&url)
@@ -757,16 +762,16 @@ async fn run_batch(
             "Could not read Deepgram's response ({error}). Try again."
         ))
     })?;
-    parse_batch_response(&body)
+    parse_batch_response(&body, request.layout)
 }
 
-fn parse_batch_response(raw: &str) -> AppResult<Vec<SegmentDraft>> {
+fn parse_batch_response(raw: &str, layout: AudioLayout) -> AppResult<Vec<SegmentDraft>> {
     let parsed: BatchResponse = serde_json::from_str(raw).map_err(|_| {
         AppError::Transcription(
             "Deepgram returned an unexpected response format. Try again.".into(),
         )
     })?;
-    Ok(parsed
+    let mut segments: Vec<SegmentDraft> = parsed
         .results
         .utterances
         .into_iter()
@@ -777,16 +782,22 @@ fn parse_batch_response(raw: &str) -> AppResult<Vec<SegmentDraft>> {
             }
             let start_ms = sec_to_ms(utt.start);
             let end_ms = sec_to_ms(utt.end).max(start_ms);
+            let track = match (layout, utt.channel) {
+                (AudioLayout::MeOthers, Some(0)) => Track::Me,
+                _ => Track::Others,
+            };
             Some(SegmentDraft {
-                track: Track::Others,
-                speaker_label: speaker_label(Track::Others, true, utt.speaker),
+                track,
+                speaker_label: speaker_label(track, true, utt.speaker),
                 start_ms,
                 end_ms,
                 text,
                 is_final: true,
             })
         })
-        .collect())
+        .collect();
+    segments.sort_by_key(|seg| seg.start_ms);
+    Ok(segments)
 }
 
 fn sec_to_ms(seconds: f64) -> i64 {
@@ -873,13 +884,26 @@ mod tests {
             "https://api.deepgram.com/v1/listen",
             "nova-3",
             &SttHints::default(),
+            AudioLayout::Mixed,
         );
         assert!(url.contains("model=nova-3"));
         assert!(url.contains("smart_format=true"));
         assert!(url.contains("utterances=true"));
         assert!(url.contains("diarize_model=latest"));
+        assert!(!url.contains("multichannel"));
         assert!(!url.contains("keywords"));
         assert!(!url.contains("&diarize="));
+
+        let stereo = build_batch_url(
+            "https://api.deepgram.com/v1/listen",
+            "nova-3",
+            &SttHints::default(),
+            AudioLayout::MeOthers,
+        );
+        assert!(stereo.contains("multichannel=true"));
+        assert!(stereo.contains("utterances=true"));
+        assert!(stereo.contains("diarize_model=latest"));
+        assert!(!stereo.contains("keywords"));
     }
 
     #[test]
@@ -903,6 +927,7 @@ mod tests {
                     language: language.map(Into::into),
                     terms: Vec::new(),
                 },
+                AudioLayout::Mixed,
             )
         };
         assert!(live(Some("de")).contains("&language=de"));
@@ -976,7 +1001,12 @@ mod tests {
         };
         for url in [
             build_live_url("wss://api.deepgram.com/v1/listen", "nova-3", true, &hints),
-            build_batch_url("https://api.deepgram.com/v1/listen", "nova-3", &hints),
+            build_batch_url(
+                "https://api.deepgram.com/v1/listen",
+                "nova-3",
+                &hints,
+                AudioLayout::Mixed,
+            ),
         ] {
             assert!(
                 url.ends_with("&keyterm=Acme%20Corp&keyterm=A%26B%20%231"),
@@ -985,7 +1015,12 @@ mod tests {
             assert!(!url.contains("keywords"), "{url}");
             assert!(reqwest::Url::parse(&url).is_ok());
         }
-        let old = build_batch_url("https://api.deepgram.com/v1/listen", "nova-2", &hints);
+        let old = build_batch_url(
+            "https://api.deepgram.com/v1/listen",
+            "nova-2",
+            &hints,
+            AudioLayout::Mixed,
+        );
         assert!(!old.contains("keyterm") && !old.contains("keywords"));
     }
 
@@ -1537,6 +1572,113 @@ mod tests {
             parse_live_message(r#"{"type":"Metadata"}"#, Track::Others, true, &mut clock)
                 .is_empty()
         );
-        assert!(parse_batch_response("not json").is_err());
+        assert!(parse_batch_response("not json", AudioLayout::Mixed).is_err());
+    }
+
+    #[test]
+    fn multichannel_batch_parses_channels_with_and_without_speaker() {
+        let raw = r#"{
+            "results": {
+                "utterances": [
+                    {"start": 2.0, "end": 3.0, "transcript": "No speaker field.", "channel": 1},
+                    {"start": 0.5, "end": 1.2, "transcript": "I am speaking.", "channel": 0, "speaker": 0},
+                    {"start": 1.4, "end": 1.9, "transcript": "Guest reply.", "channel": 1, "speaker": 1},
+                    {"start": 3.5, "end": 4.0, "transcript": "   ", "channel": 0}
+                ]
+            }
+        }"#;
+
+        let segments = parse_batch_response(raw, AudioLayout::MeOthers).unwrap();
+        assert_eq!(segments.len(), 3);
+
+        // Ordered by start_ms.
+        assert_eq!(segments[0].track, Track::Me);
+        assert_eq!(segments[0].speaker_label, "Me");
+        assert_eq!(segments[0].start_ms, 500);
+        assert_eq!(segments[0].text, "I am speaking.");
+
+        assert_eq!(segments[1].track, Track::Others);
+        assert_eq!(segments[1].speaker_label, "Speaker 2");
+        assert_eq!(segments[1].start_ms, 1_400);
+        assert_eq!(segments[1].text, "Guest reply.");
+
+        assert_eq!(segments[2].track, Track::Others);
+        assert_eq!(segments[2].speaker_label, "Others");
+        assert_eq!(segments[2].start_ms, 2_000);
+        assert_eq!(segments[2].text, "No speaker field.");
+    }
+
+    #[tokio::test]
+    async fn batch_me_others_sends_multichannel_query_param() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (req_tx, req_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                let n = sock.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let header_text = String::from_utf8_lossy(&req_buf[..pos]).to_string();
+                    let _ = req_tx.send(header_text);
+                    break;
+                }
+            }
+            let body = r#"{
+                "results": {
+                    "utterances": [
+                        {"start": 0.1, "end": 0.8, "transcript": "Hi", "channel": 0},
+                        {"start": 1.0, "end": 1.8, "transcript": "Hello", "channel": 1}
+                    ]
+                }
+            }"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let audio_path = dir.path().join("call.m4a");
+        std::fs::write(&audio_path, [1u8, 2, 3, 4]).unwrap();
+
+        let provider = DeepgramProvider::with_config(sample_config(
+            format!("ws://{addr}/v1/listen"),
+            format!("http://{addr}/v1/listen"),
+        ))
+        .unwrap();
+        let segments = provider
+            .transcribe_file(SttBatchRequest {
+                api_key: Some(ApiKey::new("stereo-key")),
+                model: "nova-3".into(),
+                audio_path,
+                hints: SttHints::default(),
+                layout: AudioLayout::MeOthers,
+                echo_suppression: false,
+            })
+            .await
+            .unwrap();
+
+        let headers = req_rx.await.unwrap();
+        let first_line = headers.lines().next().unwrap();
+        assert!(first_line.contains("multichannel=true"), "{first_line}");
+        assert!(first_line.contains("utterances=true"), "{first_line}");
+        assert!(first_line.contains("diarize_model=latest"), "{first_line}");
+        assert_eq!(segments.len(), 2);
+        assert_eq!(
+            (segments[0].track, segments[0].speaker_label.as_str()),
+            (Track::Me, "Me")
+        );
+        assert_eq!(
+            (segments[1].track, segments[1].speaker_label.as_str()),
+            (Track::Others, "Others")
+        );
+        server.await.unwrap();
     }
 }
