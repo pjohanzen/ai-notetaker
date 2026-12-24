@@ -60,6 +60,15 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 | 2. W5 frontend; Gate 2 | IN PROGRESS: launched at 16:15 |
 | 3. QA-1 backend, QA-2 frontend and visual; fixes; final build | PLANNED |
 
+### Gate 1 reading (done while the workers build; the merge still needs each worker's report)
+
+| Part | Read | Result |
+|---|---|---|
+| W1 quit, export, menu bar, watcher | All of it, to `db9c2a8` | Sound. W1 is still making the watcher faster on large vaults |
+| W3 Spaces, join links, scoped search and memory, MCP | All production code, to `d8797ba` | Sound. The Space filter is in the SQL of every ranking; a Space of hidden meetings answers as one that does not exist |
+| W4 inbox storage and engine | All production code, to `ad0e8c5` | Sound. Its working copy held deliberate breakage to test its tests; none is in a commit. Check again at the merge |
+| W2 glossary | To `8cf85d6` | Sound. The echo gate, language and re-transcription are not committed yet |
+
 ## Notes for whoever continues
 
 - The Mac has 6 cores, 8 GB of memory and about 16 GB of free disk, and other projects run on it.
@@ -73,7 +82,9 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 - The user's rule since 16:03: when a model hits a limit, go straight to the next best one that is available.
   Opus 5.6 and Gemini Neon are the usual two; use all quotas.
 - Tools that must survive a restart live in `.toolchain.nosync/qa-tools/` (ignored by git): the WKWebView
-  screenshot harness, the MCP smoke test, the memory and dev-boot scripts.
+  screenshot harness (`look/`, with `mock4.js` and `steps4.json`), the MCP smoke test, the memory and dev-boot
+  scripts, `gate.sh <name> [rust|front|all]` for all checks of the main checkout, and `live4/live4.py`: the real
+  app and the real MCP server on a throwaway HOME with nested Spaces, a vault that goes away, and Cmd+Q.
 - `#[expect(dead_code)]` with a worker's name marks a stub not used yet.
 
 ## Next step

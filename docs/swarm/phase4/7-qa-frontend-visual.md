@@ -15,8 +15,9 @@ npm packages.
    the new dialogs included.
 2. **Screens in a real WKWebView** (the engine the app uses). Use the harness at
    `/Users/pjohanzen/Documents/stuff/AI Notetaker/.toolchain.nosync/qa-tools/look/` (`look.swift`: a `WKWebView`
-   loading `dist/` with an injected `window.__TAURI_INTERNALS__` mock; `mock35.js` and `steps35.json`: the mock and
-   the steps of Phase 3.5, to extend with the Phase 4 commands). Copy it to a temporary
+   loading `dist/` with an injected `window.__TAURI_INTERNALS__` mock; `mock4.js` and `steps4.json`: the mock with
+   the Phase 4 commands and the first ten screens at both sizes in light and dark; extend them. Usage:
+   `./look <dist> <mock.js> <steps.json> <outdir>`; it prints what overflows and any script error). Copy it to a temporary
    folder of your own and extend the copy; never commit it. The sample meetings in the mock are test data
    and never ship.
    - At 820 × 700 and 1280 × 800, light and dark: the sidebar with Spaces and a selected Space; an Upcoming event with
