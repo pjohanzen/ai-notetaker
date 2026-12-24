@@ -576,8 +576,9 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
             }
             refresh(app);
         }
-        // The exit handler finalizes a running recording.
-        MenuAction::Quit => app.exit(0),
+        // The same path as Cmd+Q: the window saves, then the exit handler finalizes a
+        // running recording.
+        MenuAction::Quit => crate::quit::request(app),
     }
 }
 
