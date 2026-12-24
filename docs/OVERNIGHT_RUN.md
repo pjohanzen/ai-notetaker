@@ -63,7 +63,7 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 | Stage | Status |
 |---|---|
 | 0. Plan, challenger, Wave 0 (migration 0005, contracts, stubs, wiring) | COMPLETED: 16 challenger findings taken; 362 Rust (6 ignored) and 121 frontend tests |
-| 1. W1 hardening, W2 audio and transcription, W3 Spaces and calendar, W4 Audio Inbox; Gate 1 | IN PROGRESS: W1 merged (`cbbf17c`, 397 Rust tests), W3 merged (`19afcf9`, 430). W4 is next, before W2, because W2 is not finished |
+| 1. W1 hardening, W2 audio and transcription, W3 Spaces and calendar, W4 Audio Inbox; Gate 1 | IN PROGRESS: W1 merged (`cbbf17c`, 397 Rust tests), W3 merged (`19afcf9`, 430). W4 merged (`eb7b2dc`, 485) before W2, because W2 is not finished |
 | 2. W5 frontend; Gate 2 | IN PROGRESS: started at 16:15, before Gate 1 |
 | 3. QA-1 backend, QA-2 frontend and visual; fixes; final build | PLANNED |
 
@@ -74,8 +74,8 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 | W1 quit, export, menu bar, watcher | All of it, to `db9c2a8` | Sound. Merged |
 | W3 Spaces, join links, scoped search and memory, MCP | All production code, to `8722931` | Sound. Merged. The Space filter is in the SQL of every ranking; a Space of hidden meetings answers as one that does not exist |
 | W4 inbox storage and engine | All production code, to `c6b5d7c` | Two bugs found by W4's own last tests, fixed by the lead: a file rewritten while its import failed was given up for good, and a note file that vanished during its import was imported again and again |
-| W2 glossary and echo gate | To `6220283` | Sound. The saved recording is never gated, only what speech recognition hears. The language selector and re-transcription are not committed yet |
-| W5 quit, Spaces, Join & Record, notice, speaker-bleed switch | To `767fb99` | Sound. One gap to close at Gate 2: renaming a Space sets Ask Memory's scope back to all meetings (`spacesStore.rename`) |
+| W2 glossary, echo gate, language | To `efd9b6d` | Sound. The saved recording is never gated, only what speech recognition hears. Re-transcription is not committed yet |
+| W5 quit, Spaces, Join & Record, notice, settings, inbox | To `d54b76c` | Sound. Two gaps handed back to W5: renaming a Space widened Ask Memory to all meetings, and a very fast import failure could go unreported |
 
 ## Notes for whoever continues
 
@@ -98,8 +98,7 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 W2 (`t3/phase4-audio-glossary-retranscribe`, worktree `t3-be7e4089…`: language selector, re-transcription, last
 checks) and W5 (`t3/phase4-frontend-implementation`, worktree `t3-7c934485…`) run on Claude Opus 5.5, high.
 
-1. Merge W4 (`t3/phase4-audio-inbox-1`) when all checks pass, then W2 when it reports. Read each diff line by
-   line, remove leftover stub marks, run `gate.sh <name> all`, commit.
+1. Merge W2 when it reports. Read the diff line by line, remove leftover stub marks, run `gate.sh <name> all`, commit.
 2. Gate 2: the rest of W5's diff, the gap above, the startup chunk under 115 kB gzip, `look` with `mock4.js`.
 3. QA-1 and QA-2 (briefs 6 and 7) on Gemini Helium if it is back (about 01:13), else on Claude Opus 5.5.
 4. Final build, measurements, `live4.py`, the MCP smoke test, dev boot, `ARCHITECTURE.md` footprint column,
