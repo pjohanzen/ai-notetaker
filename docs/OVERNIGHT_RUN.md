@@ -63,18 +63,19 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 | Stage | Status |
 |---|---|
 | 0. Plan, challenger, Wave 0 (migration 0005, contracts, stubs, wiring) | COMPLETED: 16 challenger findings taken; 362 Rust (6 ignored) and 121 frontend tests |
-| 1. W1 hardening, W2 audio and transcription, W3 Spaces and calendar, W4 Audio Inbox; Gate 1 | IN PROGRESS: all four launched at 15:42 |
-| 2. W5 frontend; Gate 2 | IN PROGRESS: launched at 16:15 |
+| 1. W1 hardening, W2 audio and transcription, W3 Spaces and calendar, W4 Audio Inbox; Gate 1 | IN PROGRESS: W1 merged (`cbbf17c`, 397 Rust tests), W3 merged (`19afcf9`, 430). W4 is next, before W2, because W2 is not finished |
+| 2. W5 frontend; Gate 2 | IN PROGRESS: started at 16:15, before Gate 1 |
 | 3. QA-1 backend, QA-2 frontend and visual; fixes; final build | PLANNED |
 
 ### Gate 1 reading (done while the workers build; the merge still needs each worker's report)
 
 | Part | Read | Result |
 |---|---|---|
-| W1 quit, export, menu bar, watcher | All of it, to `db9c2a8` | Sound. W1 is still making the watcher faster on large vaults |
-| W3 Spaces, join links, scoped search and memory, MCP | All production code, to `d8797ba` | Sound. The Space filter is in the SQL of every ranking; a Space of hidden meetings answers as one that does not exist |
-| W4 inbox storage and engine | All production code, to `ad0e8c5` | Sound. Its working copy held deliberate breakage to test its tests; none is in a commit. Check again at the merge |
-| W2 glossary | To `8cf85d6` | Sound. The echo gate, language and re-transcription are not committed yet |
+| W1 quit, export, menu bar, watcher | All of it, to `db9c2a8` | Sound. Merged |
+| W3 Spaces, join links, scoped search and memory, MCP | All production code, to `8722931` | Sound. Merged. The Space filter is in the SQL of every ranking; a Space of hidden meetings answers as one that does not exist |
+| W4 inbox storage and engine | All production code, to `c6b5d7c` | Two bugs found by W4's own last tests, fixed by the lead: a file rewritten while its import failed was given up for good, and a note file that vanished during its import was imported again and again |
+| W2 glossary and echo gate | To `6220283` | Sound. The saved recording is never gated, only what speech recognition hears. The language selector and re-transcription are not committed yet |
+| W5 quit, Spaces, Join & Record, notice, speaker-bleed switch | To `767fb99` | Sound. One gap to close at Gate 2: renaming a Space sets Ask Memory's scope back to all meetings (`spacesStore.rename`) |
 
 ## Notes for whoever continues
 
@@ -94,14 +95,12 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 
 ## Next step
 
-W1 to W4 are running on Claude Sonnet 5.6 (Wave 0 is `42fcd84`; branches
-`t3/phase4-harden-quit-export-watcher`, `t3/phase4-audio-glossary-retranscribe`,
-`t3/phase4-spaces-join-calendar-1`, `t3/phase4-audio-inbox-1`; the other branches from that commit are
-empty). As they finish: Gate 1 in the order W1, W3, W2, W4, each diff read line by line. After each merge
-remove the stub marks that are left and run the full checks.
+W2 (`t3/phase4-audio-glossary-retranscribe`, worktree `t3-be7e4089…`: language selector, re-transcription, last
+checks) and W5 (`t3/phase4-frontend-implementation`, worktree `t3-7c934485…`) run on Claude Opus 5.5, high.
 
-`save_notes_copy(id, raw_notes)` is in: quitting while the "changed in another app" banner is open puts the
-text on screen in a new file beside the meeting instead of dropping it.
-
-W5 (`docs/swarm/phase4/5-frontend.md`) runs on Claude Sonnet 5.6 from `5282a99`; it needs only `ipc.ts`.
-Then Gate 2, and QA-1 and QA-2 (briefs 6 and 7), on Gemini Neon if it is back (about 20:15).
+1. Merge W4 (`t3/phase4-audio-inbox-1`) when all checks pass, then W2 when it reports. Read each diff line by
+   line, remove leftover stub marks, run `gate.sh <name> all`, commit.
+2. Gate 2: the rest of W5's diff, the gap above, the startup chunk under 115 kB gzip, `look` with `mock4.js`.
+3. QA-1 and QA-2 (briefs 6 and 7) on Gemini Helium if it is back (about 01:13), else on Claude Opus 5.5.
+4. Final build, measurements, `live4.py`, the MCP smoke test, dev boot, `ARCHITECTURE.md` footprint column,
+   `STATUS.md`. Then turn off the scheduled check-in.
