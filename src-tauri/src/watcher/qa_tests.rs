@@ -242,11 +242,12 @@ fn qa_attack3_subfolder_move_external_symlink_and_duplicate_id() {
     fs::create_dir_all(&sub).unwrap();
     let sub_path = sub.join("moved-into-sub.md");
     fs::rename(&orig_path, &sub_path).unwrap();
-    // Subfolder file is ignored; original path is reported Missing, row stays intact.
-    assert_eq!(store.sync_vault_file(&sub_path).unwrap(), None);
-    let missing = store.vault_file_missing(&orig_path).unwrap().unwrap();
-    assert_eq!(missing.change, VaultChange::Missing);
-    assert_eq!(missing.meeting.vault_path, meeting.vault_path);
+    // Phase 4: a subfolder is a Space, so the meeting follows its file there.
+    let moved = store.sync_vault_file(&sub_path).unwrap().unwrap();
+    assert_eq!(moved.change, VaultChange::Moved);
+    assert_eq!(moved.meeting.space, "archive");
+    assert_eq!(moved.meeting.vault_path, sub_path.to_string_lossy());
+    assert_eq!(store.vault_file_missing(&orig_path).unwrap(), None);
 
     // 4. Even if the original path is replaced by a symlink to outside, it is ignored.
     symlink(&outside_file, &orig_path).unwrap();

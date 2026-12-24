@@ -149,7 +149,6 @@ pub(crate) fn resolve_space(
 /// The Space a file of the vault is in, from its path. The file, and even its folder, may be gone.
 /// `None` when it is not in the vault, sits behind a hidden folder or a symlink, or is too deep.
 /// `canon_vault` is the vault folder with symlinks resolved, as FSEvents reports it.
-#[allow(dead_code)] // Remove with the first caller (W1, W3).
 pub(crate) fn space_of_file(
     vault_dir: &Path,
     canon_vault: &Path,

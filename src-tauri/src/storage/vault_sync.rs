@@ -11,7 +11,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{Store, db, search, vault};
+use super::{Store, db, search, spaces::space_of_file, vault};
 use crate::{
     contracts::{AppError, AppResult, Meeting, VaultChange, VaultMeetingUpdated},
     watcher::{canonical_key, forget_self_writes},
@@ -45,14 +45,22 @@ fn is_markdown_filename(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }
 
-fn canonical_parent(path: &Path) -> Option<PathBuf> {
-    let parent = path.parent()?;
-    let parent = if parent.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        parent
-    };
-    Some(fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()))
+/// The Space a file of the vault is in, and the path to store for it, both spelled as on disk.
+/// `None` when it is outside the vault, behind a hidden folder or a symlink, or too deep.
+fn place_in_vault(vault_dir: &Path, path: &Path) -> Option<(String, PathBuf)> {
+    let canon_vault = fs::canonicalize(vault_dir).ok()?;
+    // As written first: resolving the path would hide a symlinked folder on the way.
+    space_of_file(vault_dir, &canon_vault, path)?;
+    // APFS finds `clients` when the folder is `Clients`; this gives the name it has.
+    let real = fs::canonicalize(path).ok()?;
+    let space = space_of_file(vault_dir, &canon_vault, &real)?.into_string();
+    let stored = vault_dir.join(&space).join(real.file_name()?);
+    Some((space, stored))
+}
+
+/// Whether two paths name one file, however each is spelled.
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 const MAX_READ_ATTEMPTS: u32 = 3;
@@ -144,7 +152,6 @@ impl Store {
             return Ok(None);
         }
         let canon_path = canonical_key(path);
-        let file_parent_canon = canonical_parent(path);
 
         // One of our own writes can land while we wait for the lock. Its event is then skipped as
         // ours, so taking in the older text read here would leave the index stale: read again.
@@ -181,34 +188,27 @@ impl Store {
             .filter(|id| !id.is_empty());
 
         let settings = db::read_settings(&conn)?;
-        let configured_vault = settings.vault_path.as_deref().map(Path::new);
-        let in_vault_dir = match (configured_vault, file_parent_canon.as_deref()) {
-            (Some(vault_dir), Some(parent_canon)) => {
-                let vault_canon =
-                    fs::canonicalize(vault_dir).unwrap_or_else(|_| vault_dir.to_path_buf());
-                parent_canon == vault_canon
-            }
-            (None, _) => false,
-            (Some(_), None) => false,
+        // With a vault folder chosen, only a file in it or in a folder below it counts.
+        let place = match settings.vault_path.as_deref() {
+            Some(vault_dir) => match place_in_vault(Path::new(vault_dir), path) {
+                Some(place) => Some(place),
+                None => return Ok(None),
+            },
+            None => None,
         };
 
-        // Ignore files outside the configured vault folder (including subfolders).
-        if configured_vault.is_some() && !in_vault_dir {
-            return Ok(None);
-        }
-
-        let (mut meeting, moved, new_vault_path) = match fm_id {
+        let (mut meeting, elsewhere) = match fm_id {
             Some(id) => match db::get_meeting(&conn, id) {
                 Ok(meeting) => {
-                    let row_canon = canonical_key(Path::new(&meeting.vault_path));
-                    if row_canon == canon_path {
-                        (meeting, false, None)
+                    let row = Path::new(&meeting.vault_path);
+                    if canonical_key(row) == canon_path || same_file(row, path) {
+                        (meeting, false)
                     } else {
                         // Two files claiming one id: the existing file at the row's vault_path wins.
-                        if Path::new(&meeting.vault_path).symlink_metadata().is_ok() {
+                        if row.symlink_metadata().is_ok() {
                             return Ok(None);
                         }
-                        if !in_vault_dir {
+                        if place.is_none() {
                             return Ok(None);
                         }
                         // Never steal a path already owned by another meeting.
@@ -217,26 +217,27 @@ impl Store {
                         {
                             return Ok(None);
                         }
-                        let stored_path = match (configured_vault, path.file_name()) {
-                            (Some(vault_dir), Some(name)) => {
-                                vault_dir.join(name).to_string_lossy().into_owned()
-                            }
-                            _ => path.to_string_lossy().into_owned(),
-                        };
-                        (meeting, true, Some(stored_path))
+                        (meeting, true)
                     }
                 }
                 Err(AppError::NotFound(_)) => match find_meeting_by_vault_path(&conn, path)? {
-                    Some(meeting) => (meeting, false, None),
+                    Some(meeting) => (meeting, false),
                     None => return Ok(None),
                 },
                 Err(err) => return Err(err),
             },
             None => match find_meeting_by_vault_path(&conn, path)? {
-                Some(meeting) => (meeting, false, None),
+                Some(meeting) => (meeting, false),
                 None => return Ok(None),
             },
         };
+        // Moved too when only the spelling of its folder or name changed.
+        let place = place.filter(|(space, stored)| {
+            elsewhere
+                || meeting.space != *space
+                || Path::new(&meeting.vault_path).file_name() != stored.file_name()
+        });
+        let moved = place.is_some();
 
         let fts_row = read_notes_fts(&conn, &meeting.id)?;
         let indexed_raw = fts_row.as_ref().map(|(_, r, _)| r.as_str()).unwrap_or("");
@@ -263,16 +264,24 @@ impl Store {
         if title_changed {
             meeting.title = new_title;
         }
-        if let Some(path_str) = new_vault_path {
-            meeting.vault_path = path_str;
+        if let Some((space, stored)) = place {
+            meeting.vault_path = stored.to_string_lossy().into_owned();
+            meeting.space = space;
         }
 
         let tx = conn.transaction().map_err(db::storage_err)?;
         if title_changed || moved {
-            tx.prepare_cached("UPDATE meetings SET title = ?2, vault_path = ?3 WHERE id = ?1")
-                .map_err(db::storage_err)?
-                .execute(params![meeting.id, meeting.title, meeting.vault_path])
-                .map_err(db::storage_err)?;
+            tx.prepare_cached(
+                "UPDATE meetings SET title = ?2, vault_path = ?3, space = ?4 WHERE id = ?1",
+            )
+            .map_err(db::storage_err)?
+            .execute(params![
+                meeting.id,
+                meeting.title,
+                meeting.vault_path,
+                meeting.space
+            ])
+            .map_err(db::storage_err)?;
         }
         search::upsert_notes_fts_tx(
             &tx,
@@ -665,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn rename_is_moved_copy_ignored_symlink_and_subfolder_skipped() {
+    fn rename_is_moved_and_a_copy_or_symlink_is_ignored() {
         let env = TestEnv::new();
         let meeting = env
             .store
@@ -688,7 +697,7 @@ mod tests {
         assert_eq!(env.store.sync_vault_file(&link_path).unwrap(), None);
         fs::remove_file(&link_path).unwrap();
 
-        // 3. File in a subfolder -> skipped.
+        // 3. Copy in a subfolder while the original still exists -> ignored.
         let sub = env.vault_dir.join("nested");
         fs::create_dir_all(&sub).unwrap();
         let nested_path = sub.join("nested.md");
@@ -705,6 +714,94 @@ mod tests {
             env.store.meeting(&meeting.id).unwrap().meeting.vault_path,
             moved_path.to_string_lossy()
         );
+    }
+
+    #[test]
+    fn a_file_in_a_subfolder_takes_its_folder_as_the_space() {
+        let env = TestEnv::new();
+        let meeting = env
+            .store
+            .create_meeting(Some("Filed"), MeetingStatus::Ready)
+            .unwrap();
+        let name = Path::new(&meeting.vault_path).file_name().unwrap();
+        let folder = env.vault_dir.join("Clients/Acme");
+        fs::create_dir_all(&folder).unwrap();
+        fs::rename(&meeting.vault_path, folder.join(name)).unwrap();
+
+        // Asked for in another spelling, stored in the one on disk.
+        let asked = env.vault_dir.join("clients/ACME").join(name);
+        let update = env.store.sync_vault_file(&asked).unwrap().unwrap();
+        assert_eq!(update.change, VaultChange::Moved);
+        assert_eq!(update.meeting.space, "Clients/Acme");
+        assert_eq!(Path::new(&update.meeting.vault_path), folder.join(name));
+        let row = env.store.meeting(&meeting.id).unwrap().meeting;
+        assert_eq!(row, update.meeting);
+        assert_eq!(env.store.sync_vault_file(&folder.join(name)).unwrap(), None);
+
+        // An edit there is taken in like any other.
+        let edited = fs::read_to_string(folder.join(name)).unwrap().replace(
+            "<!-- notetaker:raw:start -->\n",
+            "<!-- notetaker:raw:start -->\n- filed ocelot\n",
+        );
+        rewrite_file_like_editor(&folder.join(name), &edited);
+        let update = env
+            .store
+            .sync_vault_file(&folder.join(name))
+            .unwrap()
+            .unwrap();
+        assert_eq!(update.change, VaultChange::Modified);
+        assert_eq!(env.store.search("ocelot", 10).unwrap().len(), 1);
+
+        // Only the folder's spelling changes: the row follows.
+        fs::rename(env.vault_dir.join("Clients"), env.vault_dir.join("CLIENTS")).unwrap();
+        let update = env
+            .store
+            .sync_vault_file(&folder.join(name))
+            .unwrap()
+            .unwrap();
+        assert_eq!(update.change, VaultChange::Moved);
+        assert_eq!(update.meeting.space, "CLIENTS/Acme");
+    }
+
+    #[test]
+    fn a_file_behind_a_hidden_or_symlinked_folder_or_too_deep_is_ignored() {
+        let env = TestEnv::new();
+        let meeting = env
+            .store
+            .create_meeting(Some("Out Of Reach"), MeetingStatus::Ready)
+            .unwrap();
+        let name = Path::new(&meeting.vault_path).file_name().unwrap();
+        let content = fs::read_to_string(&meeting.vault_path).unwrap();
+        fs::remove_file(&meeting.vault_path).unwrap();
+
+        let outside = env._root.path().join("outside");
+        let real = env.vault_dir.join("Real");
+        let hidden = env.vault_dir.join(".trash");
+        let deep = env.vault_dir.join("1/2/3/4/5/6/7/8/9");
+        for folder in [&outside, &real, &hidden, &deep] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        symlink(&outside, env.vault_dir.join("Out")).unwrap();
+        symlink(&real, env.vault_dir.join("Alias")).unwrap();
+        for folder in [&outside, &real, &hidden, &deep] {
+            fs::write(folder.join(name), &content).unwrap();
+        }
+
+        for path in [
+            outside.join(name),
+            env.vault_dir.join("Out").join(name),
+            env.vault_dir.join("Alias").join(name),
+            hidden.join(name),
+            deep.join(name),
+        ] {
+            assert_eq!(
+                env.store.sync_vault_file(&path).unwrap(),
+                None,
+                "{}",
+                path.display()
+            );
+        }
+        assert_eq!(env.store.list_meetings().unwrap(), [meeting]);
     }
 
     #[test]
