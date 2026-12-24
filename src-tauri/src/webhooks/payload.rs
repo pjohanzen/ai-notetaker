@@ -200,7 +200,10 @@ mod tests {
                 status: MeetingStatus::Ready,
                 vault_path: "/Users/alice/Documents/Vault/secret-vault-path.md".into(),
                 local_only: false,
+                space: String::new(),
+                audio_layout: Default::default(),
             },
+            enhanced_origins: Vec::new(),
             raw_notes: "SECRET RAW NOTE TEXT".into(),
             enhanced_notes: Some("- Agreed on architecture [01:20]".into()),
             segments: vec![TranscriptSegment {

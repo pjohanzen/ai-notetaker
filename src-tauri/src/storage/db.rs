@@ -6,17 +6,21 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::contracts::{
-    AnchorDraft, AppError, AppResult, AudioRetention, EmbeddingProviderKind, LlmProviderKind,
-    Meeting, MeetingStatus, ModelId, NoteAnchor, PrivacyMode, SegmentDraft, Settings, Track,
+    AnchorDraft, AppError, AppResult, AudioLayout, AudioRetention, DEFAULT_DISCLOSURE_NOTICE,
+    DISCLOSURE_NOTICE_MAX_CHARS, EmbeddingProviderKind, LlmProviderKind, Meeting, MeetingStatus,
+    ModelId, NoteAnchor, PrivacyMode, STT_LANGUAGES, SegmentDraft, Settings, Track,
     TranscriptSegment,
 };
 
+use super::spaces::SpacePath;
+
 /// Applied in order; the database's `user_version` is how many it has.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("../../migrations/0001_init.sql"),
     include_str!("../../migrations/0002_phase2_memory_calendar.sql"),
     include_str!("../../migrations/0003_local_only_meetings.sql"),
     include_str!("../../migrations/0004_phase3_workflows.sql"),
+    include_str!("../../migrations/0005_phase4_spaces_glossary_inbox.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -41,6 +45,14 @@ const KEY_TRAY_ENABLED: &str = "tray_enabled";
 const KEY_KEEP_RUNNING_IN_TRAY: &str = "keep_running_in_tray";
 const KEY_MEETING_DETECTION: &str = "meeting_detection_enabled";
 const KEY_GLOBAL_HOTKEY: &str = "global_hotkey";
+const KEY_STT_LANGUAGE: &str = "stt_language";
+const KEY_ECHO_SUPPRESSION: &str = "echo_suppression";
+const KEY_DISCLOSURE_NOTICE: &str = "disclosure_notice";
+const KEY_INBOX_ENABLED: &str = "inbox_enabled";
+const KEY_INBOX_PATH: &str = "inbox_path";
+const KEY_INBOX_SPACE: &str = "inbox_space";
+const KEY_INBOX_LOCAL_ONLY: &str = "inbox_local_only";
+const KEY_INBOX_AFTER_IMPORT: &str = "inbox_after_import";
 
 pub(crate) fn storage_err(err: impl std::fmt::Display) -> AppError {
     AppError::Storage(err.to_string())
@@ -287,6 +299,32 @@ pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
             KEY_MEETING_DETECTION => settings.meeting_detection_enabled = value.trim() != "false",
             // An unknown shortcut registers nothing.
             KEY_GLOBAL_HOTKEY => settings.global_hotkey = setting_from_name(&value),
+            // An unknown language is detected instead.
+            KEY_STT_LANGUAGE => {
+                settings.stt_language = STT_LANGUAGES
+                    .contains(&value.trim())
+                    .then(|| value.trim().to_owned());
+            }
+            KEY_ECHO_SUPPRESSION => settings.echo_suppression = value.trim() == "true",
+            KEY_DISCLOSURE_NOTICE => {
+                if !value.trim().is_empty() {
+                    settings.disclosure_notice = value;
+                }
+            }
+            KEY_INBOX_ENABLED => settings.inbox_enabled = value.trim() == "true",
+            KEY_INBOX_PATH => {
+                if !value.trim().is_empty() {
+                    settings.inbox_path = Some(value);
+                }
+            }
+            KEY_INBOX_SPACE => settings.inbox_space = value,
+            // An unreadable value must not quietly allow cloud calls.
+            KEY_INBOX_LOCAL_ONLY => settings.inbox_local_only = value.trim() != "false",
+            KEY_INBOX_AFTER_IMPORT => {
+                if let Some(action) = setting_from_name(&value) {
+                    settings.inbox_after_import = action;
+                }
+            }
             // Unknown keys are ignored so older/newer versions stay compatible.
             _ => {}
         }
@@ -294,7 +332,10 @@ pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
     Ok(settings)
 }
 
-pub(crate) fn normalize_and_validate_settings(settings: &Settings) -> AppResult<Settings> {
+pub(crate) fn normalize_and_validate_settings(
+    settings: &Settings,
+    audio_dir: &Path,
+) -> AppResult<Settings> {
     let vault_path = match settings.vault_path.as_deref() {
         None => None,
         Some(raw) => {
@@ -348,6 +389,34 @@ pub(crate) fn normalize_and_validate_settings(settings: &Settings) -> AppResult<
 
     let llm_model = settings.llm_model.trim().to_string();
 
+    let stt_language = match settings.stt_language.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(code) if STT_LANGUAGES.contains(&code) => Some(code.to_owned()),
+        Some(code) => {
+            return Err(AppError::InvalidInput(format!(
+                "\"{code}\" is not a transcription language this app offers."
+            )));
+        }
+    };
+    let notice = settings.disclosure_notice.trim();
+    if notice.chars().count() > DISCLOSURE_NOTICE_MAX_CHARS {
+        return Err(AppError::InvalidInput(format!(
+            "Keep the disclosure notice under {DISCLOSURE_NOTICE_MAX_CHARS} characters."
+        )));
+    }
+    let disclosure_notice = if notice.is_empty() {
+        DEFAULT_DISCLOSURE_NOTICE.to_owned()
+    } else {
+        notice.to_owned()
+    };
+    let inbox_path = validate_inbox_path(
+        settings.inbox_path.as_deref(),
+        settings.inbox_enabled,
+        vault_path.as_deref(),
+        audio_dir,
+    )?;
+    let inbox_space = SpacePath::parse(&settings.inbox_space)?.into_string();
+
     Ok(Settings {
         vault_path,
         stt_model,
@@ -367,7 +436,55 @@ pub(crate) fn normalize_and_validate_settings(settings: &Settings) -> AppResult<
         keep_running_in_tray: settings.keep_running_in_tray,
         meeting_detection_enabled: settings.meeting_detection_enabled,
         global_hotkey: settings.global_hotkey,
+        stt_language,
+        echo_suppression: settings.echo_suppression,
+        disclosure_notice,
+        inbox_enabled: settings.inbox_enabled,
+        inbox_path,
+        inbox_space,
+        inbox_local_only: settings.inbox_local_only,
+        inbox_after_import: settings.inbox_after_import,
     })
+}
+
+/// The folder may be gone for a while, on a disk or a cloud drive, so a missing one is accepted
+/// here and looked for by the inbox.
+fn validate_inbox_path(
+    path: Option<&str>,
+    enabled: bool,
+    vault: Option<&str>,
+    audio_dir: &Path,
+) -> AppResult<Option<String>> {
+    let Some(raw) = path.map(str::trim).filter(|path| !path.is_empty()) else {
+        if enabled {
+            return Err(AppError::InvalidInput(
+                "Choose a folder for the Audio Inbox first.".into(),
+            ));
+        }
+        return Ok(None);
+    };
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(AppError::InvalidInput(format!(
+            "The Audio Inbox folder must be a full path: {raw}"
+        )));
+    }
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let inbox = real(path);
+    // Meeting files and other people's audio in one folder would import what is not a memo, and
+    // the inbox would show up as a Space.
+    if vault.is_some_and(|vault| inbox.starts_with(real(Path::new(vault)))) {
+        return Err(AppError::InvalidInput(
+            "Choose a folder outside the vault for the Audio Inbox.".into(),
+        ));
+    }
+    // Every import puts a recording here, which would be imported in turn.
+    if !audio_dir.as_os_str().is_empty() && inbox.starts_with(real(audio_dir)) {
+        return Err(AppError::InvalidInput(
+            "Choose a folder other than the app's own recordings for the Audio Inbox.".into(),
+        ));
+    }
+    Ok(Some(raw.to_owned()))
 }
 
 pub(crate) fn write_settings(conn: &mut Connection, settings: &Settings) -> AppResult<()> {
@@ -412,6 +529,15 @@ pub(crate) fn write_settings(conn: &mut Connection, settings: &Settings) -> AppR
             KEY_MEETING_DETECTION,
             settings.meeting_detection_enabled.to_string(),
         ),
+        (KEY_ECHO_SUPPRESSION, settings.echo_suppression.to_string()),
+        (KEY_DISCLOSURE_NOTICE, settings.disclosure_notice.clone()),
+        (KEY_INBOX_ENABLED, settings.inbox_enabled.to_string()),
+        (KEY_INBOX_SPACE, settings.inbox_space.clone()),
+        (KEY_INBOX_LOCAL_ONLY, settings.inbox_local_only.to_string()),
+        (
+            KEY_INBOX_AFTER_IMPORT,
+            setting_name(settings.inbox_after_import)?,
+        ),
     ] {
         set_or_delete(&tx, key, Some(&value))?;
     }
@@ -422,6 +548,8 @@ pub(crate) fn write_settings(conn: &mut Connection, settings: &Settings) -> AppR
     )?;
     let hotkey = settings.global_hotkey.map(setting_name).transpose()?;
     set_or_delete(&tx, KEY_GLOBAL_HOTKEY, hotkey.as_deref())?;
+    set_or_delete(&tx, KEY_STT_LANGUAGE, settings.stt_language.as_deref())?;
+    set_or_delete(&tx, KEY_INBOX_PATH, settings.inbox_path.as_deref())?;
     tx.commit().map_err(storage_err)?;
     Ok(())
 }
@@ -472,6 +600,11 @@ fn meeting_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Meeting> {
         status,
         vault_path: row.get(7)?,
         local_only: row.get(8)?,
+        space: row.get(9)?,
+        audio_layout: match row.get_ref(10)?.as_str()? {
+            "me_others" => AudioLayout::MeOthers,
+            _ => AudioLayout::Mixed,
+        },
     })
 }
 
@@ -479,7 +612,7 @@ pub(crate) fn get_meeting(conn: &Connection, id: &str) -> AppResult<Meeting> {
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
-                    local_only
+                    local_only, space, audio_layout
              FROM meetings WHERE id = ?1",
         )
         .map_err(storage_err)?;
@@ -493,7 +626,7 @@ pub(crate) fn list_meetings(conn: &Connection) -> AppResult<Vec<Meeting>> {
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
-                    local_only
+                    local_only, space, audio_layout
              FROM meetings ORDER BY created_at DESC, id DESC",
         )
         .map_err(storage_err)?;
@@ -509,8 +642,8 @@ pub(crate) fn insert_meeting(conn: &Connection, meeting: &Meeting) -> AppResult<
     conn.prepare_cached(
         "INSERT INTO meetings
             (id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
-             local_only)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             local_only, space, audio_layout)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )
     .map_err(storage_err)?
     .execute(params![
@@ -523,6 +656,11 @@ pub(crate) fn insert_meeting(conn: &Connection, meeting: &Meeting) -> AppResult<
         status_to_str(meeting.status),
         meeting.vault_path,
         meeting.local_only,
+        meeting.space,
+        match meeting.audio_layout {
+            AudioLayout::Mixed => "mixed",
+            AudioLayout::MeOthers => "me_others",
+        },
     ])
     .map_err(storage_err)?;
     Ok(())
@@ -570,7 +708,7 @@ pub(crate) fn list_with_audio_expiry(conn: &Connection) -> AppResult<Vec<Meeting
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
-                    local_only
+                    local_only, space, audio_layout
              FROM meetings WHERE audio_expires_at IS NOT NULL",
         )
         .map_err(storage_err)?;
@@ -586,7 +724,7 @@ pub(crate) fn list_interrupted_meetings(conn: &Connection) -> AppResult<Vec<Meet
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
-                    local_only
+                    local_only, space, audio_layout
              FROM meetings WHERE status IN ('recording', 'processing')",
         )
         .map_err(storage_err)?;
@@ -662,40 +800,48 @@ pub(crate) fn insert_segments(
     }
 
     let tx = conn.transaction().map_err(storage_err)?;
-    let mut stored = Vec::with_capacity(drafts.len());
-    {
-        let mut stmt = tx
-            .prepare_cached(
-                "INSERT INTO transcript_segments
-                    (id, meeting_id, track, speaker_label, start_ms, end_ms, text, is_final)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
-            )
-            .map_err(storage_err)?;
-        for draft in drafts {
-            let id = uuid::Uuid::new_v4().to_string();
-            stmt.execute(params![
-                id,
-                meeting_id,
-                track_to_str(draft.track),
-                draft.speaker_label,
-                draft.start_ms,
-                draft.end_ms,
-                draft.text,
-            ])
-            .map_err(storage_err)?;
-            stored.push(TranscriptSegment {
-                id,
-                meeting_id: meeting_id.to_string(),
-                track: draft.track,
-                speaker_label: draft.speaker_label.clone(),
-                start_ms: draft.start_ms,
-                end_ms: draft.end_ms,
-                text: draft.text.clone(),
-                is_final: true,
-            });
-        }
-    }
+    let stored = insert_segments_tx(&tx, meeting_id, drafts)?;
     tx.commit().map_err(storage_err)?;
+    Ok(stored)
+}
+
+/// As `insert_segments`, inside the caller's transaction, for drafts already known to be final.
+pub(crate) fn insert_segments_tx(
+    tx: &Transaction<'_>,
+    meeting_id: &str,
+    drafts: &[SegmentDraft],
+) -> AppResult<Vec<TranscriptSegment>> {
+    let mut stmt = tx
+        .prepare_cached(
+            "INSERT INTO transcript_segments
+                (id, meeting_id, track, speaker_label, start_ms, end_ms, text, is_final)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
+        )
+        .map_err(storage_err)?;
+    let mut stored = Vec::with_capacity(drafts.len());
+    for draft in drafts {
+        let id = uuid::Uuid::new_v4().to_string();
+        stmt.execute(params![
+            id,
+            meeting_id,
+            track_to_str(draft.track),
+            draft.speaker_label,
+            draft.start_ms,
+            draft.end_ms,
+            draft.text,
+        ])
+        .map_err(storage_err)?;
+        stored.push(TranscriptSegment {
+            id,
+            meeting_id: meeting_id.to_string(),
+            track: draft.track,
+            speaker_label: draft.speaker_label.clone(),
+            start_ms: draft.start_ms,
+            end_ms: draft.end_ms,
+            text: draft.text.clone(),
+            is_final: true,
+        });
+    }
     Ok(stored)
 }
 

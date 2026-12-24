@@ -5,6 +5,7 @@
 
 mod brief;
 mod eventkit;
+pub(crate) mod join;
 mod schedule;
 mod watcher;
 

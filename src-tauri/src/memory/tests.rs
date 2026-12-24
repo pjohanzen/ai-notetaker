@@ -78,6 +78,8 @@ fn sample_detail() -> MeetingDetail {
             status: MeetingStatus::Ready,
             vault_path: "/tmp/m-1.md".into(),
             local_only: false,
+            space: String::new(),
+            audio_layout: Default::default(),
         },
         raw_notes: String::new(),
         enhanced_notes: None,
@@ -85,6 +87,7 @@ fn sample_detail() -> MeetingDetail {
         anchors: Vec::new(),
         speakers: Vec::new(),
         attendees: Vec::new(),
+        enhanced_origins: Vec::new(),
     }
 }
 

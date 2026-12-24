@@ -117,7 +117,7 @@ fn v3_to_v4_migration_preserves_existing_rows_and_creates_empty_phase3_tables() 
                 .map_err(super::db::storage_err)
         })
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 
     let meetings = store.list_meetings().unwrap();
     assert_eq!(meetings.len(), 1);

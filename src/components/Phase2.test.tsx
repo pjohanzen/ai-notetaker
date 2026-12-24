@@ -59,6 +59,15 @@ const BASE_SETTINGS: Settings = {
   keep_running_in_tray: false,
   meeting_detection_enabled: true,
   global_hotkey: null,
+  stt_language: null,
+  echo_suppression: false,
+  disclosure_notice:
+    "I'm using a local AI note taker for this call. Let me know if you'd prefer I turn it off.",
+  inbox_enabled: false,
+  inbox_path: null,
+  inbox_space: "",
+  inbox_local_only: false,
+  inbox_after_import: "leave",
 };
 
 const BASE_MEETING: Meeting = {
@@ -71,6 +80,8 @@ const BASE_MEETING: Meeting = {
   status: "ready",
   vault_path: "/vault/m1.md",
   local_only: false,
+  space: "",
+  audio_layout: "me_others",
 };
 
 function makeDetail(overrides: Partial<MeetingDetail> = {}): MeetingDetail {
@@ -82,6 +93,7 @@ function makeDetail(overrides: Partial<MeetingDetail> = {}): MeetingDetail {
     anchors: [],
     speakers: [],
     attendees: [],
+    enhanced_origins: [],
     ...overrides,
   };
 }
@@ -618,6 +630,7 @@ describe("Phase 2 UI", () => {
         ends_at: "2026-01-06T10:30:00Z",
         calendar_name: "Work",
         attendees: [{ name: "Ana", email: "ana@example.com" }],
+        join_service: null,
       },
       past_meetings: [],
       open_commitments: [],
@@ -650,6 +663,7 @@ describe("Phase 2 UI", () => {
       expect(invokeMock).toHaveBeenCalledWith("start_recording", {
         title: null,
         eventId: "ev-1",
+        space: null,
       });
     });
   });

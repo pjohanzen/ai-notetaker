@@ -24,6 +24,8 @@ function makeMeeting(id: string, title = "Meeting"): Meeting {
     status: "ready",
     vault_path: `/vault/${id}.md`,
     local_only: false,
+    space: "",
+    audio_layout: "me_others",
   };
 }
 
@@ -36,6 +38,7 @@ function makeDetail(id: string, rawNotes: string): MeetingDetail {
     anchors: [],
     speakers: [],
     attendees: [],
+    enhanced_origins: [],
   };
 }
 

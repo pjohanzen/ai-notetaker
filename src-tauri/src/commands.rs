@@ -1,30 +1,35 @@
 //! IPC commands. Thin: each checks preconditions and calls one module.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use tokio::sync::Mutex;
 
 use crate::{
-    agenda::Agenda,
+    agenda::{self, Agenda},
     audio,
     contracts::{
-        AnchorDraft, ApiKey, AppError, AppResult, AudioRetention, ImportProgress, ImportStage,
-        Meeting, MeetingDetail, MeetingStatus, ModelId, ModelInfo, OutsideRecording,
-        PermissionReport, PermissionState, PrivacyPane, RecordingState, SearchHit, SecretId,
-        SecretsStatus, Settings, SttBatchRequest, WebhookEvent, event,
+        AnchorDraft, ApiKey, AppError, AppResult, AudioLayout, AudioRetention, GlossaryDraft,
+        GlossaryTerm, ImportProgress, ImportStage, Meeting, MeetingDetail, MeetingStatus, ModelId,
+        ModelInfo, NewMeeting, OutsideRecording, PermissionReport, PermissionState, PrivacyPane,
+        RecordingState, SearchHit, SecretId, SecretsStatus, Settings, Space, WebhookEvent, event,
     },
     copilot, detect,
     helper::ModelHelper,
-    insights, llm, secrets,
+    importer, inbox, insights, llm, secrets,
     session::{Session, SttEngine},
     storage::Store,
-    stt::{self, models::ModelStore},
+    stt::models::ModelStore,
     tray, watcher, webhooks,
 };
 
 const MAX_ENHANCED_TOKENS: u32 = 8_192;
-const IMPORT_EXTENSIONS: [&str; 4] = ["mp3", "mp4", "m4a", "wav"];
 
 pub struct AppState {
     pub store: Arc<Store>,
@@ -36,6 +41,10 @@ pub struct AppState {
     pub agenda: Agenda,
     /// Held while speakers are analyzed and meetings indexed, one at a time.
     pub insights: Mutex<()>,
+    /// The speaker-bleed switch, read by a running recording.
+    pub echo_suppression: Arc<AtomicBool>,
+    /// The meeting whose audio is being transcribed again. Its audio must stay until then.
+    pub retranscribing: Mutex<Option<String>>,
 }
 
 /// Runs blocking work off the async threads.
@@ -48,7 +57,7 @@ pub async fn blocking<T: Send + 'static>(
 }
 
 impl AppState {
-    fn recording_path(&self, meeting_id: &str) -> PathBuf {
+    pub(crate) fn recording_path(&self, meeting_id: &str) -> PathBuf {
         self.audio_dir.join(format!("{meeting_id}.m4a"))
     }
 
@@ -59,6 +68,17 @@ impl AppState {
             )),
             _ => Ok(()),
         }
+    }
+
+    /// For what would take a meeting's audio or file away.
+    pub(crate) async fn ensure_audio_unused(&self, meeting_id: &str) -> AppResult<()> {
+        self.ensure_not_recording(meeting_id).await?;
+        if self.retranscribing.lock().await.as_deref() == Some(meeting_id) {
+            return Err(AppError::Busy(
+                "This meeting is being transcribed again. Try once that is done.".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -86,7 +106,7 @@ pub async fn save_settings(
     let result = save_settings_locked(&state, &settings).await;
     match result {
         Ok((before, saved)) => {
-            apply_runtime_settings(&app, &saved);
+            apply_runtime_settings(&app, Some(&before), &saved);
             let search = |s: &Settings| {
                 (
                     s.embedding_provider,
@@ -124,12 +144,21 @@ async fn save_settings_locked(
     Ok((before, saved))
 }
 
-/// The parts of Settings that run in the background: the menu bar item, meeting detection, and
-/// the watched vault folder. At startup and after every save. The shortcut is set apart, before
-/// saving, because it can be refused.
-pub(crate) fn apply_runtime_settings(app: &AppHandle, settings: &Settings) {
+/// The parts of Settings that run in the background: the menu bar item, meeting detection, the
+/// speaker-bleed switch, the Audio Inbox, and the watched vault folder. At startup, with no
+/// `before`, and after every save. The shortcut is set apart, before saving, because it can be
+/// refused.
+pub(crate) fn apply_runtime_settings(
+    app: &AppHandle,
+    before: Option<&Settings>,
+    settings: &Settings,
+) {
     tray::apply_settings(app, settings);
     detect::apply_settings(app, settings);
+    app.state::<AppState>()
+        .echo_suppression
+        .store(settings.echo_suppression, Ordering::Relaxed);
+    inbox::apply_settings(app, before, settings);
     // Stopping the old FSEvents stream waits for its thread: not on an async worker.
     let vault = settings.vault_path.clone().map(PathBuf::from);
     let app = app.clone();
@@ -140,6 +169,20 @@ pub(crate) fn apply_runtime_settings(app: &AppHandle, settings: &Settings) {
             eprintln!("vault watcher: not watching the vault folder: {error}");
         }
     });
+}
+
+/// The quick switch beside a recording. Works at once, and stays set for the next one.
+#[tauri::command]
+pub async fn set_echo_suppression(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> AppResult<Settings> {
+    let _session = state.session.lock().await;
+    let mut settings = state.store.settings()?;
+    settings.echo_suppression = enabled;
+    let saved = state.store.save_settings(&settings)?;
+    state.echo_suppression.store(enabled, Ordering::Relaxed);
+    Ok(saved)
 }
 
 #[tauri::command(async)]
@@ -184,7 +227,7 @@ pub fn rename_meeting(state: State<'_, AppState>, id: String, title: String) -> 
 
 #[tauri::command]
 pub async fn delete_meeting(state: State<'_, AppState>, id: String) -> AppResult<()> {
-    state.ensure_not_recording(&id).await?;
+    state.ensure_audio_unused(&id).await?;
     state.store.delete_meeting(&id)
 }
 
@@ -218,8 +261,94 @@ pub fn search_meetings(
 
 #[tauri::command]
 pub async fn purge_audio(state: State<'_, AppState>, id: String) -> AppResult<Meeting> {
-    state.ensure_not_recording(&id).await?;
+    state.ensure_audio_unused(&id).await?;
     state.store.purge_audio(&id)
+}
+
+// ------------------------------------------------------- spaces and glossary
+
+#[tauri::command(async)]
+pub fn list_spaces(state: State<'_, AppState>) -> AppResult<Vec<Space>> {
+    state.store.list_spaces()
+}
+
+#[tauri::command(async)]
+pub fn create_space(state: State<'_, AppState>, path: String) -> AppResult<Space> {
+    state.store.create_space(&path)
+}
+
+/// Refused while a meeting in it records.
+#[tauri::command]
+pub async fn rename_space(
+    state: State<'_, AppState>,
+    path: String,
+    name: String,
+) -> AppResult<Space> {
+    // Held, so that no recording starts in the folder meanwhile.
+    let session = state.session.lock().await;
+    if let Some(session) = session.as_ref() {
+        let recording = state.store.meeting_space(&session.meeting_id)?;
+        if recording == path || recording.starts_with(&format!("{path}/")) {
+            return Err(AppError::Busy(
+                "Stop the recording in this Space before renaming it.".into(),
+            ));
+        }
+    }
+    state.store.rename_space(&path, &name)
+}
+
+#[tauri::command(async)]
+pub fn delete_space(state: State<'_, AppState>, path: String) -> AppResult<()> {
+    state.store.delete_space(&path)
+}
+
+#[tauri::command(async)]
+pub fn set_space_default_recipe(
+    state: State<'_, AppState>,
+    path: String,
+    recipe_id: Option<String>,
+) -> AppResult<Space> {
+    state
+        .store
+        .set_space_default_recipe(&path, recipe_id.as_deref())
+}
+
+/// `space`: empty for the vault folder itself.
+#[tauri::command]
+pub async fn move_meeting(
+    state: State<'_, AppState>,
+    id: String,
+    space: String,
+) -> AppResult<Meeting> {
+    state.ensure_not_recording(&id).await?;
+    state.store.move_meeting(&id, &space)
+}
+
+#[tauri::command(async)]
+pub fn list_glossary(state: State<'_, AppState>) -> AppResult<Vec<GlossaryTerm>> {
+    state.store.list_glossary()
+}
+
+#[tauri::command(async)]
+pub fn add_glossary_term(
+    state: State<'_, AppState>,
+    draft: GlossaryDraft,
+) -> AppResult<GlossaryTerm> {
+    state.store.add_glossary_term(&draft)
+}
+
+#[tauri::command(async)]
+pub fn update_glossary_term(
+    state: State<'_, AppState>,
+    id: String,
+    draft: GlossaryDraft,
+) -> AppResult<GlossaryTerm> {
+    state.store.update_glossary_term(&id, &draft)
+}
+
+#[tauri::command(async)]
+pub fn delete_glossary_term(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.store.delete_glossary_term(&id)
 }
 
 // --------------------------------------------------------------- recording
@@ -250,8 +379,9 @@ pub async fn start_recording(
     app: AppHandle,
     title: Option<String>,
     event_id: Option<String>,
+    space: Option<String>,
 ) -> AppResult<Meeting> {
-    start_recording_now(&app, title, event_id).await
+    start_recording_now(&app, title, event_id, space).await
 }
 
 #[tauri::command]
@@ -266,6 +396,12 @@ pub enum OutsideRequest {
     Start {
         event_id: Option<String>,
     },
+    /// Start against a calendar event, then open its call. When the recording cannot start the
+    /// call is not opened either: its window would hide the reason.
+    #[expect(dead_code)] // W1 adds the menu entry.
+    JoinAndStart {
+        event_id: String,
+    },
     Stop,
     /// Stop when recording, otherwise start.
     Toggle,
@@ -277,16 +413,27 @@ pub(crate) fn recording_from_outside(app: &AppHandle, request: OutsideRequest) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let recording = app.state::<AppState>().session.lock().await.is_some();
+        let mut join = None;
         let start = match request {
             OutsideRequest::Start { event_id } => Some(event_id),
+            OutsideRequest::JoinAndStart { event_id } => {
+                join = Some(event_id.clone());
+                Some(Some(event_id))
+            }
             OutsideRequest::Stop => None,
             OutsideRequest::Toggle if recording => None,
             OutsideRequest::Toggle => Some(None),
         };
         let (result, started) = match start {
-            Some(event_id) => (start_recording_now(&app, None, event_id).await, true),
+            Some(event_id) => (start_recording_now(&app, None, event_id, None).await, true),
             None => (stop_recording_now(&app).await, false),
         };
+        if let (Ok(_), Some(event_id)) = (&result, join)
+            && let Err(error) = agenda::join(&app, event_id).await
+        {
+            // The recording runs. The user still has the invitation itself.
+            eprintln!("calendar: could not open the call: {error}");
+        }
         let report = match result {
             Ok(meeting) => OutsideRecording {
                 meeting: Some(meeting),
@@ -314,6 +461,7 @@ pub(crate) async fn start_recording_now(
     app: &AppHandle,
     title: Option<String>,
     event_id: Option<String>,
+    space: Option<String>,
 ) -> AppResult<Meeting> {
     let state = app.state::<AppState>();
     let event = event_id.map(|id| state.agenda.event(&id)).transpose()?;
@@ -342,9 +490,16 @@ pub(crate) async fn start_recording_now(
     }
 
     let settings = state.store.settings()?;
-    let meeting = state
-        .store
-        .create_meeting(title.as_deref(), MeetingStatus::Recording)?;
+    let hints = state.store.stt_hints(&settings)?;
+    let meeting = state.store.create_meeting_in(
+        title.as_deref(),
+        MeetingStatus::Recording,
+        &NewMeeting {
+            space,
+            local_only: false,
+            audio_layout: AudioLayout::MeOthers,
+        },
+    )?;
     if let Some(event) = &event
         && let Err(error) = state.store.link_event(&meeting.id, event)
     {
@@ -362,6 +517,8 @@ pub(crate) async fn start_recording_now(
         &meeting,
         state.recording_path(&meeting.id),
         SttEngine::from_settings(&settings, &state),
+        hints,
+        Arc::clone(&state.echo_suppression),
     );
     match started {
         Ok(running) => {
@@ -369,6 +526,7 @@ pub(crate) async fn start_recording_now(
             *session = Some(running);
             drop(session);
             tray::refresh(app);
+            inbox::recording_changed(app);
             Ok(meeting)
         }
         Err(error) => {
@@ -397,7 +555,8 @@ pub(crate) async fn stop_recording_now(app: &AppHandle) -> AppResult<Meeting> {
     detect::recording_stopped(app);
     tray::refresh(app);
 
-    let stopped = running.stop(state.store.clone()).await;
+    let stopped = running.stop(state.store.clone(), None).await;
+    inbox::recording_changed(app);
     match &stopped {
         Ok(_) => insights::process_meeting(app, meeting_id),
         Err(_) => {
@@ -409,75 +568,71 @@ pub(crate) async fn stop_recording_now(app: &AppHandle) -> AppResult<Meeting> {
 
 // ------------------------------------------------------------------ import
 
-/// Returns as soon as the meeting exists; `import-progress` events report the rest.
+/// Returns as soon as the meeting exists; `import-progress` events report the rest. `space`: where
+/// the meeting goes, or the vault folder itself.
 #[tauri::command]
 pub async fn import_audio(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
+    space: Option<String>,
 ) -> AppResult<Meeting> {
     let source = PathBuf::from(path);
-    let extension = source
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    if !IMPORT_EXTENSIONS.contains(&extension.as_str()) {
-        return Err(AppError::InvalidInput(
-            "Only MP3, MP4, M4A and WAV files can be imported.".into(),
-        ));
-    }
+    importer::check_importable(&source)?;
     let settings = state.store.settings()?;
-    let engine = SttEngine::from_settings(&settings, &state);
-    let (provider, api_key, model) = engine.open()?;
+    let opened =
+        SttEngine::from_settings(&settings, &state).open_with(state.store.stt_hints(&settings)?)?;
 
     let title = source.file_stem().and_then(|stem| stem.to_str());
-    let meeting = state
-        .store
-        .create_meeting(title, MeetingStatus::Processing)?;
+    let meeting = state.store.create_meeting_in(
+        title,
+        MeetingStatus::Processing,
+        &NewMeeting {
+            space,
+            ..NewMeeting::default()
+        },
+    )?;
 
-    let store = state.store.clone();
     let dest = state.recording_path(&meeting.id);
     let id = meeting.id.clone();
     tauri::async_runtime::spawn(async move {
-        let progress = |stage, message| {
-            let _ = app.emit(
-                event::IMPORT_PROGRESS,
-                ImportProgress {
-                    meeting_id: id.clone(),
-                    stage,
-                    message,
-                },
-            );
-        };
-        let work = async {
-            progress(ImportStage::Converting, None);
-            let duration_ms = stt::convert_to_m4a(&source, &dest).await?;
-            progress(ImportStage::Transcribing, None);
-            let segments = provider
-                .transcribe_file(SttBatchRequest {
-                    api_key,
-                    model,
-                    audio_path: dest.clone(),
-                })
-                .await?;
-            store.insert_segments(&id, &segments)?;
-            let duration_sec = u32::try_from(duration_ms / 1000).unwrap_or(0);
-            store.finish_meeting(&id, duration_sec, Some(&dest))
-        };
-        match work.await {
-            Ok(_) => {
-                progress(ImportStage::Done, None);
-                insights::process_meeting(&app, id.clone());
-            }
-            Err(error) => {
-                let _ = std::fs::remove_file(&dest);
-                let _ = store.set_status(&id, MeetingStatus::Failed);
-                progress(ImportStage::Failed, Some(error.to_string()));
-            }
-        }
+        import_into(&app, &id, &source, &dest, opened).await.ok();
     });
     Ok(meeting)
+}
+
+/// Runs an import into a meeting that exists, reports it with `import-progress`, and lets what
+/// follows a finished meeting begin. Shared by the command and the Audio Inbox.
+pub(crate) async fn import_into(
+    app: &AppHandle,
+    meeting_id: &str,
+    source: &Path,
+    dest: &Path,
+    opened: importer::OpenedStt,
+) -> AppResult<Meeting> {
+    let progress = |stage, message| {
+        let _ = app.emit(
+            event::IMPORT_PROGRESS,
+            ImportProgress {
+                meeting_id: meeting_id.to_owned(),
+                stage,
+                message,
+            },
+        );
+    };
+    let store = Arc::clone(&app.state::<AppState>().store);
+    let result = importer::run(&store, meeting_id, source, dest, opened, &|stage| {
+        progress(stage, None);
+    })
+    .await;
+    match &result {
+        Ok(_) => {
+            progress(ImportStage::Done, None);
+            insights::process_meeting(app, meeting_id.to_owned());
+        }
+        Err(error) => progress(ImportStage::Failed, Some(error.to_string())),
+    }
+    result
 }
 
 // -------------------------------------------------------------- models
@@ -533,10 +688,10 @@ pub async fn enhance_notes(
     state.ensure_not_recording(&id).await?;
     let settings = state.store.settings_for(&[&id])?;
     let detail = insights::with_speaker_names(state.store.meeting(&id)?);
-    let prompt = llm::build_prompt(&detail)?;
+    let prompt = llm::build_prompt(&detail, &state.store.list_glossary()?)?;
     let response = insights::complete(&settings, prompt, MAX_ENHANCED_TOKENS, allow_cloud).await?;
-    let enhanced = llm::validate_response(&response, &detail)?;
-    state.store.save_enhanced_notes(&id, &enhanced)?;
+    let enhanced = llm::parse_enhanced(&response, &detail)?;
+    state.store.save_enhanced(&id, &enhanced)?;
     // Only recordings finished under AfterEnhancement have audio_expires_at == None;
     // changing the setting later must never shorten the life of an older recording.
     if settings.audio_retention == AudioRetention::AfterEnhancement

@@ -38,6 +38,7 @@ use notify::{RecursiveMode, Watcher};
 use crate::{
     contracts::{
         AppError, AppResult, VAULT_DEBOUNCE_MAX_MS, VAULT_DEBOUNCE_MS, VaultMeetingUpdated,
+        VaultState, VaultStatus,
     },
     storage::Store,
 };
@@ -57,6 +58,19 @@ const HEAD_BYTES: u64 = 4096;
 
 /// Receives each change the index took in, on the watcher's thread. Must return quickly.
 pub type OnVaultUpdate = Arc<dyn Fn(VaultMeetingUpdated) + Send + Sync + 'static>;
+
+/// What the watcher noticed about the vault itself.
+#[expect(dead_code)] // W1 sends them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultSignal {
+    /// The folder went away or came back.
+    Status(VaultStatus),
+    /// A folder below it was made, renamed, moved or removed by another app.
+    FoldersChanged,
+}
+
+/// Receives each signal, on the watcher's thread. Must return quickly.
+pub type OnVaultSignal = Arc<dyn Fn(VaultSignal) + Send + Sync + 'static>;
 
 /// Records that this app is about to put `bytes` at `path`. Called by `storage/vault.rs` before
 /// the file appears there (before the rename), so its event can never arrive first. Cheap, and
@@ -407,14 +421,17 @@ fn head_names_missing_meeting(path: &Path, missing_ids: &HashSet<String>) -> boo
 pub struct VaultWatch {
     store: Arc<Store>,
     on_update: OnVaultUpdate,
+    #[expect(dead_code)] // W1 uses it.
+    on_signal: OnVaultSignal,
     current: Mutex<Option<VaultWatcher>>,
 }
 
 impl VaultWatch {
-    pub fn new(store: Arc<Store>, on_update: OnVaultUpdate) -> Self {
+    pub fn new(store: Arc<Store>, on_update: OnVaultUpdate, on_signal: OnVaultSignal) -> Self {
         Self {
             store,
             on_update,
+            on_signal,
             current: Mutex::new(None),
         }
     }
@@ -440,6 +457,19 @@ impl VaultWatch {
         Ok(())
     }
 
+    pub fn status(&self) -> VaultStatus {
+        let current = self
+            .current
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        VaultStatus {
+            state: match *current {
+                Some(_) => VaultState::Watching,
+                None => VaultState::Unset,
+            },
+        }
+    }
+
     /// Stops watching. From `RunEvent::Exit`.
     pub fn stop(&self) {
         let _ = self
@@ -448,6 +478,11 @@ impl VaultWatch {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
     }
+}
+
+#[tauri::command(async)]
+pub fn vault_status(watch: tauri::State<'_, VaultWatch>) -> VaultStatus {
+    watch.status()
 }
 
 #[cfg(test)]
@@ -824,6 +859,7 @@ mod tests {
             Arc::new(move |u| {
                 let _ = tx.send(u);
             }),
+            Arc::new(|_| {}),
         );
 
         watch.retarget(Some(&vault_a)).unwrap();

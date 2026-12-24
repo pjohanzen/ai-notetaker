@@ -30,8 +30,9 @@ FFmpeg, no bundled weights, system SQLite, no new npm package, and no new crate 
 |---|---|
 | `meetings.space TEXT NOT NULL DEFAULT ''` + index | The folder of the meeting file relative to the vault, `/` between parts, `''` for the vault folder itself. Kept in SQLite so that MCP and Ask Memory filter in SQL and never see a host path. Until now every meeting file sat in the vault folder itself, so `''` is right for old rows |
 | `meetings.audio_layout` (`mixed`, `me_others`), default `mixed` | A recording holds Me on the left and Others on the right; an import does not. Transcribing again needs to know. Old rows become `me_others` when they have a `me` segment, a linked event or a marker: only recordings have those |
-| `spaces (path, default_recipe_id, created_at)` | Settings of a Space only. The folders on disk are the truth |
-| `glossary_terms (id, term, hint, position, created_at)`, unique without case | |
+| `spaces (path, default_recipe_id, created_at)`, unique without case | Settings of a Space only. The folders on disk are the truth |
+| `glossary_terms (id, term, hint, created_at)`, unique without case | |
+| `inbox_files (folder, file_name, byte_size, modified_ms, content_hash)` | Files already looked at, so nothing is hashed again at every start. No hash: the file was there before the inbox was turned on |
 | `enhanced_provenance (meeting_id, user_lines_json)` | Which lines of the enhanced notes keep the user's own words. Beside the notes, so the `.md` file stays plain Markdown |
 | `inbox_imports (content_hash, file_name, byte_size, meeting_id, status, error, …)` | SHA-256 of the file is the key. `meeting_id` becomes NULL when the meeting is deleted, and the row stays, so a synced file never comes back |
 | `settings.stt_language = 'en'` for a database that already has a vault folder and is not in Local-Only mode | Deepgram's default without a language is English, so existing cloud users keep exactly what they have. New installs start with Auto-detect |
@@ -145,7 +146,7 @@ enhanced before Phase 4.
 
 ## Part 3: Spaces, calendar, MCP (W3)
 
-- A Space is a folder path below the vault, at most 4 parts, each a valid visible folder name.
+- A Space is a folder path below the vault, at most 8 parts, each a valid visible folder name.
   Listed: every first-level folder, every folder that holds a meeting, and every configured one that
   exists. Create, rename, delete only when empty, set a default recipe.
 - `create_meeting_in(title, status, options)`: Space and Local-Only per meeting. A Space whose
@@ -212,3 +213,31 @@ before W2 because both touch `storage/`), with the full checks before every merg
 8. iCloud files that are listed with their full size and not downloaded.
 9. `{me}` markers inside code, tables, headings, or repeated by the model.
 10. Join links in HTML notes, and look-alike hosts.
+
+## Stage 0b: what the challenger changed
+
+Gemini Neon (Medium) read the plan against the code and the installed crates: 16 findings, all
+taken. Where this table and the text above differ, the table is right.
+
+| # | Finding | Decision | Where |
+|---|---|---|---|
+| 1 | Another app can cancel a logout after our flush. "Flushed" would then last forever and the next Cmd+Q would lose text | The quit state goes back to idle right after the reply | W1 |
+| 2 | AppKit reads which methods a delegate has when it is set, before `setup` runs | After `class_addMethod`, set the same delegate again | W1 |
+| 3 | `app.exit(0)` during a pending `terminate:` stops the run loop underneath it | The menu bar item's Quit calls `NSApp.terminate(None)`: one state machine for every way to quit. `ExitRequested` with a code stays guarded for anything else | W1 |
+| 4 | The other track often sends nothing while silent, so the gate would delay speech; and `advance_silence` would overtake samples waiting in the gate | A block waits at most 60 ms and not at all once the other track is known to be silent; waiting samples leave before any jump of the timeline | W2 |
+| 5 | One deleted meeting would make every folder event walk the whole vault | An event for a folder looks only below that folder. The whole vault is walked at start, on return and when FSEvents says it lost events; at most 8 levels deep, never opening a file that is only in iCloud | W1 |
+| 6 | A Space renamed in Finder during a recording made finishing fail, and the audio was lost | Metadata is stored even when the file is not found; the watcher follows | Wave 0 |
+| 7 | Indexing that read the old transcript could write it back after a new one is in; stale names in the file | The final transaction runs under the `insights` lock, then `sync_people` | W2 |
+| 8 | Whisper is shared: transcribing again would starve a live local recording; audio could be purged meanwhile | Local engines are refused while anything records. `AppState::retranscribing` makes purge and delete answer `Busy` | Wave 0, W2 |
+| 9 | Turning the inbox on for a folder with 500 recordings would upload them all; an inbox on our own audio folder would feed itself | Files that are there when it is turned on are left alone until the user asks ("Import N existing files"). The vault, anything in it, and our audio folder are refused | Wave 0, W4 |
+| 10 | Resuming contradicts "a known hash is not imported again" and `recover_interrupted` | Only `imported` and `failed` are final; an `importing` row resumes. The audio is recorded before transcription starts | Wave 0, W4 |
+| 11 | A sibling temporary file can raise a folder permission prompt | Kept, because it is what was asked for and the only way that never harms the old file; then the replacement folder; then, only for a file that does not exist yet, a direct write. An existing file is never opened for writing | W1 |
+| 12 | `{me}` turns up after list marks, twice, or in code; the same line can appear twice | Marks are taken out after Markdown prefixes, outside code only; a line is stored with its occurrence. The UI maps origins by source line | W2, W5 |
+| 13 | A learnt echo level survives a change to headphones | It is reset whenever either device changes, and only falls fast | W2 |
+| 14 | Folder names differ by case or Unicode form | `resolve_space` returns the spelling on disk, and that is what is stored | Wave 0 |
+| 15 | Quitting mid-recording waited up to 90 s for the last words before the audio was on record | The audio is on record first; quitting then waits 4 s at most | Wave 0 |
+| 16 | Opening the call first hides our own errors behind it; invitations contain `&amp;` and regional Safe Links | Recording starts first, then the call opens. The parser unescapes and handles every Safe Links region | Wave 0, W3 |
+
+Confirmed as sound: the migration on `STRICT` tables, the startup budget, one copy of the path rules
+and of the import pipeline, keeping join links in Rust, and gating only what speech recognition
+hears.

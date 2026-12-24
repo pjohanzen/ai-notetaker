@@ -23,6 +23,8 @@ function meeting(id: string, title = "Meeting"): Meeting {
     status: "ready",
     vault_path: `/vault/${id}.md`,
     local_only: false,
+    space: "",
+    audio_layout: "me_others",
   };
 }
 
@@ -35,6 +37,7 @@ function detail(id: string, rawNotes: string, enhancedNotes: string | null = nul
     anchors: [],
     speakers: [],
     attendees: [],
+    enhanced_origins: [],
   };
 }
 

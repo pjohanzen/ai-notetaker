@@ -107,6 +107,8 @@ mod tests {
             ends_at: ends_at.into(),
             calendar_name: "Work".into(),
             attendees: Vec::new(),
+            join_service: None,
+            join_url: None,
             notes: None,
         }
     }

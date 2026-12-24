@@ -115,6 +115,8 @@ impl TestFixture {
                 name: Some("Alice Chen".into()),
                 email: Some("alice@example.com".into()),
             }],
+            join_service: None,
+            join_url: None,
             notes: None,
         };
         store
@@ -197,6 +199,8 @@ impl TestFixture {
                 name: Some("Alice Chen".into()),
                 email: Some("alice@example.com".into()),
             }],
+            join_service: None,
+            join_url: None,
             notes: None,
         };
         store
@@ -263,6 +267,8 @@ impl TestFixture {
                 name: Some("Alice Chen".into()),
                 email: Some("alice@example.com".into()),
             }],
+            join_service: None,
+            join_url: None,
             notes: Some("SECRET DIAL-IN 9999".into()),
         };
         let far_event = CalendarEvent {
@@ -273,6 +279,8 @@ impl TestFixture {
             ends_at: "2026-12-24T23:00:00Z".into(),
             calendar_name: "Work".into(),
             attendees: vec![],
+            join_service: None,
+            join_url: None,
             notes: None,
         };
         let ended_event = CalendarEvent {
@@ -283,6 +291,8 @@ impl TestFixture {
             ends_at: "2026-12-24T09:00:00Z".into(),
             calendar_name: "Work".into(),
             attendees: vec![],
+            join_service: None,
+            join_url: None,
             notes: None,
         };
         store

@@ -292,6 +292,40 @@ the web view never names a path to write.
 `objc2-core-services`, `objc2-core-graphics`, `pulldown-cmark` and `unicase` (`Cargo.lock` 479 →
 498 packages; the rest are Linux or Windows only). No npm package.
 
+## Phase 4 decisions
+
+**Spaces.** A Space is a folder of the vault, and the folder is the truth: nothing has to be
+created in the app first. `meetings.space` holds the path relative to the vault, spelled as on disk,
+so Ask Memory and MCP filter in SQL and no host path is ever needed. `storage/spaces.rs` has the only
+path rules: relative, visible names, at most 8 deep, and no symlink at any level, whether it points
+outside or not. A Space that is gone never stops a recording: the meeting goes to the vault folder.
+
+**A file that is not where it was.** Status, duration and audio are stored even when the meeting's
+file cannot be found, because Finder may have just moved its folder. The watcher finds the file by
+its id and follows. The audio is on record as soon as the capture ends, before anything slow, so
+neither a failed transcription nor being ended during quitting loses it.
+
+**Transcribing again.** Recordings remember that Me is on the left and Others on the right
+(`meetings.audio_layout`), so a new transcript keeps them apart. `privacy::check_retranscribe` has no
+override: the audio of a Local-Only meeting never goes to the cloud, whatever the mode is now.
+
+**Speaker bleed.** The gate changes only what speech recognition hears. The recording always has the
+microphone as it was, so a wrong decision can be undone by transcribing again.
+
+**Language.** New installs detect the language. An app that was set up for the cloud before Phase 4
+keeps English, which is what Deepgram assumed until now.
+
+**Join links.** Anyone can send an invitation, so a link in one is not trusted: HTTPS, a fixed list of
+hosts and paths, opened only on a click. It often holds a passcode, so it stays in Rust. The window,
+the calendar cache and MCP get only the name of the service.
+
+**The Audio Inbox** never deletes or changes a file. What was in the folder when it is turned on is
+left alone until the user asks, so turning it on never uploads years of recordings. A file is known by
+the SHA-256 of its bytes, and stays known after its meeting is deleted.
+
+**One import pipeline.** `importer.rs` serves the Import button and the inbox. It can run again for
+the same meeting and never converts or transcribes twice.
+
 ## Vault file format
 
 ```markdown

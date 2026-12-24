@@ -7,12 +7,16 @@ mod copilot;
 mod detect;
 mod export;
 pub mod helper;
+mod importer;
+mod inbox;
 mod insights;
 pub mod llm;
 mod mcp;
 pub mod memory;
 pub mod privacy;
+mod quit;
 mod recipes;
+mod retranscribe;
 pub mod secrets;
 mod session;
 pub mod speakers;
@@ -22,14 +26,17 @@ mod tray;
 mod watcher;
 mod webhooks;
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tokio::sync::Mutex;
 
 use agenda::Agenda;
 use commands::AppState;
-use contracts::{VaultChange, VaultMeetingUpdated, event};
+use contracts::{QUIT_TRANSCRIPT_TIMEOUT_MS, VaultChange, VaultMeetingUpdated, event};
 use helper::{HelperKind, ModelHelper};
 use storage::Store;
 use stt::models::ModelStore;
@@ -99,6 +106,7 @@ pub fn run() {
             app.manage(watcher::VaultWatch::new(
                 Arc::clone(&store),
                 vault_update_handler(app.handle()),
+                vault_signal_handler(app.handle()),
             ));
             app.manage(AppState {
                 store,
@@ -109,10 +117,14 @@ pub fn run() {
                 voice: Arc::new(ModelHelper::new(HelperKind::Voice)),
                 agenda: Agenda::default(),
                 insights: Mutex::new(()),
+                echo_suppression: Arc::new(AtomicBool::new(settings.echo_suppression)),
+                retranscribing: Mutex::new(None),
             });
             app.manage(copilot::CopilotHub::default());
             app.manage(tray::Tray::default());
             app.manage(detect::Detector::default());
+            app.manage(inbox::Inbox);
+            app.manage(quit::QuitGate);
             insights::index_backlog(app.handle());
             agenda::run(app.handle());
             // None of these is needed to take notes, so none of them stops the app starting.
@@ -122,7 +134,10 @@ pub fn run() {
             if let Err(error) = detect::start(app.handle()) {
                 eprintln!("detection: not listening for meetings: {error}");
             }
-            commands::apply_runtime_settings(app.handle(), &settings);
+            if let Err(error) = quit::install(app.handle()) {
+                eprintln!("quit: unsaved notes are not saved on Cmd+Q: {error}");
+            }
+            commands::apply_runtime_settings(app.handle(), None, &settings);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -141,6 +156,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::save_settings,
+            commands::set_echo_suppression,
             commands::secrets_status,
             commands::set_secret,
             commands::list_meetings,
@@ -150,6 +166,16 @@ pub fn run() {
             commands::save_raw_notes,
             commands::search_meetings,
             commands::purge_audio,
+            commands::list_spaces,
+            commands::create_space,
+            commands::rename_space,
+            commands::delete_space,
+            commands::set_space_default_recipe,
+            commands::move_meeting,
+            commands::list_glossary,
+            commands::add_glossary_term,
+            commands::update_glossary_term,
+            commands::delete_glossary_term,
             commands::get_permissions,
             commands::request_permissions,
             commands::open_privacy_settings,
@@ -158,6 +184,9 @@ pub fn run() {
             commands::stop_recording,
             commands::import_audio,
             commands::enhance_notes,
+            retranscribe::retranscribe_meeting,
+            inbox::inbox_status,
+            inbox::import_existing_inbox_files,
             commands::list_models,
             commands::download_model,
             commands::cancel_model_download,
@@ -182,6 +211,7 @@ pub fn run() {
             agenda::request_calendar_permission,
             agenda::upcoming_events,
             agenda::event_brief,
+            agenda::join_meeting,
             mcp::commands::mcp_config,
             mcp::commands::test_mcp_server,
             recipes::commands::list_recipes,
@@ -215,6 +245,8 @@ pub fn run() {
             detect::commands::snooze_meeting_detection,
             export::commands::copy_note,
             export::commands::export_note,
+            watcher::vault_status,
+            quit::quit_flushed,
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start");
@@ -227,6 +259,7 @@ pub fn run() {
         } => {
             show_main_window(app);
         }
+        RunEvent::ExitRequested { code, api, .. } => quit::exit_requested(app, code, &api),
         // Quitting mid-meeting must still finalize the recording file. Then everything that
         // runs in the background stops, listeners before the item that shows them.
         RunEvent::Exit => {
@@ -234,13 +267,15 @@ pub fn run() {
                 let store = state.store.clone();
                 tauri::async_runtime::block_on(async {
                     if let Some(running) = state.session.lock().await.take() {
-                        let _ = running.stop(store).await;
+                        let limit = Duration::from_millis(QUIT_TRANSCRIPT_TIMEOUT_MS);
+                        let _ = running.stop(store, Some(limit)).await;
                     }
                     state.whisper.stop();
                     state.voice.stop();
                 });
             }
             detect::shutdown(app);
+            inbox::shutdown(app);
             if let Some(watch) = app.try_state::<watcher::VaultWatch>() {
                 watch.stop();
             }
@@ -275,5 +310,16 @@ fn vault_update_handler(app: &tauri::AppHandle) -> watcher::OnVaultUpdate {
             );
         }
         let _ = app.emit(event::VAULT_MEETING_UPDATED, update);
+    })
+}
+
+/// Tells the window when the vault folder goes away or comes back, and when its folders change.
+fn vault_signal_handler(app: &tauri::AppHandle) -> watcher::OnVaultSignal {
+    let app = app.clone();
+    Arc::new(move |signal| {
+        let _ = match signal {
+            watcher::VaultSignal::Status(status) => app.emit(event::VAULT_STATUS, status),
+            watcher::VaultSignal::FoldersChanged => app.emit(event::SPACES_CHANGED, ()),
+        };
     })
 }

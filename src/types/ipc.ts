@@ -35,6 +35,10 @@ export interface Meeting {
    * (the UI disables sending), and hidden from MCP clients unless Settings allows it.
    */
   local_only: boolean;
+  /** Its Space: a folder relative to the vault, such as "Clients/Acme". "" for the vault itself. */
+  space: string;
+  /** "me_others" for a recording, where the two sides are kept apart; "mixed" for an import. */
+  audio_layout: "mixed" | "me_others";
 }
 
 export interface TranscriptSegment {
@@ -73,7 +77,14 @@ export interface MeetingDetail {
   /** Who each speaker_label is, where known. The transcript keeps its own labels. */
   speakers: MeetingSpeaker[];
   attendees: Attendee[];
+  /**
+   * One entry per line of `enhanced_notes`: "user" keeps the user's own words, "ai" was added from
+   * the transcript, "neutral" is a heading, blank line or divider. Empty when that is not known.
+   */
+  enhanced_origins: LineOrigin[];
 }
+
+export type LineOrigin = "user" | "ai" | "neutral";
 
 export interface SearchHit {
   meeting_id: string;
@@ -115,7 +126,62 @@ export interface Settings {
   meeting_detection_enabled: boolean;
   /** Start and stop from any app. `null`, the default, registers nothing. */
   global_hotkey: HotkeyPreset | null;
+  /** Settings → Transcription. A key of STT_LANGUAGE_LABELS; `null` detects the language. */
+  stt_language: SttLanguage | null;
+  /** "Speaker-bleed suppression (no headphones)". Off by default. Never changes the recording. */
+  echo_suppression: boolean;
+  /** Settings → General. What "Copy Disclosure Notice" copies. Blank restores the default. */
+  disclosure_notice: string;
+  /** Settings → General. Imports new audio files from `inbox_path` by itself. Off by default. */
+  inbox_enabled: boolean;
+  /** Must lie outside the vault. A folder that is gone for a while is accepted. */
+  inbox_path: string | null;
+  /** The Space inbox meetings go to. "" for the vault folder itself. */
+  inbox_space: string;
+  /** Makes every inbox meeting Local-Only. Off follows `privacy_mode`. */
+  inbox_local_only: boolean;
+  /** Files are never deleted: they stay, or move to "Imported" inside the inbox folder. */
+  inbox_after_import: "leave" | "move_to_imported";
 }
+
+export const DISCLOSURE_NOTICE_MAX_CHARS = 500;
+
+export type SttLanguage = keyof typeof STT_LANGUAGE_LABELS;
+/** The languages on offer. Both Deepgram and Whisper know each of them. */
+export const STT_LANGUAGE_LABELS = {
+  en: "English",
+  es: "Spanish",
+  fr: "French",
+  de: "German",
+  it: "Italian",
+  pt: "Portuguese",
+  nl: "Dutch",
+  sv: "Swedish",
+  da: "Danish",
+  no: "Norwegian",
+  fi: "Finnish",
+  pl: "Polish",
+  cs: "Czech",
+  sk: "Slovak",
+  hu: "Hungarian",
+  ro: "Romanian",
+  bg: "Bulgarian",
+  el: "Greek",
+  uk: "Ukrainian",
+  ru: "Russian",
+  tr: "Turkish",
+  ar: "Arabic",
+  he: "Hebrew",
+  hi: "Hindi",
+  bn: "Bengali",
+  ta: "Tamil",
+  id: "Indonesian",
+  vi: "Vietnamese",
+  th: "Thai",
+  zh: "Chinese",
+  ja: "Japanese",
+  ko: "Korean",
+} as const;
 
 /** Letter keys with modifiers only: no Accessibility permission is ever needed. */
 export type HotkeyPreset = "ctrl_option_r" | "ctrl_option_cmd_r" | "option_shift_cmd_r";
@@ -312,7 +378,14 @@ export interface CalendarEvent {
   ends_at: string;
   calendar_name: string;
   attendees: Attendee[];
+  /**
+   * The call this event links to, when there is a link the app trusts. Offer "Join & Record". The
+   * link itself stays in the backend, because it often holds a passcode: use `joinMeeting`.
+   */
+  join_service: JoinService | null;
 }
+
+export type JoinService = "zoom" | "google_meet" | "teams" | "webex";
 
 export interface PastMeeting {
   meeting_id: string;
@@ -588,6 +661,74 @@ export type NoteSource =
 /** `rich`: HTML and plain text without citations. `markdown`: as saved, with citations. */
 export type CopyFormat = "rich" | "markdown";
 
+// -------------------------------------------------------------- Phase 4
+
+/** A folder of the vault that holds meetings. */
+export interface Space {
+  /** Relative to the vault, such as "Clients/Acme". Never empty. */
+  path: string;
+  /** The last part of `path`. */
+  name: string;
+  /** Meetings directly in this folder. */
+  meetings: number;
+  /** Preselect this one in Recipes for the Space's meetings. */
+  default_recipe_id: string | null;
+}
+
+export const GLOSSARY_MAX_TERMS = 200;
+export const GLOSSARY_TERM_MAX_CHARS = 60;
+export const GLOSSARY_HINT_MAX_CHARS = 120;
+
+export interface GlossaryDraft {
+  term: string;
+  /** What it means or how it sounds. For language models only. */
+  hint: string | null;
+}
+
+export interface GlossaryTerm extends GlossaryDraft {
+  id: string;
+  created_at: string;
+}
+
+export interface RetranscribeOptions {
+  engine:
+    | { kind: "cloud"; model: string }
+    | { kind: "local"; model: Exclude<ModelId, "voice_embedding"> };
+  /** `null` detects the language. */
+  language: SttLanguage | null;
+}
+
+export interface InboxStatus {
+  /** "waiting": files wait for a recording to end, a key or a model; `message` says which. */
+  state: "off" | "watching" | "importing" | "waiting" | "folder_missing";
+  /** Files that are ready and not imported yet. */
+  waiting: number;
+  /** Files that were there when the inbox was turned on. Left alone until the user asks. */
+  existing: number;
+  message: string | null;
+  /** Newest first, at most 10. */
+  recent: InboxImport[];
+}
+
+export interface InboxImport {
+  file_name: string;
+  /** Null once its meeting was deleted, or when the file could not be read as audio. */
+  meeting_id: string | null;
+  state: "importing" | "imported" | "failed";
+  error: string | null;
+  created_at: string;
+}
+
+export interface VaultStatus {
+  /** "missing": the folder is gone, for example on a disk not connected. It is looked for again. */
+  state: "unset" | "watching" | "missing";
+}
+
+/** Save what is unsaved, then call `quitFlushed` with the token, even when saving failed. */
+export interface QuitFlush {
+  token: number;
+}
+
 export function isAppError(value: unknown): value is AppError {
   return (
     typeof value === "object" &&
@@ -600,6 +741,9 @@ export function isAppError(value: unknown): value is AppError {
 export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  /** The quick switch beside a recording. Works at once. Resolves with the saved settings. */
+  setEchoSuppression: (enabled: boolean) =>
+    invoke<Settings>("set_echo_suppression", { enabled }),
   secretsStatus: () => invoke<SecretsStatus>("secrets_status"),
   /** Pass null to remove the key. */
   setSecret: (id: SecretId, value: string | null) =>
@@ -622,19 +766,51 @@ export const api = {
   ) => invoke<void>("save_raw_notes", { id, rawNotes, anchors, baseRawNotes }),
   searchMeetings: (query: string, limit = 50) =>
     invoke<SearchHit[]>("search_meetings", { query, limit }),
+  /** Rejects with "busy" while the meeting is being transcribed again. */
   purgeAudio: (id: string) => invoke<Meeting>("purge_audio", { id }),
+
+  listSpaces: () => invoke<Space[]>("list_spaces"),
+  /** `path` relative to the vault. Creates the folder, and any above it. */
+  createSpace: (path: string) => invoke<Space>("create_space", { path }),
+  /** `name` replaces the last part of `path`. The meetings in it move along. */
+  renameSpace: (path: string, name: string) => invoke<Space>("rename_space", { path, name }),
+  /** Only an empty folder. Rejects with "busy" when anything is in it. */
+  deleteSpace: (path: string) => invoke<void>("delete_space", { path }),
+  setSpaceDefaultRecipe: (path: string, recipeId: string | null) =>
+    invoke<Space>("set_space_default_recipe", { path, recipeId }),
+  /** `space`: "" for the vault folder itself. */
+  moveMeeting: (id: string, space: string) => invoke<Meeting>("move_meeting", { id, space }),
+
+  listGlossary: () => invoke<GlossaryTerm[]>("list_glossary"),
+  addGlossaryTerm: (draft: GlossaryDraft) => invoke<GlossaryTerm>("add_glossary_term", { draft }),
+  updateGlossaryTerm: (id: string, draft: GlossaryDraft) =>
+    invoke<GlossaryTerm>("update_glossary_term", { id, draft }),
+  deleteGlossaryTerm: (id: string) => invoke<void>("delete_glossary_term", { id }),
 
   getPermissions: () => invoke<PermissionReport>("get_permissions"),
   requestPermissions: () => invoke<PermissionReport>("request_permissions"),
   openPrivacySettings: (pane: PrivacyPane) => invoke<void>("open_privacy_settings", { pane }),
   recordingState: () => invoke<RecordingState>("recording_state"),
   /** With an event, the title and attendees come from the calendar. */
-  startRecording: (title: string | null = null, eventId: string | null = null) =>
-    invoke<Meeting>("start_recording", { title, eventId }),
+  startRecording: (
+    title: string | null = null,
+    eventId: string | null = null,
+    space: string | null = null,
+  ) => invoke<Meeting>("start_recording", { title, eventId, space }),
   stopRecording: () => invoke<Meeting>("stop_recording"),
 
   /** Resolves once the meeting exists; `import-progress` events report the rest. */
-  importAudio: (path: string) => invoke<Meeting>("import_audio", { path }),
+  importAudio: (path: string, space: string | null = null) =>
+    invoke<Meeting>("import_audio", { path, space }),
+  /**
+   * Transcribes the stored audio again and puts the new transcript in place of the old one. Notes
+   * stay. Resolves when done; `import-progress` events report the rest. Rejects with
+   * "privacy_locked" for a Local-Only meeting and a cloud engine: offer no override.
+   */
+  retranscribeMeeting: (id: string, options: RetranscribeOptions) =>
+    invoke<MeetingDetail>("retranscribe_meeting", { id, options }),
+  inboxStatus: () => invoke<InboxStatus>("inbox_status"),
+  importExistingInboxFiles: () => invoke<InboxStatus>("import_existing_inbox_files"),
   /** Rejects with "cloud_blocked" in Local-Only mode unless the model is local. */
   enhanceNotes: (id: string, allowCloud = false) =>
     invoke<MeetingDetail>("enhance_notes", { id, allowCloud }),
@@ -645,9 +821,16 @@ export const api = {
   cancelModelDownload: (id: ModelId) => invoke<void>("cancel_model_download", { id }),
   deleteModel: (id: ModelId) => invoke<ModelInfo[]>("delete_model", { id }),
 
-  /** Rejects with "cloud_blocked" like `enhanceNotes`. */
-  askMemory: (question: string, history: ChatTurn[], allowCloud = false) =>
-    invoke<MemoryAnswer>("ask_memory", { question, history, allowCloud }),
+  /**
+   * `space`: null asks every meeting, "" those in the vault folder itself, and a path that Space
+   * and the ones below it. Rejects with "cloud_blocked" like `enhanceNotes`.
+   */
+  askMemory: (
+    question: string,
+    history: ChatTurn[],
+    allowCloud = false,
+    space: string | null = null,
+  ) => invoke<MemoryAnswer>("ask_memory", { question, history, allowCloud, space }),
   memoryStatus: () => invoke<MemoryStatus>("memory_status"),
   /** Embeds anything waiting, for example after choosing an embedding model. */
   updateMemory: () => invoke<MemoryStatus>("update_memory"),
@@ -681,6 +864,8 @@ export const api = {
   /** The next 24 hours. Rejects with "calendar_denied" without access. */
   upcomingEvents: () => invoke<CalendarEvent[]>("upcoming_events"),
   eventBrief: (eventId: string) => invoke<MeetingBrief>("event_brief", { eventId }),
+  /** Opens the event's call. Start the recording first: the call's window takes the focus. */
+  joinMeeting: (eventId: string) => invoke<void>("join_meeting", { eventId }),
 
   mcpConfig: () => invoke<McpConfig>("mcp_config"),
   /** Starts the real server and lists its tools. Failure is in the result, not thrown. */
@@ -750,6 +935,9 @@ export const api = {
   /** Opens the Save panel. Resolves with the file name, or null when cancelled. */
   exportNote: (meetingId: string, source: NoteSource) =>
     invoke<string | null>("export_note", { meetingId, source }),
+
+  vaultStatus: () => invoke<VaultStatus>("vault_status"),
+  quitFlushed: (token: number) => invoke<void>("quit_flushed", { token }),
 };
 
 interface EventPayloads {
@@ -773,6 +961,13 @@ interface EventPayloads {
   "meeting-detection-cleared": DetectionCleared;
   "vault-meeting-updated": VaultMeetingUpdated;
   "recording-changed-outside": OutsideRecording;
+  "vault-status": VaultStatus;
+  "flush-before-quit": QuitFlush;
+  "inbox-status": InboxStatus;
+  /** The Audio Inbox made a meeting. Add it to the list; never open it. */
+  "meeting-added": Meeting;
+  /** The vault's folders, or what is in them, changed outside the window. */
+  "spaces-changed": null;
 }
 
 export function on<Name extends keyof EventPayloads>(

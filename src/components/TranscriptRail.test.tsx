@@ -109,6 +109,7 @@ describe("citations", () => {
     anchors: [],
     speakers: [],
     attendees: [],
+    enhanced_origins: [],
   });
 
   it("does not play anything when the meeting is gone", async () => {
@@ -146,6 +147,7 @@ describe("upcoming meeting in the status bar", () => {
         ends_at: "2026-01-05T09:30:00Z",
         calendar_name: "Work",
         attendees: [],
+        join_service: null,
       },
       past_meetings: [],
       open_commitments: [],

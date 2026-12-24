@@ -4,7 +4,9 @@
 
 use reqwest::Url;
 
-use crate::contracts::{AppError, AppResult, EmbeddingProviderKind, LlmProviderKind, PrivacyMode};
+use crate::contracts::{
+    AppError, AppResult, EmbeddingProviderKind, LlmProviderKind, PrivacyMode, RetranscribeEngine,
+};
 
 // Defaults match `llm/client.rs`.
 const DEFAULT_ANTHROPIC_BASE: &str = "https://api.anthropic.com";
@@ -27,6 +29,23 @@ pub fn check_cloud_stt(mode: PrivacyMode) -> AppResult<()> {
         PrivacyMode::LocalOnly => Err(AppError::CloudBlocked(
             "Cloud transcription is blocked in Local-Only mode. Download a local Whisper model in Settings or switch privacy mode to Cloud Fast.".into(),
         )),
+    }
+}
+
+/// Transcribing a stored recording again. A Local-Only meeting's audio never goes to the cloud,
+/// whatever the app is set to now: `PrivacyLocked`, with no override. In Local-Only mode another
+/// meeting gets the same `CloudBlocked` as a new recording.
+pub fn check_retranscribe(
+    mode: PrivacyMode,
+    meeting_local_only: bool,
+    engine: &RetranscribeEngine,
+) -> AppResult<()> {
+    match engine {
+        RetranscribeEngine::Local { .. } => Ok(()),
+        RetranscribeEngine::Cloud { .. } if meeting_local_only => Err(AppError::PrivacyLocked(
+            "This meeting was recorded in Local-Only mode, so its audio never leaves this Mac. Choose a local model.".into(),
+        )),
+        RetranscribeEngine::Cloud { .. } => check_cloud_stt(mode),
     }
 }
 
@@ -214,6 +233,30 @@ mod tests {
     use std::io::{Read, Write};
 
     use super::*;
+
+    #[test]
+    fn a_local_only_recording_is_never_transcribed_in_the_cloud_again() {
+        let cloud = RetranscribeEngine::Cloud {
+            model: "nova-3".into(),
+        };
+        let local = RetranscribeEngine::Local {
+            model: crate::contracts::ModelId::WhisperBase,
+        };
+        for mode in [PrivacyMode::CloudFast, PrivacyMode::LocalOnly] {
+            assert!(matches!(
+                check_retranscribe(mode, true, &cloud),
+                Err(AppError::PrivacyLocked(_))
+            ));
+            for local_only in [true, false] {
+                assert!(check_retranscribe(mode, local_only, &local).is_ok());
+            }
+        }
+        assert!(check_retranscribe(PrivacyMode::CloudFast, false, &cloud).is_ok());
+        assert!(matches!(
+            check_retranscribe(PrivacyMode::LocalOnly, false, &cloud),
+            Err(AppError::CloudBlocked(_))
+        ));
+    }
 
     #[test]
     fn webhook_urls_need_https_unless_they_stay_on_this_mac() {

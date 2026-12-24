@@ -9,8 +9,8 @@ pub mod commands;
 
 use crate::{
     contracts::{
-        AppError, AppResult, BUILT_IN_RECIPE_PREFIX, MeetingDetail, RECIPE_INSTRUCTIONS_MAX_CHARS,
-        RECIPE_NAME_MAX_CHARS, Recipe, RecipeDraft, RecipeFormat,
+        AppError, AppResult, BUILT_IN_RECIPE_PREFIX, GlossaryTerm, MeetingDetail,
+        RECIPE_INSTRUCTIONS_MAX_CHARS, RECIPE_NAME_MAX_CHARS, Recipe, RecipeDraft, RecipeFormat,
     },
     llm::{self, Prompt},
 };
@@ -149,8 +149,12 @@ fn has_disallowed_control_chars(text: &str) -> bool {
 }
 
 /// Builds the grounded prompt for running a recipe over one meeting.
-pub fn build_prompt(recipe: &Recipe, detail: &MeetingDetail) -> AppResult<Prompt> {
-    let grounding = llm::grounding(detail)?;
+pub fn build_prompt(
+    recipe: &Recipe,
+    detail: &MeetingDetail,
+    glossary: &[GlossaryTerm],
+) -> AppResult<Prompt> {
+    let grounding = llm::grounding(detail, glossary)?;
 
     let format_rule = match recipe.output_format {
         RecipeFormat::Markdown => {
@@ -290,6 +294,8 @@ mod tests {
                 status: MeetingStatus::Ready,
                 vault_path: "/tmp/m-1.md".into(),
                 local_only: false,
+                space: String::new(),
+                audio_layout: Default::default(),
             },
             raw_notes: "- budget approved".into(),
             enhanced_notes: None,
@@ -306,6 +312,7 @@ mod tests {
             anchors: Vec::new(),
             speakers: Vec::new(),
             attendees: Vec::new(),
+            enhanced_origins: Vec::new(),
         }
     }
 
@@ -432,7 +439,7 @@ mod tests {
     fn build_prompt_includes_grounding_rules_data_boundary_and_format() {
         let detail = sample_detail(60_000);
         let recipe = find_built_in(BUILT_IN_CRM_CALL_LOG_ID).unwrap();
-        let prompt = build_prompt(&recipe, &detail).unwrap();
+        let prompt = build_prompt(&recipe, &detail, &[]).unwrap();
 
         let sys_lower = prompt.system.to_lowercase();
         assert!(sys_lower.contains("zero invented"));

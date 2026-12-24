@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::contracts::{AppError, AppResult, MeetingDetail, TranscriptSegment};
+use crate::contracts::{AppError, AppResult, GlossaryTerm, MeetingDetail, TranscriptSegment};
 
 use super::Prompt;
 
@@ -35,15 +35,15 @@ pub(crate) fn final_segments(detail: &MeetingDetail) -> Vec<&TranscriptSegment> 
     segments
 }
 
-pub(crate) fn build_prompt(detail: &MeetingDetail) -> AppResult<Prompt> {
+pub(crate) fn build_prompt(detail: &MeetingDetail, glossary: &[GlossaryTerm]) -> AppResult<Prompt> {
     Ok(Prompt {
         system: SYSTEM_PROMPT.to_owned(),
-        user: grounding(detail)?,
+        user: grounding(detail, glossary)?,
     })
 }
 
 /// Meeting context, raw notes with their anchor times, and the transcript.
-pub(crate) fn grounding(detail: &MeetingDetail) -> AppResult<String> {
+pub(crate) fn grounding(detail: &MeetingDetail, _glossary: &[GlossaryTerm]) -> AppResult<String> {
     let segments = final_segments(detail);
     if segments.is_empty() {
         return Err(AppError::InvalidInput(
@@ -121,6 +121,8 @@ mod tests {
             status: MeetingStatus::Ready,
             vault_path: "/tmp/m-1.md".into(),
             local_only: false,
+            space: String::new(),
+            audio_layout: Default::default(),
         }
     }
 
@@ -168,9 +170,10 @@ mod tests {
             anchors: vec![],
             speakers: Vec::new(),
             attendees: Vec::new(),
+            enhanced_origins: Vec::new(),
         };
         assert!(matches!(
-            build_prompt(&empty),
+            build_prompt(&empty, &[]),
             Err(AppError::InvalidInput(_))
         ));
 
@@ -182,7 +185,7 @@ mod tests {
             ..empty
         };
         assert!(matches!(
-            build_prompt(&interim_only),
+            build_prompt(&interim_only, &[]),
             Err(AppError::InvalidInput(_))
         ));
     }
@@ -221,9 +224,10 @@ mod tests {
             ],
             speakers: Vec::new(),
             attendees: Vec::new(),
+            enhanced_origins: Vec::new(),
         };
 
-        let prompt = build_prompt(&detail).unwrap();
+        let prompt = build_prompt(&detail, &[]).unwrap();
 
         // System prompt grounding rules.
         let sys_lower = prompt.system.to_lowercase();
@@ -260,9 +264,10 @@ mod tests {
             anchors: vec![],
             speakers: Vec::new(),
             attendees: Vec::new(),
+            enhanced_origins: Vec::new(),
         };
 
-        let prompt = build_prompt(&detail).unwrap();
+        let prompt = build_prompt(&detail, &[]).unwrap();
         assert!(prompt.user.contains("(none)"));
         assert!(prompt.user.contains("[00:00] Me: Kickoff done."));
     }

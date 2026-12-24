@@ -9,8 +9,8 @@ use tempfile::TempDir;
 use super::*;
 use crate::contracts::{
     AnchorDraft, AppError, AudioRetention, CalendarEvent, EmbeddingProviderKind, HotkeyPreset,
-    LlmProviderKind, MeetingStatus, ModelId, PrivacyMode, SearchHit, SearchSource, SegmentDraft,
-    Settings, SpeakerMatchState, Track, VoiceStrictness,
+    InboxAfterImport, LlmProviderKind, MeetingStatus, ModelId, PrivacyMode, SearchHit,
+    SearchSource, SegmentDraft, Settings, SpeakerMatchState, Track, VoiceStrictness,
 };
 
 struct TestEnv {
@@ -88,7 +88,7 @@ fn migration_fresh_repeated_and_newer_version_rejected() {
         let store = Store::open_with_trasher(&db_path, &audio_dir, Box::new(|_| Ok(()))).unwrap();
         let conn = store.lock_conn();
         let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let journal: String = conn.pragma_query_one(None, "journal_mode").unwrap();
         assert_eq!(journal.to_ascii_lowercase(), "wal");
         let fk: i64 = conn.pragma_query_one(None, "foreign_keys").unwrap();
@@ -102,7 +102,7 @@ fn migration_fresh_repeated_and_newer_version_rejected() {
         let store = Store::open_with_trasher(&db_path, &audio_dir, Box::new(|_| Ok(()))).unwrap();
         let conn = store.lock_conn();
         let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
     }
 
     // Database newer than app version is rejected, never downgraded.
@@ -145,7 +145,7 @@ fn phase_1_database_upgrades_without_losing_anything() {
     assert_eq!(settings.privacy_mode, PrivacyMode::CloudFast);
     let conn = store.lock_conn();
     let version: i64 = conn.pragma_query_one(None, "user_version").unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     assert_eq!(super::db::list_segments(&conn, "m1").unwrap().len(), 1);
 
     // The new search index follows its table, and a meeting takes its rows with it.
@@ -268,6 +268,19 @@ fn settings_round_trip_defaults_and_unknown_keys() {
         keep_running_in_tray: true,
         meeting_detection_enabled: false,
         global_hotkey: Some(HotkeyPreset::CtrlOptionCmdR),
+        stt_language: Some("de".into()),
+        echo_suppression: true,
+        disclosure_notice: "I take notes with an app.".into(),
+        inbox_enabled: true,
+        inbox_path: Some(
+            env.vault_dir
+                .with_file_name("memos")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        inbox_space: "Voice/Memos".into(),
+        inbox_local_only: true,
+        inbox_after_import: InboxAfterImport::MoveToImported,
     };
     let saved = env.store.save_settings(&updated).unwrap();
     assert_eq!(saved, updated);
@@ -1177,6 +1190,8 @@ fn calendar_cache_round_trips_without_event_notes() {
             name: Some("Ana".into()),
             email: Some("ana@example.com".into()),
         }],
+        join_service: None,
+        join_url: None,
         notes: Some("Dial-in PIN 4242".into()),
     };
     env.store

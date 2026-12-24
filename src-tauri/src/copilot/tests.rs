@@ -121,6 +121,8 @@ impl TestEnv {
                         email: Some((*email).to_owned()),
                     })
                     .collect(),
+                join_service: None,
+                join_url: None,
                 notes: None,
             };
             self.store.link_event(&meeting.id, &event).unwrap();
@@ -636,6 +638,8 @@ fn prepare_agenda_claims_event_agenda_or_seeds_from_notes() {
         ends_at: "2026-12-24T10:30:00Z".into(),
         calendar_name: "Work".into(),
         attendees: Vec::new(),
+        join_service: None,
+        join_url: None,
         notes: Some("- Review roadmap\n- Confirm launch date".into()),
     };
 

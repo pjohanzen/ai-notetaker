@@ -43,6 +43,15 @@ const DEFAULT_SETTINGS: Settings = {
   keep_running_in_tray: false,
   meeting_detection_enabled: true,
   global_hotkey: null,
+  stt_language: null,
+  echo_suppression: false,
+  disclosure_notice:
+    "I'm using a local AI note taker for this call. Let me know if you'd prefer I turn it off.",
+  inbox_enabled: false,
+  inbox_path: null,
+  inbox_space: "",
+  inbox_local_only: false,
+  inbox_after_import: "leave",
 };
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [

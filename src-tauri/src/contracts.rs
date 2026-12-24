@@ -7,7 +7,13 @@
 //! - Calendar times are RFC 3339 UTC strings.
 //! - Citations are `[MM:SS]`. Minutes are not capped at 59, so 1h15m30s is `[75:30]`.
 
-use std::{fmt, future::Future, path::PathBuf, pin::Pin};
+use std::{
+    fmt,
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -136,6 +142,21 @@ pub struct Meeting {
     /// Recorded or imported in Local-Only mode. Fixed when the meeting is created; such a
     /// meeting is never sent to a webhook and is hidden from MCP clients unless allowed.
     pub local_only: bool,
+    /// The Space it belongs to: the folder of its file, relative to the vault, with `/` between
+    /// parts. Empty for a meeting in the vault folder itself.
+    pub space: String,
+    pub audio_layout: AudioLayout,
+}
+
+/// What a meeting's audio file holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioLayout {
+    /// An imported file: everyone together.
+    #[default]
+    Mixed,
+    /// A recording: `Me` on the left, `Others` on the right.
+    MeOthers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +200,21 @@ pub struct MeetingDetail {
     /// Who each `speaker_label` is, where known. The transcript keeps its own labels.
     pub speakers: Vec<MeetingSpeaker>,
     pub attendees: Vec<Attendee>,
+    /// One entry per line of `enhanced_notes` (as `str::lines` splits them): who wrote it. Empty
+    /// when that is not known, as for notes enhanced before this was recorded.
+    pub enhanced_origins: Vec<LineOrigin>,
+}
+
+/// Who a line of the enhanced notes comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineOrigin {
+    /// Keeps the user's own words from their raw notes.
+    User,
+    /// Added by the language model from the transcript.
+    Ai,
+    /// A heading, a blank line or a divider.
+    Neutral,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,10 +319,57 @@ pub struct Settings {
     /// Starts and stops a recording from any app. `None`, the default, registers nothing.
     #[serde(default)]
     pub global_hotkey: Option<HotkeyPreset>,
+    /// A code from [`STT_LANGUAGES`]. `None` detects the language.
+    #[serde(default)]
+    pub stt_language: Option<String>,
+    /// Keeps the Mac's speakers, heard by the microphone, out of the `Me` transcript. For calls
+    /// without headphones. Never changes the recording. Off by default.
+    #[serde(default)]
+    pub echo_suppression: bool,
+    /// What "Copy Disclosure Notice" copies.
+    #[serde(default = "default_disclosure_notice")]
+    pub disclosure_notice: String,
+    /// Imports new audio files from `inbox_path` by itself. Off by default.
+    #[serde(default)]
+    pub inbox_enabled: bool,
+    #[serde(default)]
+    pub inbox_path: Option<String>,
+    /// The Space inbox meetings go to. Empty for the vault folder itself.
+    #[serde(default)]
+    pub inbox_space: String,
+    /// Makes every inbox meeting Local-Only. Off follows the app's privacy mode.
+    #[serde(default)]
+    pub inbox_local_only: bool,
+    #[serde(default)]
+    pub inbox_after_import: InboxAfterImport,
 }
 
 fn default_on() -> bool {
     true
+}
+
+fn default_disclosure_notice() -> String {
+    DEFAULT_DISCLOSURE_NOTICE.to_owned()
+}
+
+pub const DEFAULT_DISCLOSURE_NOTICE: &str =
+    "I'm using a local AI note taker for this call. Let me know if you'd prefer I turn it off.";
+pub const DISCLOSURE_NOTICE_MAX_CHARS: usize = 500;
+
+/// The languages on offer, by ISO 639-1 code. Both Deepgram Nova-3 and Whisper know each of them.
+pub const STT_LANGUAGES: [&str; 32] = [
+    "en", "es", "fr", "de", "it", "pt", "nl", "sv", "da", "no", "fi", "pl", "cs", "sk", "hu", "ro",
+    "bg", "el", "uk", "ru", "tr", "ar", "he", "hi", "bn", "ta", "id", "vi", "th", "zh", "ja", "ko",
+];
+
+/// What happens to a file in the Audio Inbox once it is imported. It is never deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxAfterImport {
+    #[default]
+    Leave,
+    /// Into `Imported/` beside it, under a free name.
+    MoveToImported,
 }
 
 impl Settings {
@@ -318,6 +401,14 @@ impl Default for Settings {
             keep_running_in_tray: false,
             meeting_detection_enabled: true,
             global_hotkey: None,
+            stt_language: None,
+            echo_suppression: false,
+            disclosure_notice: default_disclosure_notice(),
+            inbox_enabled: false,
+            inbox_path: None,
+            inbox_space: String::new(),
+            inbox_local_only: false,
+            inbox_after_import: InboxAfterImport::Leave,
         }
     }
 }
@@ -382,6 +473,9 @@ pub struct AudioFrame {
 pub struct CaptureConfig {
     /// Where to write the stereo AAC `.m4a`: left is `Me`, right is `Others`.
     pub recording_path: PathBuf,
+    /// The speaker-bleed gate, read while recording so it can be switched mid-call. It changes
+    /// only the `mic_frames`, never the recording or the level meter.
+    pub echo_suppression: Arc<AtomicBool>,
 }
 
 /// Where capture delivers its output. Nothing here may block the audio path: use
@@ -428,6 +522,17 @@ pub struct SttStreamRequest {
     pub track: Track,
     /// Separate the voices on this track. On for `Others`, off for `Me`.
     pub diarize: bool,
+    pub hints: SttHints,
+}
+
+/// What helps speech recognition, for any provider. Glossary terms may only go where the audio
+/// itself may go.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SttHints {
+    /// A code from [`STT_LANGUAGES`]. `None` detects the language.
+    pub language: Option<String>,
+    /// Glossary terms, most important first. Each provider takes as many as it safely can.
+    pub terms: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -436,6 +541,12 @@ pub struct SttBatchRequest {
     pub api_key: Option<ApiKey>,
     pub model: String,
     pub audio_path: PathBuf,
+    pub hints: SttHints,
+    /// `MeOthers` keeps the two tracks of a recording apart; `Mixed` puts all speech on `Others`.
+    pub layout: AudioLayout,
+    /// With `MeOthers`, for a provider that reads the audio itself: run the speaker-bleed gate
+    /// over the two channels first.
+    pub echo_suppression: bool,
 }
 
 /// Speech-to-text, whoever provides it: Deepgram, or whisper.cpp on this Mac.
@@ -449,7 +560,8 @@ pub trait SttProvider: Send + Sync {
         events: mpsc::Sender<SttEvent>,
     ) -> BoxFuture<'a, AppResult<()>>;
 
-    /// Transcribe a finished file. Every segment returned is final, on track `Others`.
+    /// Transcribe a finished file. Every segment returned is final, ordered by `start_ms`, and on
+    /// track `Others` unless the request's `layout` is `MeOthers`.
     fn transcribe_file<'a>(
         &'a self,
         request: SttBatchRequest,
@@ -744,10 +856,26 @@ pub struct CalendarEvent {
     pub calendar_name: String,
     /// Everyone invited except the user.
     pub attendees: Vec<Attendee>,
-    /// The event's own notes, used only to seed the co-pilot agenda. Never sent to the UI,
-    /// never stored, never served over MCP: they often hold dial-in codes.
+    /// The service of `join_url`, so the UI can offer "Join & Record".
+    #[serde(default)]
+    pub join_service: Option<JoinService>,
+    /// The checked `https://` address that joins the call. Opened from Rust only. Never sent to
+    /// the UI, never stored, never served over MCP: it often holds a passcode.
+    #[serde(skip)]
+    pub join_url: Option<String>,
+    /// The event's own notes, used only to seed the co-pilot agenda and to find `join_url`. Never
+    /// sent to the UI, never stored, never served over MCP: they often hold dial-in codes.
     #[serde(skip)]
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinService {
+    Zoom,
+    GoogleMeet,
+    Teams,
+    Webex,
 }
 
 /// The next day of events as the app last read them. The MCP server reads this instead of
@@ -1211,6 +1339,25 @@ pub enum VaultChange {
     Missing,
 }
 
+/// How often the vault folder is checked, and looked for again while it is gone.
+pub const VAULT_CHECK_MS: u64 = 12_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultState {
+    /// No vault folder is chosen.
+    Unset,
+    Watching,
+    /// The folder is gone, for example on a disk that is not connected. It is looked for again by
+    /// itself. Nothing was deleted from the app.
+    Missing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct VaultStatus {
+    pub state: VaultState,
+}
+
 /// A meeting file was changed by another app and the index has taken it in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VaultMeetingUpdated {
@@ -1245,6 +1392,144 @@ pub enum CopyFormat {
     Rich,
     /// The Markdown as saved, citations included, as plain text.
     Markdown,
+}
+
+// ------------------------------------------------------------------- spaces
+
+/// A folder of the vault that holds meetings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Space {
+    /// Relative to the vault, with `/` between parts, for example `Clients/Acme`.
+    pub path: String,
+    /// The last part of `path`.
+    pub name: String,
+    /// Meetings directly in this folder.
+    pub meetings: u32,
+    /// Preselected in Recipes for this Space's meetings. `None` when unset, or when that recipe
+    /// was deleted.
+    pub default_recipe_id: Option<String>,
+}
+
+/// Parts a Space's path may have. A meeting file deeper in the vault is not followed.
+pub const SPACE_MAX_DEPTH: usize = 8;
+
+/// How a new meeting differs from what Settings say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewMeeting {
+    /// `None` or a folder that is gone puts it in the vault folder itself.
+    pub space: Option<String>,
+    /// Makes it Local-Only even in Cloud Fast. It can never make it less private.
+    pub local_only: bool,
+    pub audio_layout: AudioLayout,
+}
+
+// ----------------------------------------------------------------- glossary
+
+pub const GLOSSARY_MAX_TERMS: usize = 200;
+pub const GLOSSARY_TERM_MAX_CHARS: usize = 60;
+pub const GLOSSARY_HINT_MAX_CHARS: usize = 120;
+
+/// A name, product or acronym that speech recognition and language models should know.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GlossaryTerm {
+    pub id: String,
+    pub term: String,
+    /// What it means or how it sounds. For language models only.
+    pub hint: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GlossaryDraft {
+    pub term: String,
+    pub hint: Option<String>,
+}
+
+// ----------------------------------------------------------- transcribe again
+
+/// How to transcribe a meeting's stored audio again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetranscribeOptions {
+    pub engine: RetranscribeEngine,
+    /// A code from [`STT_LANGUAGES`]. `None` detects the language.
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RetranscribeEngine {
+    /// Deepgram. Never for a Local-Only meeting.
+    Cloud { model: String },
+    /// A downloaded Whisper model.
+    Local { model: ModelId },
+}
+
+// -------------------------------------------------------------- audio inbox
+
+/// A file must stay the same this long before it is imported.
+pub const INBOX_STABLE_MS: u64 = 4_000;
+/// How often a missing inbox folder is looked for again.
+pub const INBOX_RETRY_MS: u64 = 15_000;
+/// The folder imported files move to, inside the inbox folder.
+pub const INBOX_IMPORTED_DIR: &str = "Imported";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxState {
+    /// Turned off in Settings, or no folder chosen.
+    Off,
+    Watching,
+    Importing,
+    /// Files wait: for a recording to end, a key, or a local model. `message` says which.
+    Waiting,
+    /// The folder is gone. It is looked for again by itself.
+    FolderMissing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InboxStatus {
+    pub state: InboxState,
+    /// Files that are ready and not imported yet.
+    pub waiting: u32,
+    /// Files that were in the folder when the inbox was turned on. They are left alone until
+    /// `import_existing_inbox_files`, so that turning it on never uploads a whole folder.
+    pub existing: u32,
+    pub message: Option<String>,
+    /// The latest imports, newest first, at most 10.
+    pub recent: Vec<InboxImport>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxImportState {
+    Importing,
+    Imported,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InboxImport {
+    /// The file's name, never its path.
+    pub file_name: String,
+    /// `None` once its meeting was deleted, or when the file could not be read as audio.
+    pub meeting_id: Option<String>,
+    pub state: InboxImportState,
+    pub error: Option<String>,
+    pub created_at: String,
+}
+
+// ------------------------------------------------------------------ quitting
+
+/// Quitting waits at most this long for the window to save unsaved notes.
+pub const QUIT_FLUSH_TIMEOUT_MS: u64 = 1_500;
+/// Quitting mid-recording waits at most this long for the last words. macOS ends an app that takes
+/// long to quit; the recording is already saved by then and can be transcribed again.
+pub const QUIT_TRANSCRIPT_TIMEOUT_MS: u64 = 4_000;
+
+/// The app is about to quit: save what is unsaved, then call `quit_flushed` with this token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuitFlush {
+    pub token: u32,
 }
 
 // ------------------------------------------------------------------ events
@@ -1284,6 +1569,16 @@ pub mod event {
     pub const VAULT_MEETING_UPDATED: &str = "vault-meeting-updated";
     /// Payload: [`super::OutsideRecording`].
     pub const RECORDING_CHANGED_OUTSIDE: &str = "recording-changed-outside";
+    /// Payload: [`super::VaultStatus`], when the vault folder goes away or comes back.
+    pub const VAULT_STATUS: &str = "vault-status";
+    /// Payload: [`super::QuitFlush`].
+    pub const FLUSH_BEFORE_QUIT: &str = "flush-before-quit";
+    /// Payload: [`super::InboxStatus`], each time it changes.
+    pub const INBOX_STATUS: &str = "inbox-status";
+    /// Payload: the new [`super::Meeting`]. The Audio Inbox made it; nothing opens it.
+    pub const MEETING_ADDED: &str = "meeting-added";
+    /// No payload. The folders of the vault, or what is in them, changed outside the window.
+    pub const SPACES_CHANGED: &str = "spaces-changed";
 }
 
 /// Peaks are linear, 0.0 to 1.0, over the interval since the previous event.
@@ -1442,12 +1737,22 @@ mod tests {
             ends_at: "2026-12-24T10:30:00Z".into(),
             calendar_name: "Work".into(),
             attendees: Vec::new(),
+            join_service: Some(JoinService::Zoom),
+            join_url: Some("https://zoom.us/j/1?pwd=hidden".into()),
             notes: Some("PIN 1234".into()),
         };
         let json = serde_json::to_string(&event).unwrap();
         assert!(!json.contains("PIN"));
+        assert!(!json.contains("hidden") && !json.contains("zoom.us"));
         let back: CalendarEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(back.notes, None);
+        assert_eq!(back.join_url, None);
+        assert_eq!(back.join_service, Some(JoinService::Zoom));
+        // A cache written before Phase 4.
+        let old = json.replace(",\"join_service\":\"zoom\"", "");
+        assert!(!old.contains("join_service"));
+        let back: CalendarEvent = serde_json::from_str(&old).unwrap();
+        assert_eq!(back.join_service, None);
     }
 
     #[test]
@@ -1485,6 +1790,14 @@ mod tests {
             "keep_running_in_tray",
             "meeting_detection_enabled",
             "global_hotkey",
+            "stt_language",
+            "echo_suppression",
+            "disclosure_notice",
+            "inbox_enabled",
+            "inbox_path",
+            "inbox_space",
+            "inbox_local_only",
+            "inbox_after_import",
         ] {
             object.remove(key);
         }
@@ -1493,6 +1806,48 @@ mod tests {
         assert!(!settings.keep_running_in_tray);
         assert!(settings.meeting_detection_enabled);
         assert_eq!(settings.global_hotkey, None);
+        assert_eq!(settings, Settings::default());
+        assert!(!settings.echo_suppression && !settings.inbox_enabled);
+    }
+
+    #[test]
+    fn phase4_names_match_the_typescript_contract() {
+        let options: RetranscribeOptions = serde_json::from_str(
+            r#"{"engine":{"kind":"local","model":"whisper_base"},"language":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            options.engine,
+            RetranscribeEngine::Local {
+                model: ModelId::WhisperBase
+            }
+        );
+        let name = |value: serde_json::Value| value.as_str().unwrap().to_owned();
+        for (value, expected) in [
+            (serde_json::to_value(AudioLayout::MeOthers), "me_others"),
+            (serde_json::to_value(LineOrigin::Neutral), "neutral"),
+            (
+                serde_json::to_value(InboxAfterImport::MoveToImported),
+                "move_to_imported",
+            ),
+            (
+                serde_json::to_value(InboxState::FolderMissing),
+                "folder_missing",
+            ),
+            (serde_json::to_value(JoinService::GoogleMeet), "google_meet"),
+            (serde_json::to_value(VaultState::Missing), "missing"),
+        ] {
+            assert_eq!(name(value.unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn languages_are_listed_once_as_two_letter_codes() {
+        let mut seen = std::collections::HashSet::new();
+        for code in STT_LANGUAGES {
+            assert!(code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase()));
+            assert!(seen.insert(code), "{code}");
+        }
     }
 
     #[test]

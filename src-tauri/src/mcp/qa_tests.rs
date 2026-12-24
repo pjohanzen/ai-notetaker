@@ -111,7 +111,7 @@ fn qa_attack1_external_edit_reaches_read_only_mcp_live() {
     let on_update: OnVaultUpdate = Arc::new(move |u| {
         let _ = tx.send(u);
     });
-    let watch = VaultWatch::new(Arc::clone(&env.store), on_update);
+    let watch = VaultWatch::new(Arc::clone(&env.store), on_update, Arc::new(|_| {}));
     watch.retarget(Some(&env.vault_dir)).unwrap();
     // Let initial reconcile and FSEvents stream settle.
     std::thread::sleep(Duration::from_millis(300));
@@ -175,7 +175,7 @@ fn qa_attack1_own_store_writes_and_metadata_writes_cause_no_watcher_update() {
     let on_update: OnVaultUpdate = Arc::new(move |u| {
         let _ = tx.send(u);
     });
-    let watch = VaultWatch::new(Arc::clone(&env.store), on_update);
+    let watch = VaultWatch::new(Arc::clone(&env.store), on_update, Arc::new(|_| {}));
     watch.retarget(Some(&env.vault_dir)).unwrap();
     std::thread::sleep(Duration::from_millis(300));
 
@@ -329,7 +329,7 @@ async fn qa_attack2_local_only_outside_edit_updates_fts_stays_hidden_from_mcp_an
     let on_update: OnVaultUpdate = Arc::new(move |u| {
         let _ = tx.send(u);
     });
-    let watch = VaultWatch::new(Arc::clone(&env.store), on_update);
+    let watch = VaultWatch::new(Arc::clone(&env.store), on_update, Arc::new(|_| {}));
     watch.retarget(Some(&env.vault_dir)).unwrap();
     std::thread::sleep(Duration::from_millis(300));
 

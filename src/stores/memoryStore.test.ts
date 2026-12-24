@@ -32,6 +32,15 @@ const SETTINGS: Settings = {
   keep_running_in_tray: false,
   meeting_detection_enabled: true,
   global_hotkey: null,
+  stt_language: null,
+  echo_suppression: false,
+  disclosure_notice:
+    "I'm using a local AI note taker for this call. Let me know if you'd prefer I turn it off.",
+  inbox_enabled: false,
+  inbox_path: null,
+  inbox_space: "",
+  inbox_local_only: false,
+  inbox_after_import: "leave",
 };
 
 const meeting = (id: string): Meeting => ({
@@ -44,6 +53,8 @@ const meeting = (id: string): Meeting => ({
   status: "ready",
   vault_path: `/vault/${id}.md`,
   local_only: false,
+  space: "",
+  audio_layout: "me_others",
 });
 
 const commitment = (id: string, meetingId: string): Commitment => ({
@@ -66,6 +77,7 @@ const detail = (id: string) => ({
   anchors: [],
   speakers: [],
   attendees: [],
+  enhanced_origins: [],
 });
 
 const answer = (text: string) => ({ text, citations: [], grounded: true, mode: "hybrid" });

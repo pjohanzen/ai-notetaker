@@ -662,6 +662,7 @@ mod tests {
         let capture = Capture::start(
             CaptureConfig {
                 recording_path: path.clone(),
+                echo_suppression: Arc::new(AtomicBool::new(false)),
             },
             CaptureOutputs {
                 mic_frames: mic_tx,

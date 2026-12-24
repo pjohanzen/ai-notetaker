@@ -37,17 +37,27 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 | Time (PST) | Task | From | To | Why, and what happened |
 |---|---|---|---|---|
 | 15:21 | Deepgram docs lookup (read-only) | — | Claude provider, web-fetch subagent of Opus | A lookup, not a worker. Done in half a minute; the limits are in the plan |
-| 15:30 | Stage 0 plan challenger | — | Gemini Neon, medium | Primary for this task |
+| 15:20 | Stage 0 plan challenger | — | Gemini Neon, medium | Primary for this task. Done at about 15:27: 16 findings, all taken (`PLAN.md`, "Stage 0b") |
 
 ## Stages
 
 | Stage | Status |
 |---|---|
-| 0. Plan, challenger, Wave 0 (migration 0005, contracts, stubs, wiring) | in progress |
+| 0. Plan, challenger, Wave 0 (migration 0005, contracts, stubs, wiring) | COMPLETED: 16 challenger findings taken; 362 Rust (6 ignored) and 121 frontend tests |
 | 1. W1 hardening, W2 audio and transcription, W3 Spaces and calendar, W4 Audio Inbox; Gate 1 | PLANNED |
 | 2. W5 frontend; Gate 2 | PLANNED |
 | 3. QA-1 backend, QA-2 frontend and visual; fixes; final build | PLANNED |
 
+## Notes for whoever continues
+
+- The Mac has 6 cores, 8 GB of memory and about 16 GB of free disk, and other projects run on it.
+  Workers clone the main checkout's build output copy-on-write (`COMMON.md`, "Setup") and build with
+  two jobs. Do not build in the main checkout while they clone. About 130 GB of build output sits in the
+  worktrees of earlier phases; pruning those is the user's to do.
+- `#[expect(dead_code)]` with a worker's name marks a stub not used yet.
+
 ## Next step
 
-Wait for the challenger, take its findings into the plan, land Wave 0.
+Launch W1 to W4 in worktrees from the Wave 0 commit (briefs `docs/swarm/phase4/1` to `4`), then
+Gate 1 in the order W1, W3, W2, W4. After each merge remove the stub marks that are left and run the
+full checks.

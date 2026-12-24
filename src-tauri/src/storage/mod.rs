@@ -4,10 +4,14 @@
 
 mod calendar_cache;
 mod db;
+mod glossary_repo;
+mod inbox_repo;
 mod memory_repo;
 mod people;
 mod retention;
 mod search;
+pub(crate) mod spaces;
+mod transcript_repo;
 mod vault;
 mod vault_sync;
 mod workflow_repo;
@@ -19,11 +23,12 @@ use chrono::{DateTime, Local, SecondsFormat, Utc};
 use rusqlite::Connection;
 
 use crate::contracts::{
-    AnchorDraft, AppError, AppResult, Meeting, MeetingDetail, MeetingStatus, PrivacyMode,
-    SearchHit, SegmentDraft, Settings, SpeakerMatchState, TranscriptSegment,
+    AnchorDraft, AppError, AppResult, Meeting, MeetingDetail, MeetingStatus, NewMeeting,
+    PrivacyMode, SearchHit, SegmentDraft, Settings, SpeakerMatchState, TranscriptSegment,
 };
 
 use retention::TrashFn;
+use spaces::{SpacePath, resolve_space};
 
 /// The app's bundle identifier, which names its data folder.
 pub const APP_IDENTIFIER: &str = "com.ainotetaker.desktop";
@@ -57,10 +62,43 @@ fn read_detail(conn: &Connection, id: &str) -> AppResult<MeetingDetail> {
         anchors: db::list_anchors(conn, &meeting.id)?,
         speakers: people::list_meeting_speakers(conn, &meeting.id)?,
         attendees: people::list_attendees(conn, &meeting.id)?,
+        enhanced_origins: transcript_repo::line_origins(
+            conn,
+            &meeting.id,
+            doc.enhanced_notes.as_deref(),
+        )?,
         raw_notes: doc.raw_notes,
         enhanced_notes: doc.enhanced_notes,
         meeting,
     })
+}
+
+fn set_audio(
+    conn: &Connection,
+    meeting: &mut Meeting,
+    duration_sec: u32,
+    audio_path: Option<&Path>,
+) -> AppResult<()> {
+    meeting.duration_sec = duration_sec;
+    meeting.audio_path = audio_path.map(|path| path.to_string_lossy().into_owned());
+    meeting.audio_expires_at = match meeting.audio_path {
+        Some(_) => retention::compute_expiry(Utc::now(), db::read_settings(conn)?.audio_retention),
+        None => None,
+    };
+    Ok(())
+}
+
+/// Writes the row even when the file is gone: another app may have just moved it, and the watcher
+/// follows it a moment later. A recording must not be lost for that.
+fn save_metadata(conn: &Connection, meeting: &Meeting) -> AppResult<()> {
+    match vault::sync_frontmatter_file(Path::new(&meeting.vault_path), meeting) {
+        Ok(()) | Err(AppError::NotFound(_)) => {}
+        Err(error) => {
+            db::update_meeting_metadata(conn, meeting)?;
+            return Err(error);
+        }
+    }
+    db::update_meeting_metadata(conn, meeting)
 }
 
 pub struct Store {
@@ -145,7 +183,7 @@ impl Store {
 
     /// Validates the vault folder. Returns what was stored.
     pub fn save_settings(&self, settings: &Settings) -> AppResult<Settings> {
-        let validated = db::normalize_and_validate_settings(settings)?;
+        let validated = db::normalize_and_validate_settings(settings, &self.audio_dir)?;
         let mut conn = self.lock_conn();
         db::write_settings(&mut conn, &validated)?;
         Ok(validated)
@@ -169,9 +207,20 @@ impl Store {
         Ok(settings)
     }
 
-    /// Creates the row and the `.md` file. `VaultMissing` when no vault is chosen.
-    /// A missing title becomes one based on the local date and time.
+    /// Creates the row and the `.md` file in the vault folder itself. `VaultMissing` when no vault
+    /// is chosen. A missing title becomes one based on the local date and time.
     pub fn create_meeting(&self, title: Option<&str>, status: MeetingStatus) -> AppResult<Meeting> {
+        self.create_meeting_in(title, status, &NewMeeting::default())
+    }
+
+    /// As `create_meeting`, in a Space. When that folder is gone or cannot be used the meeting goes
+    /// to the vault folder itself: a recording always starts.
+    pub fn create_meeting_in(
+        &self,
+        title: Option<&str>,
+        status: MeetingStatus,
+        options: &NewMeeting,
+    ) -> AppResult<Meeting> {
         let conn = self.lock_conn();
         let settings = db::read_settings(&conn)?;
         let vault_path_str = settings.vault_path.ok_or_else(|| {
@@ -185,6 +234,15 @@ impl Store {
                 "Vault folder does not exist: {vault_path_str}"
             )));
         }
+        let (space, dir) = match options.space.as_deref().filter(|space| !space.is_empty()) {
+            Some(space) => SpacePath::parse(space)
+                .and_then(|space| resolve_space(vault_dir, &space))
+                .unwrap_or_else(|error| {
+                    eprintln!("spaces: using the vault folder instead: {error}");
+                    (SpacePath::default(), vault_dir.to_path_buf())
+                }),
+            None => (SpacePath::default(), vault_dir.to_path_buf()),
+        };
 
         let now_utc = Utc::now();
         let now_local: DateTime<Local> = now_utc.with_timezone(&Local);
@@ -197,7 +255,7 @@ impl Store {
             .unwrap_or_else(|| format!("Meeting {}", now_local.format("%Y-%m-%d %H:%M")));
 
         let id = uuid::Uuid::new_v4().to_string();
-        let local_only = settings.privacy_mode == PrivacyMode::LocalOnly;
+        let local_only = options.local_only || settings.privacy_mode == PrivacyMode::LocalOnly;
         let mut meeting = Meeting {
             id: id.clone(),
             title: resolved_title,
@@ -208,9 +266,11 @@ impl Store {
             status,
             vault_path: String::new(),
             local_only,
+            space: space.into_string(),
+            audio_layout: options.audio_layout,
         };
 
-        let file_path = vault::create_meeting_file(vault_dir, now_local, &meeting)?;
+        let file_path = vault::create_meeting_file(&dir, now_local, &meeting)?;
         meeting.vault_path = file_path.to_string_lossy().into_owned();
 
         if let Err(err) = db::insert_meeting(&conn, &meeting) {
@@ -286,9 +346,18 @@ impl Store {
         let conn = self.lock_conn();
         let mut meeting = db::get_meeting(&conn, id)?;
         meeting.status = status;
-        vault::sync_frontmatter_file(Path::new(&meeting.vault_path), &meeting)?;
-        db::update_meeting_metadata(&conn, &meeting)?;
+        save_metadata(&conn, &meeting)?;
         Ok(meeting)
+    }
+
+    /// Records where the audio is as soon as it is complete, before anything slow or fallible such
+    /// as transcription. Sets the audio expiry from the current retention setting (`None` for
+    /// `AfterEnhancement`). The status stays.
+    pub fn attach_audio(&self, id: &str, duration_sec: u32, audio_path: &Path) -> AppResult<()> {
+        let conn = self.lock_conn();
+        let mut meeting = db::get_meeting(&conn, id)?;
+        set_audio(&conn, &mut meeting, duration_sec, Some(audio_path))?;
+        save_metadata(&conn, &meeting)
     }
 
     /// Marks the meeting `Ready` and sets the audio expiry from the current retention
@@ -301,18 +370,9 @@ impl Store {
     ) -> AppResult<Meeting> {
         let conn = self.lock_conn();
         let mut meeting = db::get_meeting(&conn, id)?;
-        let settings = db::read_settings(&conn)?;
-
         meeting.status = MeetingStatus::Ready;
-        meeting.duration_sec = duration_sec;
-        meeting.audio_path = audio_path.map(|p| p.to_string_lossy().into_owned());
-        meeting.audio_expires_at = match meeting.audio_path {
-            Some(_) => retention::compute_expiry(Utc::now(), settings.audio_retention),
-            None => None,
-        };
-
-        vault::sync_frontmatter_file(Path::new(&meeting.vault_path), &meeting)?;
-        db::update_meeting_metadata(&conn, &meeting)?;
+        set_audio(&conn, &mut meeting, duration_sec, audio_path)?;
+        save_metadata(&conn, &meeting)?;
         Ok(meeting)
     }
 
@@ -514,6 +574,8 @@ impl Store {
     }
 }
 
+#[cfg(test)]
+mod phase4_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

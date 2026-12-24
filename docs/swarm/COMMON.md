@@ -19,7 +19,8 @@ change in your report.
 - No secrets in code, tests, logs or error messages.
 - No new crates or npm packages, and no new crate features. No FFmpeg, no bundled binaries, no
   `features = ["full"]`. Phase 3.5's crates (`tray-icon` through Tauri, `global-hotkey`, `notify`,
-  `pulldown-cmark`, `objc2-app-kit` with `NSPasteboard`) are already in `Cargo.toml`.
+  `pulldown-cmark`, `objc2-app-kit` with `NSPasteboard`) are already in `Cargo.toml`. An exception your
+  brief names (a feature of an `objc2-*` crate) is allowed.
 - Constant memory for audio: nothing grows with meeting length.
 - No network calls to real services, from code you run or from tests. A webhook test talks
   to a server the test itself binds to `127.0.0.1:0`.
@@ -29,8 +30,7 @@ change in your report.
 - Check an API in the installed source before using it. Crate source is under
   `$CARGO_HOME/registry/src/`, npm source under `node_modules/`. Do not write signatures
   from memory.
-- Current phase only. No companion mobile app, end-to-end encrypted sync or team workspaces
-  (Phase 4), and no OAuth, cloud backend, cloud voice API, background daemon, launch agent or
+- Current phase only. No companion mobile app, end-to-end encrypted sync or team workspaces, and no OAuth, cloud backend, cloud voice API, background daemon, launch agent or
   open port. No Accessibility, notification or other new macOS permission.
 - Tracks run at the same time. In your worktree the other tracks' modules still return
   `NotImplemented`. Test your own logic with plain values. Write any test that needs another

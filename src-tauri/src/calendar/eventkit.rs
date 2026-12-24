@@ -141,6 +141,12 @@ fn copy_ek_event(event: &EKEvent) -> RawEvent {
     unsafe {
         let title: Option<Retained<NSString>> = msg_send![event, title];
         let notes: Option<Retained<NSString>> = msg_send![event, notes];
+        let url: Option<Retained<NSURL>> = msg_send![event, URL];
+        let url = url
+            .and_then(|url| url.absoluteString())
+            .map(|s| s.to_string());
+        let location: Option<Retained<NSString>> = msg_send![event, location];
+        let location = location.map(|s| s.to_string());
         let start: Option<Retained<NSDate>> = msg_send![event, startDate];
         let end: Option<Retained<NSDate>> = msg_send![event, endDate];
         let event_identifier = event.eventIdentifier().map(|s| s.to_string());
@@ -177,6 +183,8 @@ fn copy_ek_event(event: &EKEvent) -> RawEvent {
             is_cancelled,
             attendees,
             organizer,
+            url,
+            location,
             notes,
         }
     }
@@ -231,7 +239,9 @@ pub(crate) struct RawEvent {
     pub is_cancelled: bool,
     pub attendees: Vec<RawParticipant>,
     pub organizer: Option<RawParticipant>,
-    /// Free text. Only ever used to seed the co-pilot agenda.
+    pub url: Option<String>,
+    pub location: Option<String>,
+    /// Free text. Only used to seed the co-pilot agenda and to find the join link.
     pub notes: Option<String>,
 }
 
@@ -412,6 +422,12 @@ pub(crate) fn map_event(raw: RawEvent) -> Option<CalendarEvent> {
         }
     }
 
+    let join = super::join::find(
+        raw.url.as_deref(),
+        raw.location.as_deref(),
+        raw.notes.as_deref(),
+    );
+
     Some(CalendarEvent {
         id,
         series_id,
@@ -420,6 +436,8 @@ pub(crate) fn map_event(raw: RawEvent) -> Option<CalendarEvent> {
         ends_at,
         calendar_name: raw.calendar_name.trim().to_string(),
         attendees,
+        join_service: join.as_ref().map(|(service, _)| *service),
+        join_url: join.map(|(_, url)| url),
         notes: raw
             .notes
             .map(|notes| notes.trim().to_string())
@@ -448,6 +466,8 @@ mod tests {
             is_cancelled: false,
             attendees: Vec::new(),
             organizer: None,
+            url: None,
+            location: None,
             notes: None,
         }
     }

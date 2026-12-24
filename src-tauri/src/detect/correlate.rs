@@ -61,6 +61,8 @@ mod tests {
             ends_at: end.to_rfc3339(),
             calendar_name: "Work".into(),
             attendees: Vec::new(),
+            join_service: None,
+            join_url: None,
             notes: None,
         }
     }

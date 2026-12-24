@@ -190,6 +190,21 @@ pub fn upcoming_events(state: State<'_, AppState>) -> AppResult<Vec<CalendarEven
     }
 }
 
+/// Opens the event's call in the app or browser macOS uses for it. `NotFound` when the event has
+/// no join link this app trusts.
+#[tauri::command]
+pub async fn join_meeting(app: AppHandle, event_id: String) -> AppResult<()> {
+    join(&app, event_id).await
+}
+
+pub(crate) async fn join(app: &AppHandle, event_id: String) -> AppResult<()> {
+    let event = app.state::<AppState>().agenda.event(&event_id)?;
+    let url = event
+        .join_url
+        .ok_or_else(|| AppError::NotFound("This event has no link to join by.".into()))?;
+    blocking(move || calendar::join::open(&url)).await
+}
+
 #[tauri::command(async)]
 pub fn event_brief(state: State<'_, AppState>, event_id: String) -> AppResult<MeetingBrief> {
     let event = state.agenda.event(&event_id)?;

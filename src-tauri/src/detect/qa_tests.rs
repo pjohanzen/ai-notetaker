@@ -269,6 +269,8 @@ fn make_event(id: &str, start: DateTime<Utc>, end: DateTime<Utc>) -> CalendarEve
         ends_at: end.to_rfc3339(),
         calendar_name: "Work".into(),
         attendees: Vec::new(),
+        join_service: None,
+        join_url: None,
         notes: None,
     }
 }

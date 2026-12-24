@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
 use crate::contracts::{
     AppError, AppResult, Commitment, CommitmentDraft, CommitmentFilter, CommitmentStatus,
@@ -145,6 +145,168 @@ fn ensure_meeting_exists(conn: &Connection, meeting_id: &str) -> AppResult<Strin
 
 fn now_rfc3339() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// As `Store::replace_meeting_chunks`, inside the caller's transaction.
+pub(crate) fn replace_meeting_chunks_tx(
+    tx: &Transaction<'_>,
+    meeting_id: &str,
+    chunks: &[ChunkDraft],
+) -> AppResult<()> {
+    struct ExistingRow {
+        id: String,
+        start_ms: Option<i64>,
+        end_ms: Option<i64>,
+        content_hash: String,
+        has_embedding: bool,
+    }
+
+    let mut existing: HashMap<(ChunkSource, i64), ExistingRow> = HashMap::new();
+    {
+        let mut stmt = tx
+            .prepare_cached(
+                "SELECT id, source, ordinal, start_ms, end_ms, content_hash,
+                        embedding IS NOT NULL
+                 FROM meeting_chunks
+                 WHERE meeting_id = ?1",
+            )
+            .map_err(storage_err)?;
+        let rows = stmt
+            .query_map(params![meeting_id], |row| {
+                let source_str: String = row.get(1)?;
+                Ok((
+                    chunk_source_from_str(&source_str)?,
+                    row.get::<_, i64>(2)?,
+                    ExistingRow {
+                        id: row.get(0)?,
+                        start_ms: row.get(3)?,
+                        end_ms: row.get(4)?,
+                        content_hash: row.get(5)?,
+                        has_embedding: row.get(6)?,
+                    },
+                ))
+            })
+            .map_err(storage_err)?;
+        for row in rows {
+            let (source, ordinal, info) = row.map_err(storage_err)?;
+            existing.insert((source, ordinal), info);
+        }
+    }
+
+    let desired_keys: HashMap<(ChunkSource, i64), &ChunkDraft> =
+        chunks.iter().map(|c| ((c.source, c.ordinal), c)).collect();
+
+    // Collect embeddings only from rows that are about to be replaced or deleted, so
+    // shifted chunks with identical content keep their embeddings without reloading all blobs.
+    type ReusableEmbeddings = HashMap<(ChunkSource, String), VecDeque<(Vec<u8>, String)>>;
+    let mut reusable: ReusableEmbeddings = HashMap::new();
+    let mut obsolete_ids: Vec<String> = Vec::new();
+    for (&(source, ordinal), row) in &existing {
+        let kept_in_place = desired_keys
+            .get(&(source, ordinal))
+            .is_some_and(|draft| draft.content_hash == row.content_hash);
+        if kept_in_place {
+            continue;
+        }
+        if row.has_embedding {
+            let blob_pair: Option<(Vec<u8>, String)> = tx
+                .prepare_cached(
+                    "SELECT embedding, embedding_model FROM meeting_chunks
+                     WHERE id = ?1 AND embedding IS NOT NULL",
+                )
+                .map_err(storage_err)?
+                .query_row(params![row.id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
+                .map_err(storage_err)?;
+            if let Some(pair) = blob_pair {
+                reusable
+                    .entry((source, row.content_hash.clone()))
+                    .or_default()
+                    .push_back(pair);
+            }
+        }
+        if !desired_keys.contains_key(&(source, ordinal)) {
+            obsolete_ids.push(row.id.clone());
+        }
+    }
+
+    for id in &obsolete_ids {
+        tx.prepare_cached("DELETE FROM meeting_chunks WHERE id = ?1")
+            .map_err(storage_err)?
+            .execute(params![id])
+            .map_err(storage_err)?;
+    }
+
+    for chunk in chunks {
+        let key = (chunk.source, chunk.ordinal);
+        if let Some(old) = existing.get(&key) {
+            if old.content_hash == chunk.content_hash {
+                if old.start_ms != chunk.start_ms || old.end_ms != chunk.end_ms {
+                    tx.prepare_cached(
+                        "UPDATE meeting_chunks SET start_ms = ?2, end_ms = ?3 WHERE id = ?1",
+                    )
+                    .map_err(storage_err)?
+                    .execute(params![old.id, chunk.start_ms, chunk.end_ms])
+                    .map_err(storage_err)?;
+                }
+                continue;
+            }
+            let reused = reusable
+                .get_mut(&(chunk.source, chunk.content_hash.clone()))
+                .and_then(VecDeque::pop_front);
+            let (embedding, embedding_model) = match reused {
+                Some((emb, model)) => (Some(emb), Some(model)),
+                None => (None, None),
+            };
+            tx.prepare_cached(
+                "UPDATE meeting_chunks
+                 SET start_ms = ?2, end_ms = ?3, text = ?4, content_hash = ?5,
+                     embedding = ?6, embedding_model = ?7
+                 WHERE id = ?1",
+            )
+            .map_err(storage_err)?
+            .execute(params![
+                old.id,
+                chunk.start_ms,
+                chunk.end_ms,
+                chunk.text,
+                chunk.content_hash,
+                embedding,
+                embedding_model,
+            ])
+            .map_err(storage_err)?;
+        } else {
+            let id = uuid::Uuid::new_v4().to_string();
+            let reused = reusable
+                .get_mut(&(chunk.source, chunk.content_hash.clone()))
+                .and_then(VecDeque::pop_front);
+            let (embedding, embedding_model) = match reused {
+                Some((emb, model)) => (Some(emb), Some(model)),
+                None => (None, None),
+            };
+            tx.prepare_cached(
+                "INSERT INTO meeting_chunks
+                    (id, meeting_id, source, ordinal, start_ms, end_ms, text,
+                     content_hash, embedding, embedding_model)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )
+            .map_err(storage_err)?
+            .execute(params![
+                id,
+                meeting_id,
+                chunk_source_to_str(chunk.source),
+                chunk.ordinal,
+                chunk.start_ms,
+                chunk.end_ms,
+                chunk.text,
+                chunk.content_hash,
+                embedding,
+                embedding_model,
+            ])
+            .map_err(storage_err)?;
+        }
+    }
+    Ok(())
 }
 
 impl Store {
@@ -440,163 +602,8 @@ impl Store {
     ) -> AppResult<()> {
         let mut conn = self.lock_conn();
         let tx = conn.transaction().map_err(storage_err)?;
-
-        struct ExistingRow {
-            id: String,
-            start_ms: Option<i64>,
-            end_ms: Option<i64>,
-            content_hash: String,
-            has_embedding: bool,
-        }
-
-        let mut existing: HashMap<(ChunkSource, i64), ExistingRow> = HashMap::new();
-        {
-            let mut stmt = tx
-                .prepare_cached(
-                    "SELECT id, source, ordinal, start_ms, end_ms, content_hash,
-                            embedding IS NOT NULL
-                     FROM meeting_chunks
-                     WHERE meeting_id = ?1",
-                )
-                .map_err(storage_err)?;
-            let rows = stmt
-                .query_map(params![meeting_id], |row| {
-                    let source_str: String = row.get(1)?;
-                    Ok((
-                        chunk_source_from_str(&source_str)?,
-                        row.get::<_, i64>(2)?,
-                        ExistingRow {
-                            id: row.get(0)?,
-                            start_ms: row.get(3)?,
-                            end_ms: row.get(4)?,
-                            content_hash: row.get(5)?,
-                            has_embedding: row.get(6)?,
-                        },
-                    ))
-                })
-                .map_err(storage_err)?;
-            for row in rows {
-                let (source, ordinal, info) = row.map_err(storage_err)?;
-                existing.insert((source, ordinal), info);
-            }
-        }
-
-        let desired_keys: HashMap<(ChunkSource, i64), &ChunkDraft> =
-            chunks.iter().map(|c| ((c.source, c.ordinal), c)).collect();
-
-        // Collect embeddings only from rows that are about to be replaced or deleted, so
-        // shifted chunks with identical content keep their embeddings without reloading all blobs.
-        type ReusableEmbeddings = HashMap<(ChunkSource, String), VecDeque<(Vec<u8>, String)>>;
-        let mut reusable: ReusableEmbeddings = HashMap::new();
-        let mut obsolete_ids: Vec<String> = Vec::new();
-        for (&(source, ordinal), row) in &existing {
-            let kept_in_place = desired_keys
-                .get(&(source, ordinal))
-                .is_some_and(|draft| draft.content_hash == row.content_hash);
-            if kept_in_place {
-                continue;
-            }
-            if row.has_embedding {
-                let blob_pair: Option<(Vec<u8>, String)> = tx
-                    .prepare_cached(
-                        "SELECT embedding, embedding_model FROM meeting_chunks
-                         WHERE id = ?1 AND embedding IS NOT NULL",
-                    )
-                    .map_err(storage_err)?
-                    .query_row(params![row.id], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .optional()
-                    .map_err(storage_err)?;
-                if let Some(pair) = blob_pair {
-                    reusable
-                        .entry((source, row.content_hash.clone()))
-                        .or_default()
-                        .push_back(pair);
-                }
-            }
-            if !desired_keys.contains_key(&(source, ordinal)) {
-                obsolete_ids.push(row.id.clone());
-            }
-        }
-
-        for id in &obsolete_ids {
-            tx.prepare_cached("DELETE FROM meeting_chunks WHERE id = ?1")
-                .map_err(storage_err)?
-                .execute(params![id])
-                .map_err(storage_err)?;
-        }
-
-        for chunk in chunks {
-            let key = (chunk.source, chunk.ordinal);
-            if let Some(old) = existing.get(&key) {
-                if old.content_hash == chunk.content_hash {
-                    if old.start_ms != chunk.start_ms || old.end_ms != chunk.end_ms {
-                        tx.prepare_cached(
-                            "UPDATE meeting_chunks SET start_ms = ?2, end_ms = ?3 WHERE id = ?1",
-                        )
-                        .map_err(storage_err)?
-                        .execute(params![old.id, chunk.start_ms, chunk.end_ms])
-                        .map_err(storage_err)?;
-                    }
-                    continue;
-                }
-                let reused = reusable
-                    .get_mut(&(chunk.source, chunk.content_hash.clone()))
-                    .and_then(VecDeque::pop_front);
-                let (embedding, embedding_model) = match reused {
-                    Some((emb, model)) => (Some(emb), Some(model)),
-                    None => (None, None),
-                };
-                tx.prepare_cached(
-                    "UPDATE meeting_chunks
-                     SET start_ms = ?2, end_ms = ?3, text = ?4, content_hash = ?5,
-                         embedding = ?6, embedding_model = ?7
-                     WHERE id = ?1",
-                )
-                .map_err(storage_err)?
-                .execute(params![
-                    old.id,
-                    chunk.start_ms,
-                    chunk.end_ms,
-                    chunk.text,
-                    chunk.content_hash,
-                    embedding,
-                    embedding_model,
-                ])
-                .map_err(storage_err)?;
-            } else {
-                let id = uuid::Uuid::new_v4().to_string();
-                let reused = reusable
-                    .get_mut(&(chunk.source, chunk.content_hash.clone()))
-                    .and_then(VecDeque::pop_front);
-                let (embedding, embedding_model) = match reused {
-                    Some((emb, model)) => (Some(emb), Some(model)),
-                    None => (None, None),
-                };
-                tx.prepare_cached(
-                    "INSERT INTO meeting_chunks
-                        (id, meeting_id, source, ordinal, start_ms, end_ms, text,
-                         content_hash, embedding, embedding_model)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                )
-                .map_err(storage_err)?
-                .execute(params![
-                    id,
-                    meeting_id,
-                    chunk_source_to_str(chunk.source),
-                    chunk.ordinal,
-                    chunk.start_ms,
-                    chunk.end_ms,
-                    chunk.text,
-                    chunk.content_hash,
-                    embedding,
-                    embedding_model,
-                ])
-                .map_err(storage_err)?;
-            }
-        }
-
-        tx.commit().map_err(storage_err)?;
-        Ok(())
+        replace_meeting_chunks_tx(&tx, meeting_id, chunks)?;
+        tx.commit().map_err(storage_err)
     }
 
     /// Finished meetings that have no rows in `meeting_chunks`.

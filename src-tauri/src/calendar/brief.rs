@@ -1236,6 +1236,8 @@ mod tests {
             ends_at: starts_at.into(),
             calendar_name: "Work".into(),
             attendees,
+            join_service: None,
+            join_url: None,
             notes: None,
         }
     }

@@ -76,7 +76,7 @@ pub async fn run_recipe(
 
     let settings = state.store.settings_for(&[&meeting_id])?;
     let detail = insights::with_speaker_names(state.store.meeting(&meeting_id)?);
-    let prompt = build_prompt(&recipe, &detail)?;
+    let prompt = build_prompt(&recipe, &detail, &state.store.list_glossary()?)?;
     let response = insights::complete(&settings, prompt, MAX_RECIPE_TOKENS, allow_cloud).await?;
     let output = validate_output(&response, recipe.output_format, &detail)?;
 

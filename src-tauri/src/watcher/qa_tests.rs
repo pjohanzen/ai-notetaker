@@ -328,7 +328,7 @@ fn qa_attack3_retarget_while_batch_is_processing_emits_nothing_from_old_vault_af
         }
     });
 
-    let watch = VaultWatch::new(Arc::clone(&store), on_update);
+    let watch = VaultWatch::new(Arc::clone(&store), on_update, Arc::new(|_| {}));
     watch.retarget(Some(&vault_a)).unwrap();
     thread::sleep(Duration::from_millis(300));
 
@@ -380,7 +380,7 @@ fn qa_attack3_stop_stays_bounded_while_events_keep_arriving() {
         }
     });
 
-    let watch = VaultWatch::new(Arc::clone(&store), on_update);
+    let watch = VaultWatch::new(Arc::clone(&store), on_update, Arc::new(|_| {}));
     watch.retarget(Some(&vault_dir)).unwrap();
     thread::sleep(Duration::from_millis(200));
 
