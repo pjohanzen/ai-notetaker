@@ -429,6 +429,13 @@ impl Store {
         Ok(())
     }
 
+    /// Puts notes that could not be saved in a new file beside the meeting's, and returns its name.
+    /// For quitting: there is no time left to ask what to do with them.
+    pub fn save_notes_copy(&self, id: &str, raw_notes: &str) -> AppResult<String> {
+        let meeting = db::get_meeting(&self.lock_conn(), id)?;
+        vault::write_notes_copy(Path::new(&meeting.vault_path), raw_notes)
+    }
+
     /// Replaces the enhanced notes. Never touches raw notes or anchors.
     pub fn save_enhanced_notes(&self, id: &str, enhanced_notes: &str) -> AppResult<()> {
         let enhanced_notes = &enhanced_notes.replace("\r\n", "\n");

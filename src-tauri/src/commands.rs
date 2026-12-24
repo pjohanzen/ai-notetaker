@@ -250,6 +250,16 @@ pub fn save_raw_notes(
     Ok(())
 }
 
+/// For quitting while the file was changed in another app, or cannot be written over.
+#[tauri::command(async)]
+pub fn save_notes_copy(
+    state: State<'_, AppState>,
+    id: String,
+    raw_notes: String,
+) -> AppResult<String> {
+    state.store.save_notes_copy(&id, &raw_notes)
+}
+
 #[tauri::command(async)]
 pub fn search_meetings(
     state: State<'_, AppState>,

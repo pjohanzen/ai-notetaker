@@ -312,3 +312,34 @@ fn a_recording_is_kept_when_its_file_was_just_moved_away() {
     assert_eq!(done.status, MeetingStatus::Ready);
     assert_eq!(env.store.list_meetings().unwrap(), [done]);
 }
+
+/// Quitting while another app's change is in the way must not drop what was typed.
+#[test]
+fn notes_that_cannot_be_saved_go_to_a_new_file_beside_the_meeting() {
+    let env = Env::new();
+    let meeting = env
+        .store
+        .create_meeting(Some("Weekly"), MeetingStatus::Ready)
+        .unwrap();
+    let file = PathBuf::from(&meeting.vault_path);
+    let theirs = fs::read(&file).unwrap();
+    let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+
+    let first = env.store.save_notes_copy(&meeting.id, "- mine").unwrap();
+    let second = env
+        .store
+        .save_notes_copy(&meeting.id, "- mine, later")
+        .unwrap();
+    assert_eq!(first, format!("{stem} (unsaved notes).md"));
+    assert_eq!(second, format!("{stem} (unsaved notes 2).md"));
+    let read = |name: &str| fs::read_to_string(env.vault.join(name)).unwrap();
+    assert_eq!(read(&first), "- mine");
+    assert_eq!(read(&second), "- mine, later");
+    assert_eq!(fs::read(&file).unwrap(), theirs);
+
+    assert!(
+        env.store
+            .save_notes_copy("no-such-meeting", "- mine")
+            .is_err()
+    );
+}

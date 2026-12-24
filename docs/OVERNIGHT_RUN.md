@@ -49,6 +49,7 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 | 15:46 | W1, W2 | Antigravity Claude Opus 5.5, high | Claude provider, Sonnet 5.6, high | "Third-party quota reached … Resets in 154h56m53s": a weekly limit, so Antigravity's Claude models are out for the rest of this run. No file written. New worktrees from `42fcd84` |
 | about 15:50 | W2, W3 | Claude Sonnet 5.6, high | same | "You've hit your 5-hour limit · resets 8:10pm". No file written. The user reset the limit at once; both went on in the same worktrees at 15:55 |
 | 16:01, 16:08 | all | — | same | The Mac restarted twice; macOS had logged low memory at 15:41 and 15:52. All files were intact and T3 resumed all four |
+| 16:15 | W5 frontend | — | Claude Sonnet 5.6, high | Helium, its primary model, is out until about 20:15. Started before Gate 1, against the plan's order: it needs only `ipc.ts`, which is final, and no Rust build |
 
 ## Stages
 
@@ -56,7 +57,7 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 |---|---|
 | 0. Plan, challenger, Wave 0 (migration 0005, contracts, stubs, wiring) | COMPLETED: 16 challenger findings taken; 362 Rust (6 ignored) and 121 frontend tests |
 | 1. W1 hardening, W2 audio and transcription, W3 Spaces and calendar, W4 Audio Inbox; Gate 1 | IN PROGRESS: all four launched at 15:42 |
-| 2. W5 frontend; Gate 2 | PLANNED |
+| 2. W5 frontend; Gate 2 | IN PROGRESS: launched at 16:15 |
 | 3. QA-1 backend, QA-2 frontend and visual; fixes; final build | PLANNED |
 
 ## Notes for whoever continues
@@ -68,7 +69,7 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 - **Rust builds take turns.** `cargo` in `.toolchain.nosync/cargo/bin` is a small script that waits for a
   lock (one build, a second one while 45 % of memory is free), because rustc needs about 1 GB for this crate and the Mac ran out of memory. The
   rustup link that was there is `cargo-shim`; the script says how to put it back. At most four workers at a
-  time for the same reason, so W5 starts when the first backend worker is done.
+  time that build Rust, for the same reason.
 - The user's rule since 16:03: when a model hits a limit, go straight to the next best one that is available.
   Opus 5.6 and Gemini Neon are the usual two; use all quotas.
 - Tools that must survive a restart live in `.toolchain.nosync/qa-tools/` (ignored by git): the WKWebView
@@ -86,6 +87,5 @@ remove the stub marks that are left and run the full checks.
 `save_notes_copy(id, raw_notes)` is in: quitting while the "changed in another app" banner is open puts the
 text on screen in a new file beside the meeting instead of dropping it.
 
-W5 (`docs/swarm/phase4/5-frontend.md`) needs only `ipc.ts`, so it starts from `main` as soon as one of the
-four is done. Then Gate 2, and QA-1 and QA-2 (briefs 6 and
-7), on Gemini Neon if it is back (about 20:15).
+W5 (`docs/swarm/phase4/5-frontend.md`) runs on Claude Sonnet 5.6 from `5282a99`; it needs only `ipc.ts`.
+Then Gate 2, and QA-1 and QA-2 (briefs 6 and 7), on Gemini Neon if it is back (about 20:15).

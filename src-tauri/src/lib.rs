@@ -164,6 +164,7 @@ pub fn run() {
             commands::rename_meeting,
             commands::delete_meeting,
             commands::save_raw_notes,
+            commands::save_notes_copy,
             commands::search_meetings,
             commands::purge_audio,
             commands::list_spaces,

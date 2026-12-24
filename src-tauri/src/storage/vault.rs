@@ -32,6 +32,8 @@ const WINDOWS_RESERVED: [&str; 22] = [
 ];
 
 pub(crate) const MAX_FILE_STEM_BYTES: usize = 100;
+/// Unsaved copies of one meeting's notes, before giving up.
+const MAX_NOTES_COPIES: u32 = 50;
 
 /// Parsed contents of a vault `.md` file, preserving unknown frontmatter keys and
 /// any text placed outside the comment markers.
@@ -259,6 +261,45 @@ fn edit_frontmatter(path: &Path, edit: impl FnOnce(&mut Mapping)) -> AppResult<(
     edit(&mut frontmatter);
     let rendered = format!("{}{}", render_frontmatter(&frontmatter)?, body_part);
     write_atomic(path, rendered.as_bytes(), false)
+}
+
+/// Writes `text` to a new file beside a meeting's file and returns its name. Never replaces a file.
+/// It holds no meeting id, so the watcher leaves it alone, whatever the user does with it.
+pub(crate) fn write_notes_copy(meeting_file: &Path, text: &str) -> AppResult<String> {
+    let folder = meeting_file
+        .parent()
+        .ok_or_else(|| AppError::Storage("The meeting's file has no folder.".into()))?;
+    let stem = meeting_file
+        .file_stem()
+        .map_or("Meeting".into(), |stem| stem.to_string_lossy());
+
+    for attempt in 1..=MAX_NOTES_COPIES {
+        let name = if attempt == 1 {
+            format!("{stem} (unsaved notes).md")
+        } else {
+            format!("{stem} (unsaved notes {attempt}).md")
+        };
+        let path = folder.join(&name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                if let Err(err) = file
+                    .write_all(text.as_bytes())
+                    .and_then(|()| file.sync_all())
+                {
+                    let _ = fs::remove_file(&path);
+                    return Err(AppError::Storage(format!("Could not write {name}: {err}")));
+                }
+                return Ok(name);
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(AppError::Storage(format!("Could not write {name}: {err}")));
+            }
+        }
+    }
+    Err(AppError::Storage(format!(
+        "There are already {MAX_NOTES_COPIES} copies of these notes."
+    )))
 }
 
 /// Writes a document whose notes the caller also puts in the index, so the watcher can skip it,
