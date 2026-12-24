@@ -1,5 +1,7 @@
 //! The Audio Inbox: a folder whose new audio files become meetings. Owned by `audio-inbox`.
 
+pub(crate) mod records;
+
 use tauri::{AppHandle, State};
 
 use crate::contracts::{AppError, AppResult, InboxState, InboxStatus, Settings};
