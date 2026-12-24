@@ -15,7 +15,8 @@ use tokio_tungstenite::{
 
 use crate::contracts::{
     ApiKey, AppError, AppResult, AudioFrame, BoxFuture, STT_SAMPLE_RATE_HZ, SegmentDraft,
-    SttBatchRequest, SttConnection, SttEvent, SttProvider, SttStatusEvent, SttStreamRequest, Track,
+    SttBatchRequest, SttConnection, SttEvent, SttHints, SttProvider, SttStatusEvent,
+    SttStreamRequest, Track,
 };
 
 use super::{
@@ -94,7 +95,8 @@ impl SttProvider for DeepgramProvider {
 
 // ------------------------------------------------------------------ URL/auth
 
-fn build_live_url(base: &str, model: &str, diarize: bool, terms: &[String]) -> String {
+/// `language` is checked: see [`super::check_language`].
+fn build_live_url(base: &str, model: &str, diarize: bool, hints: &SttHints) -> String {
     let sep = if base.contains('?') { '&' } else { '?' };
     let mut url = format!(
         "{base}{sep}model={}&encoding=linear16&sample_rate={STT_SAMPLE_RATE_HZ}&channels=1&interim_results=true&smart_format=true&endpointing=300",
@@ -103,16 +105,25 @@ fn build_live_url(base: &str, model: &str, diarize: bool, terms: &[String]) -> S
     if diarize {
         url.push_str("&diarize_model=latest");
     }
-    url.push_str(&keyterm_query(model, terms));
+    // Without a language Deepgram assumes English; `multi` follows the speakers. Its live
+    // stream has no language detection.
+    url.push_str("&language=");
+    url.push_str(hints.language.as_deref().unwrap_or("multi"));
+    url.push_str(&keyterm_query(model, &hints.terms));
     url
 }
 
-fn build_batch_url(base: &str, model: &str, terms: &[String]) -> String {
+/// `language` is checked: see [`super::check_language`].
+fn build_batch_url(base: &str, model: &str, hints: &SttHints) -> String {
     let sep = if base.contains('?') { '&' } else { '?' };
+    let language = match hints.language.as_deref() {
+        Some(code) => format!("&language={code}"),
+        None => "&detect_language=true".to_owned(),
+    };
     format!(
-        "{base}{sep}model={}&smart_format=true&utterances=true&diarize_model=latest{}",
+        "{base}{sep}model={}&smart_format=true&utterances=true&diarize_model=latest{language}{}",
         encode_query_value(model),
-        keyterm_query(model, terms)
+        keyterm_query(model, &hints.terms)
     )
 }
 
@@ -209,11 +220,12 @@ async fn run_stream(
     events: mpsc::Sender<SttEvent>,
 ) -> AppResult<()> {
     let auth = auth_header_value(request.api_key.as_ref())?;
+    super::check_language(request.hints.language.as_deref())?;
     let url = build_live_url(
         &config.ws_url,
         &request.model,
         request.diarize,
-        &request.hints.terms,
+        &request.hints,
     );
     let mut clock = StreamClock::default();
     let mut attempt: u32 = 0;
@@ -705,6 +717,7 @@ async fn run_batch(
     request: SttBatchRequest,
 ) -> AppResult<Vec<SegmentDraft>> {
     let auth = auth_header_value(request.api_key.as_ref())?;
+    super::check_language(request.hints.language.as_deref())?;
     let file = tokio::fs::File::open(&request.audio_path)
         .await
         .map_err(|error| match error.kind() {
@@ -716,7 +729,7 @@ async fn run_batch(
             )),
         })?;
     let content_length = file.metadata().await.ok().map(|meta| meta.len());
-    let url = build_batch_url(http_url, &request.model, &request.hints.terms);
+    let url = build_batch_url(http_url, &request.model, &request.hints);
 
     let mut builder = http
         .post(&url)
@@ -825,7 +838,12 @@ mod tests {
 
     #[test]
     fn live_url_has_exact_params_and_forbids_keywords_and_diarize() {
-        let diarized = build_live_url("wss://api.deepgram.com/v1/listen", "nova-3", true, &[]);
+        let diarized = build_live_url(
+            "wss://api.deepgram.com/v1/listen",
+            "nova-3",
+            true,
+            &SttHints::default(),
+        );
         assert!(diarized.contains("model=nova-3"));
         assert!(diarized.contains("encoding=linear16"));
         assert!(diarized.contains("sample_rate=16000"));
@@ -838,7 +856,12 @@ mod tests {
         assert!(!diarized.contains("&diarize="));
         assert!(!diarized.contains("?diarize="));
 
-        let plain = build_live_url("wss://api.deepgram.com/v1/listen", "nova-3", false, &[]);
+        let plain = build_live_url(
+            "wss://api.deepgram.com/v1/listen",
+            "nova-3",
+            false,
+            &SttHints::default(),
+        );
         assert!(!plain.contains("diarize_model"));
         assert!(!plain.contains("diarize="));
         assert!(!plain.contains("keywords"));
@@ -846,7 +869,11 @@ mod tests {
 
     #[test]
     fn batch_url_params_are_exact() {
-        let url = build_batch_url("https://api.deepgram.com/v1/listen", "nova-3", &[]);
+        let url = build_batch_url(
+            "https://api.deepgram.com/v1/listen",
+            "nova-3",
+            &SttHints::default(),
+        );
         assert!(url.contains("model=nova-3"));
         assert!(url.contains("smart_format=true"));
         assert!(url.contains("utterances=true"));
@@ -856,11 +883,100 @@ mod tests {
     }
 
     #[test]
+    fn language_is_set_or_detected_on_both_urls() {
+        let live = |language: Option<&str>| {
+            build_live_url(
+                "wss://api.deepgram.com/v1/listen",
+                "nova-3",
+                true,
+                &SttHints {
+                    language: language.map(Into::into),
+                    terms: Vec::new(),
+                },
+            )
+        };
+        let file = |language: Option<&str>| {
+            build_batch_url(
+                "https://api.deepgram.com/v1/listen",
+                "nova-3",
+                &SttHints {
+                    language: language.map(Into::into),
+                    terms: Vec::new(),
+                },
+            )
+        };
+        assert!(live(Some("de")).contains("&language=de"));
+        assert!(live(None).contains("&language=multi"));
+        assert!(!live(None).contains("detect_language"));
+        assert!(file(Some("ja")).contains("&language=ja"));
+        assert!(!file(Some("ja")).contains("detect_language"));
+        assert!(file(None).contains("&detect_language=true"));
+        assert!(!file(None).contains("language=multi"));
+        // `keyterm` works with `multi`.
+        let both = build_live_url(
+            "wss://api.deepgram.com/v1/listen",
+            "nova-3",
+            false,
+            &SttHints {
+                language: None,
+                terms: vec!["Acme".into()],
+            },
+        );
+        assert!(both.contains("&language=multi") && both.contains("&keyterm=Acme"));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_language_is_refused_before_anything_is_sent() {
+        // Addresses nothing listens on: reaching the network would be a different error.
+        let provider = DeepgramProvider::with_config(sample_config(
+            "ws://127.0.0.1:9".into(),
+            "http://127.0.0.1:9".into(),
+        ))
+        .unwrap();
+        let hints = SttHints {
+            language: Some("en&model=nova-2".into()),
+            terms: Vec::new(),
+        };
+        let (_frames, frame_rx) = mpsc::channel(1);
+        let (event_tx, _events) = mpsc::channel(4);
+        let error = provider
+            .stream(
+                SttStreamRequest {
+                    api_key: Some(ApiKey::new("k")),
+                    model: "nova-3".into(),
+                    track: Track::Me,
+                    diarize: false,
+                    hints: hints.clone(),
+                },
+                frame_rx,
+                event_tx,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::InvalidInput(_)), "{error:?}");
+        let error = provider
+            .transcribe_file(SttBatchRequest {
+                api_key: Some(ApiKey::new("k")),
+                model: "nova-3".into(),
+                audio_path: "/nonexistent/a.m4a".into(),
+                hints,
+                layout: crate::contracts::AudioLayout::Mixed,
+                echo_suppression: false,
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::InvalidInput(_)), "{error:?}");
+    }
+
+    #[test]
     fn glossary_terms_become_keyterms_on_both_urls_and_never_keywords() {
-        let terms = vec!["Acme Corp".to_owned(), "A&B #1".to_owned()];
+        let hints = SttHints {
+            language: None,
+            terms: vec!["Acme Corp".to_owned(), "A&B #1".to_owned()],
+        };
         for url in [
-            build_live_url("wss://api.deepgram.com/v1/listen", "nova-3", true, &terms),
-            build_batch_url("https://api.deepgram.com/v1/listen", "nova-3", &terms),
+            build_live_url("wss://api.deepgram.com/v1/listen", "nova-3", true, &hints),
+            build_batch_url("https://api.deepgram.com/v1/listen", "nova-3", &hints),
         ] {
             assert!(
                 url.ends_with("&keyterm=Acme%20Corp&keyterm=A%26B%20%231"),
@@ -869,7 +985,7 @@ mod tests {
             assert!(!url.contains("keywords"), "{url}");
             assert!(reqwest::Url::parse(&url).is_ok());
         }
-        let old = build_batch_url("https://api.deepgram.com/v1/listen", "nova-2", &terms);
+        let old = build_batch_url("https://api.deepgram.com/v1/listen", "nova-2", &hints);
         assert!(!old.contains("keyterm") && !old.contains("keywords"));
     }
 

@@ -11,10 +11,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::{
-    contracts::{AppResult, BoxFuture, PrivacyMode, SttProvider},
+    contracts::{AppError, AppResult, BoxFuture, PrivacyMode, STT_LANGUAGES, SttProvider},
     helper::ModelHelper,
     privacy,
 };
+
+/// The language to transcribe in, as one of [`STT_LANGUAGES`]; `None` detects it. Any other
+/// code is `InvalidInput`.
+pub(crate) fn check_language(language: Option<&str>) -> AppResult<Option<&'static str>> {
+    let Some(code) = language else {
+        return Ok(None);
+    };
+    STT_LANGUAGES
+        .iter()
+        .find(|known| **known == code)
+        .map(|known| Some(*known))
+        .ok_or_else(|| {
+            AppError::InvalidInput("That transcription language is not supported.".into())
+        })
+}
 
 /// Deepgram. Refuses to exist in Local-Only mode, so no caller can reach it by mistake.
 pub fn cloud_provider(mode: PrivacyMode) -> AppResult<Box<dyn SttProvider>> {

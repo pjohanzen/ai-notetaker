@@ -48,6 +48,9 @@ struct HelperRequest {
     /// What the prompt is made of. The helper builds it, and drops text that only repeats it.
     #[serde(default)]
     terms: Vec<String>,
+    /// One of `STT_LANGUAGES`; `None` detects the language.
+    #[serde(default)]
+    language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,13 +69,16 @@ struct HelperResponse {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ClipHints {
     terms: Vec<String>,
+    language: Option<&'static str>,
 }
 
 impl ClipHints {
-    fn new(hints: &SttHints) -> Self {
-        Self {
+    /// `InvalidInput` for a language Whisper is not offered for.
+    fn new(hints: &SttHints) -> AppResult<Self> {
+        Ok(Self {
             terms: prompt_terms(&hints.terms),
-        }
+            language: super::check_language(hints.language.as_deref())?,
+        })
     }
 }
 
@@ -99,6 +105,7 @@ impl ClipTranscriber for ModelHelperTranscriber {
         let request = HelperRequest {
             model_path: model_path.to_string_lossy().into_owned(),
             terms: hints.terms.clone(),
+            language: hints.language.map(str::to_owned),
         };
         let raw = self.helper.call(&request, samples)?;
         let parsed: HelperResponse = serde_json::from_slice(&raw).map_err(|_| {
@@ -176,7 +183,10 @@ impl SttProvider for WhisperLocalProvider {
     ) -> BoxFuture<'a, AppResult<()>> {
         // `api_key`, `model`, and `diarize` are ignored for local Whisper.
         let track = request.track;
-        let hints = ClipHints::new(&request.hints);
+        let hints = match ClipHints::new(&request.hints) {
+            Ok(hints) => hints,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
         let transcriber = Arc::clone(&self.transcriber);
         let model_path = self.model_path.clone();
         let config = self.stream_config;
@@ -202,6 +212,7 @@ impl SttProvider for WhisperLocalProvider {
         let (layout, echo_suppression) = (request.layout, request.echo_suppression);
         let min_clip_ms = self.stream_config.min_clip_ms;
         Box::pin(async move {
+            let hints = hints?;
             tokio::task::spawn_blocking(move || {
                 if !audio_path.exists() {
                     return Err(AppError::NotFound(
@@ -828,6 +839,9 @@ pub(crate) fn helper_handler() -> Handler {
 
     whisper_rs::install_logging_hooks();
     let mut loaded: Option<(PathBuf, WhisperContext)> = None;
+    // Kept between clips: whisper-rs never frees the language string `set_language` makes, so it
+    // is made once per language rather than once per clip.
+    let mut base: Option<(Option<&'static str>, FullParams<'static, 'static>)> = None;
 
     Box::new(move |json, samples| {
         let req: HelperRequest = serde_json::from_slice(json).map_err(|error| {
@@ -865,18 +879,32 @@ pub(crate) fn helper_handler() -> Handler {
             .and_then(|sentence| ctx.tokenize(&sentence, sentence.len() + 16).ok())
             .unwrap_or_default();
 
-        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        let language = super::check_language(req.language.as_deref())?;
+        if base
+            .as_ref()
+            .is_none_or(|(current, _)| *current != language)
+        {
+            let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+            params.set_no_context(true);
+            // `None` detects the language.
+            params.set_language(language);
+            params.set_print_special(false);
+            params.set_print_progress(false);
+            params.set_print_realtime(false);
+            params.set_print_timestamps(false);
+            params.set_suppress_blank(true);
+            params.set_suppress_nst(true);
+            base = Some((language, params));
+        }
+        let Some((_, template)) = base.as_ref() else {
+            return Err(AppError::LocalModel(
+                "Transcription settings are missing.".into(),
+            ));
+        };
+        let mut params: FullParams<'static, '_> = template.clone();
         if !prompt.is_empty() {
             params.set_tokens(&prompt);
         }
-        params.set_no_context(true);
-        params.set_language(None);
-        params.set_print_special(false);
-        params.set_print_progress(false);
-        params.set_print_realtime(false);
-        params.set_print_timestamps(false);
-        params.set_suppress_blank(true);
-        params.set_suppress_nst(true);
 
         state
             .full(params, samples)
@@ -1044,6 +1072,61 @@ mod tests {
         assert!(filter_segment_text("Sounds good.", 0.1, 0.3, &[]).is_some());
     }
 
+    #[tokio::test]
+    async fn the_language_reaches_every_clip_and_an_unknown_one_is_refused() {
+        let fake = FakeTranscriber::new(|_, _| Ok(Vec::new()));
+        let provider = WhisperLocalProvider::with_transcriber(
+            fake.clone(),
+            PathBuf::from("unused.bin"),
+            StreamConfig::default(),
+        );
+        let request = |language: &str| SttStreamRequest {
+            api_key: None,
+            model: String::new(),
+            track: Track::Me,
+            diarize: false,
+            hints: SttHints {
+                language: Some(language.into()),
+                terms: Vec::new(),
+            },
+        };
+
+        let (frames, frame_rx) = mpsc::channel(4);
+        let (event_tx, events) = mpsc::channel(16);
+        frames.send(frame(0, 600, 1_000)).await.unwrap();
+        drop(frames);
+        provider
+            .stream(request("fr"), frame_rx, event_tx)
+            .await
+            .unwrap();
+        drop(collect_events(events).await);
+        assert_eq!(fake.call_count(), 1);
+        assert_eq!(fake.calls.lock().unwrap()[0].hints.language, Some("fr"));
+
+        for bad in ["xx", "EN", "en\0", ""] {
+            let (_frames, frame_rx) = mpsc::channel(1);
+            let (event_tx, _events) = mpsc::channel(4);
+            let error = provider
+                .stream(request(bad), frame_rx, event_tx)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, AppError::InvalidInput(_)), "{bad:?}");
+            let error = provider
+                .transcribe_file(SttBatchRequest {
+                    api_key: None,
+                    model: String::new(),
+                    audio_path: PathBuf::from("/nonexistent.m4a"),
+                    hints: request(bad).hints,
+                    layout: AudioLayout::Mixed,
+                    echo_suppression: false,
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(error, AppError::InvalidInput(_)), "{bad:?}");
+        }
+        assert_eq!(fake.call_count(), 1, "nothing reached the model");
+    }
+
     #[test]
     fn a_prompt_handed_back_is_dropped_when_either_score_is_doubtful() {
         let terms = vec!["Acme".to_owned(), "Zed".to_owned()];
@@ -1146,7 +1229,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .all(|call| call.hints.terms == ["Acme"])
+                .all(|call| call.hints.terms == ["Acme"] && call.hints.language.is_none())
         );
         let segments: Vec<_> = events
             .iter()
@@ -1705,6 +1788,7 @@ mod tests {
         let mut handler = helper_handler();
         let req = serde_json::to_vec(&HelperRequest {
             model_path,
+            language: std::env::var("NOTETAKER_TEST_WHISPER_LANGUAGE").ok(),
             terms: std::env::var("NOTETAKER_TEST_WHISPER_TERMS")
                 .map(|terms| terms.split(',').map(str::to_owned).collect())
                 .unwrap_or_default(),
