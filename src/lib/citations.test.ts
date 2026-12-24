@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   findCitations,
   formatMemoryCitationLabel,
+  hasBothProvenanceKinds,
   parseCitation,
   renderEnhancedMarkdown,
   renderMemoryMarkdown,
   renderPlainTextWithCitations,
+  stripProvenanceFromFragment,
 } from "./citations";
+import type { LineOrigin } from "../types/ipc";
 
 describe("citations", () => {
   it("parses uncapped minutes like [75:30] and rejects invalid seconds like [99:99]", () => {
@@ -156,6 +159,178 @@ describe("citations", () => {
     expect(label).toEqual({
       display: "[Design review @ 01:30]",
       aria: "Open Design review @ 01:30",
+    });
+  });
+
+  describe("provenance", () => {
+    function parse(html: string): Document {
+      return new DOMParser().parseFromString(html, "text/html");
+    }
+
+    it("marks paragraphs, keeps headings/dividers/code unmarked, and marks multi-line blocks user only when all non-neutral lines are user", () => {
+      const md = [
+        "# Heading",
+        "",
+        "---",
+        "",
+        "My line",
+        "Still mine",
+        "",
+        "My first",
+        "AI second",
+        "",
+        "Only AI",
+        "",
+        "```txt",
+        "code line",
+        "```",
+      ].join("\n");
+      const origins: LineOrigin[] = [
+        "user", // # Heading (must stay unmarked)
+        "neutral",
+        "user", // --- (must stay unmarked)
+        "neutral",
+        "user",
+        "user",
+        "neutral",
+        "user",
+        "ai",
+        "neutral",
+        "ai",
+        "neutral",
+        "user", // fenced code (must stay unmarked)
+        "ai",
+        "user",
+      ];
+
+      const html = renderEnhancedMarkdown(md, origins);
+      const doc = parse(html);
+      expect(doc.querySelector("h1")?.getAttribute("class")).toBeNull();
+      expect(doc.querySelector("hr")?.getAttribute("class")).toBeNull();
+      expect(doc.querySelector("pre")?.getAttribute("class")).toBeNull();
+      const codeClass = doc.querySelector("code")?.getAttribute("class") ?? "";
+      expect(codeClass).not.toContain("from-user");
+      expect(codeClass).not.toContain("from-ai");
+      expect(doc.querySelector("code")?.getAttribute("title")).toBeNull();
+
+      const paras = [...doc.querySelectorAll("p")];
+      expect(paras).toHaveLength(3);
+      expect(paras[0]?.getAttribute("class")).toBe("from-user");
+      expect(paras[0]?.getAttribute("title")).toBe("From your notes");
+      expect(paras[1]?.getAttribute("class")).toBe("from-ai");
+      expect(paras[1]?.getAttribute("title")).toBeNull();
+      expect(paras[2]?.getAttribute("class")).toBe("from-ai");
+      expect(hasBothProvenanceKinds(html)).toBe(true);
+    });
+
+    it("handles tight lists, loose lists, and nested lists without marking parent li", () => {
+      const tight = ["- user item", "- ai parent", "  - user child", "  - ai child", "- last user"].join("\n");
+      const tightOrigins: LineOrigin[] = ["user", "ai", "user", "ai", "user"];
+      const tightDoc = parse(renderEnhancedMarkdown(tight, tightOrigins));
+      const topItems = [...tightDoc.querySelectorAll(":scope > body > ul > li")];
+      expect(topItems).toHaveLength(3);
+      expect(topItems[0]?.getAttribute("class")).toBe("from-user");
+      expect(topItems[0]?.getAttribute("title")).toBe("From your notes");
+      // Parent with nested list: li stays unmarked, own text span carries origin
+      expect(topItems[1]?.getAttribute("class")).toBeNull();
+      expect(topItems[1]?.querySelector(":scope > span")?.getAttribute("class")).toBe("from-ai");
+      const nested = [...topItems[1]!.querySelectorAll(":scope > ul > li")];
+      expect(nested[0]?.getAttribute("class")).toBe("from-user");
+      expect(nested[0]?.getAttribute("title")).toBe("From your notes");
+      expect(nested[1]?.getAttribute("class")).toBe("from-ai");
+      expect(topItems[2]?.getAttribute("class")).toBe("from-user");
+
+      const loose = ["- user parent", "", "  - ai child", "", "  - user child", "", "- trailing ai"].join("\n");
+      const looseOrigins: LineOrigin[] = ["user", "neutral", "ai", "neutral", "user", "neutral", "ai"];
+      const looseDoc = parse(renderEnhancedMarkdown(loose, looseOrigins));
+      const looseTop = [...looseDoc.querySelectorAll(":scope > body > ul > li")];
+      expect(looseTop).toHaveLength(2);
+      expect(looseTop[0]?.getAttribute("class")).toBeNull();
+      expect(looseTop[0]?.querySelector(":scope > p")?.getAttribute("class")).toBe("from-user");
+      expect(looseTop[0]?.querySelector(":scope > p")?.getAttribute("title")).toBe("From your notes");
+      const looseNested = [...looseTop[0]!.querySelectorAll(":scope > ul > li")];
+      expect(looseNested[0]?.getAttribute("class")).toBe("from-ai");
+      expect(looseNested[1]?.getAttribute("class")).toBe("from-user");
+      expect(looseTop[1]?.getAttribute("class")).toBe("from-ai");
+    });
+
+    it("marks table rows individually and skips the delimiter row", () => {
+      const md = ["| Owner | Task |", "| --- | --- |", "| Ana | Ship |", "| Ben | Review |"].join("\n");
+      const origins: LineOrigin[] = ["user", "neutral", "ai", "user"];
+      const doc = parse(renderEnhancedMarkdown(md, origins));
+      const rows = [...doc.querySelectorAll("tr")];
+      expect(rows).toHaveLength(3);
+      expect(rows[0]?.getAttribute("class")).toBe("from-user");
+      expect(rows[0]?.getAttribute("title")).toBe("From your notes");
+      expect(rows[1]?.getAttribute("class")).toBe("from-ai");
+      expect(rows[2]?.getAttribute("class")).toBe("from-user");
+    });
+
+    it("marks blockquotes and inner paragraphs accurately", () => {
+      const md = ["> user line", ">", "> ai line"].join("\n");
+      const origins: LineOrigin[] = ["user", "neutral", "ai"];
+      const doc = parse(renderEnhancedMarkdown(md, origins));
+      const quote = doc.querySelector("blockquote");
+      expect(quote?.getAttribute("class")).toBe("from-ai");
+      const paras = [...quote!.querySelectorAll("p")];
+      expect(paras[0]?.getAttribute("class")).toBe("from-user");
+      expect(paras[0]?.getAttribute("title")).toBe("From your notes");
+      expect(paras[1]?.getAttribute("class")).toBe("from-ai");
+    });
+
+    it("counts lines accurately for a list immediately after a code block", () => {
+      const md = ["```js", "const a = 1;", "```", "- mine", "- added"].join("\n");
+      const origins: LineOrigin[] = ["neutral", "neutral", "neutral", "user", "ai"];
+      const doc = parse(renderEnhancedMarkdown(md, origins));
+      expect(doc.querySelector("pre")?.getAttribute("class")).toBeNull();
+      const items = [...doc.querySelectorAll("li")];
+      expect(items).toHaveLength(2);
+      expect(items[0]?.getAttribute("class")).toBe("from-user");
+      expect(items[0]?.getAttribute("title")).toBe("From your notes");
+      expect(items[1]?.getAttribute("class")).toBe("from-ai");
+    });
+
+    it("renders plain without provenance when origins length mismatches", () => {
+      const md = "Line one\n\nLine two";
+      const html = renderEnhancedMarkdown(md, ["user"]);
+      expect(html).not.toContain("from-user");
+      expect(html).not.toContain("from-ai");
+      expect(html).not.toContain("From your notes");
+      expect(hasBothProvenanceKinds(html)).toBe(false);
+    });
+
+    it("still sanitises hostile Markdown when provenance is present", () => {
+      const md = [
+        "<script>window.__xss = 1</script>",
+        '<img src="x" onerror="alert(1)">',
+        '<button onclick="alert(2)">fake</button>',
+        "[Click](javascript:alert(3))",
+        "Safe line [00:12]",
+      ].join("\n\n");
+      const origins = md.split("\n").map((): LineOrigin => "user");
+      const html = renderEnhancedMarkdown(md, origins);
+      const doc = parse(html);
+      expect(doc.querySelector("script")).toBeNull();
+      expect(doc.querySelector("img")).toBeNull();
+      expect(doc.querySelector("button")?.getAttribute("data-ms")).toBe("12000");
+      expect(html.toLowerCase()).not.toContain("javascript:");
+      expect(html.toLowerCase()).not.toContain("onerror");
+      expect(html.toLowerCase()).not.toContain("onclick");
+    });
+
+    it("strips class, style, title, and button elements from copied fragments", () => {
+      const wrapper = document.createElement("div");
+      wrapper.innerHTML =
+        '<p class="from-user" style="color:red" title="From your notes">Hello <button type="button" class="citation" data-ms="5000">[00:05]</button><span class="from-ai" title="x">world</span></p>';
+      stripProvenanceFromFragment(wrapper);
+      expect(wrapper.querySelector("button")).toBeNull();
+      for (const el of wrapper.querySelectorAll("*")) {
+        expect(el.hasAttribute("class")).toBe(false);
+        expect(el.hasAttribute("style")).toBe(false);
+        expect(el.hasAttribute("title")).toBe(false);
+      }
+      expect(wrapper.textContent).toContain("Hello");
+      expect(wrapper.textContent).toContain("world");
     });
   });
 });

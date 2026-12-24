@@ -103,6 +103,7 @@ export function InlineStatusBar() {
   const openSettings = useAppStore((s) => s.openSettings);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const startRecording = useAppStore((s) => s.startRecording);
+  const vaultStatus = useAppStore((s) => s.vaultStatus);
 
   const models = useModelStore((s) => s.models);
   const isRecording = useRecordingStore((s) => s.meetingId !== null);
@@ -127,6 +128,7 @@ export function InlineStatusBar() {
       : null;
 
   const isLocalOnly = settings?.privacy_mode === "local_only";
+  const vaultMissing = vaultStatus?.state === "missing";
   const missingDeepgram =
     bootstrapped && !isLocalOnly && secretsStatus !== null && !secretsStatus.deepgram;
 
@@ -150,7 +152,8 @@ export function InlineStatusBar() {
     !readyBrief &&
     !showDetection &&
     !inboxFailure &&
-    !inboxWaiting
+    !inboxWaiting &&
+    !vaultMissing
   ) {
     return null;
   }
@@ -240,6 +243,14 @@ export function InlineStatusBar() {
       ) : null}
 
       {readyBrief ? <ReadyBriefLine brief={readyBrief} /> : null}
+
+      {vaultMissing ? (
+        <div className="flex items-center justify-between gap-3 py-0.5 text-muted" role="status">
+          <span>
+            Your vault folder is not available. The app keeps looking for it; nothing is lost.
+          </span>
+        </div>
+      ) : null}
 
       {missingDeepgram ? (
         <div className="flex items-center justify-between gap-3 py-0.5 text-muted" role="status">

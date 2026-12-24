@@ -8,6 +8,7 @@ import {
   type AnchorDraft,
   type Attendee,
   type ImportProgress,
+  type LineOrigin,
   type Meeting,
   type MeetingInsights,
   type MeetingSpeaker,
@@ -15,12 +16,14 @@ import {
   type OutsideRecording,
   type PermissionReport,
   type PrivacyPane,
+  type RetranscribeOptions,
   type SecretId,
   type SecretsStatus,
   type Settings,
   type Speaker,
   type SpeakerTarget,
   type VaultMeetingUpdated,
+  type VaultStatus,
 } from "../types/ipc";
 import { useAgendaStore } from "./agendaStore";
 import { useCopilotStore } from "./copilotStore";
@@ -75,6 +78,7 @@ interface AppStoreState {
   savedRawNotes: string;
   externalConflict: boolean;
   enhancedNotes: string | null;
+  enhancedOrigins: LineOrigin[];
   anchors: AnchorDraft[];
   speakers: MeetingSpeaker[];
   attendees: Attendee[];
@@ -96,6 +100,11 @@ interface AppStoreState {
   spacesDialogOpen: boolean;
   /** The meeting the Move dialog is open for. */
   moveMeetingId: string | null;
+  /** The meeting the Transcribe again dialog is open for. */
+  retranscribeMeetingId: string | null;
+  /** The meeting currently being transcribed again. */
+  retranscribingMeetingId: string | null;
+  vaultStatus: VaultStatus | null;
   isEnhancing: boolean;
   isRecordingActionPending: boolean;
   noticeError: string | null;
@@ -128,10 +137,13 @@ interface AppStoreState {
   handleVaultMeetingUpdated: (payload: VaultMeetingUpdated) => Promise<void>;
   importAudio: (path: string) => Promise<void>;
   handleImportProgress: (progress: ImportProgress) => Promise<void>;
+  retranscribe: (id: string, options: RetranscribeOptions) => Promise<void>;
   applyMovedMeeting: (meeting: Meeting) => void;
   /** The Audio Inbox made a meeting: listed, never opened. */
   addMeeting: (meeting: Meeting) => void;
   handleMeetingInsights: (payload: MeetingInsights) => Promise<void>;
+  loadVaultStatus: () => Promise<void>;
+  setVaultStatus: (status: VaultStatus) => void;
 
   loadKnownSpeakers: () => Promise<void>;
   assignSpeaker: (meetingId: string, label: string, target: SpeakerTarget) => Promise<boolean>;
@@ -167,6 +179,7 @@ interface AppStoreState {
   setConfirmDialog: (dialog: ConfirmDialogState | null) => void;
   setSpacesDialogOpen: (open: boolean) => void;
   setMoveMeetingId: (id: string | null) => void;
+  setRetranscribeMeetingId: (id: string | null) => void;
   dismissNoticeError: () => void;
   dismissInsightWarning: () => void;
   announce: (message: string) => void;
@@ -187,13 +200,20 @@ let knownSpeakersSeq = 0;
 let outsideRawSeq = 0;
 let outsideEnhancedSeq = 0;
 let echoSeq = 0;
+let vaultStatusSeq = 0;
 /**
  * Imports started in this window. Only their failures are this window's to report: the Audio
  * Inbox reports its own, once, in its own line.
  */
 const windowImports = new Set<string>();
+/** Meetings being transcribed again: their `import-progress` events are handled here, not as imports. */
+const retranscribingIds = new Set<string>();
 /** Rust asks once per token, and waits only a moment for the one answer. */
 const answeredQuitTokens = new Set<number>();
+
+function normalizeOrigins(value: unknown): LineOrigin[] {
+  return Array.isArray(value) ? (value as LineOrigin[]) : [];
+}
 
 const CONFLICT_GUARD_MESSAGE = "Choose Reload or Keep mine first.";
 
@@ -276,6 +296,7 @@ function openStartedMeeting(
     savedRawNotes: "",
     externalConflict: false,
     enhancedNotes: null,
+    enhancedOrigins: [],
     anchors: [],
     speakers: [],
     attendees: [],
@@ -333,6 +354,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   savedRawNotes: "",
   externalConflict: false,
   enhancedNotes: null,
+  enhancedOrigins: [],
   anchors: [],
   speakers: [],
   attendees: [],
@@ -352,6 +374,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   confirmDialog: null,
   spacesDialogOpen: false,
   moveMeetingId: null,
+  retranscribeMeetingId: null,
+  retranscribingMeetingId: null,
+  vaultStatus: null,
   isEnhancing: false,
   isRecordingActionPending: false,
   noticeError: null,
@@ -418,6 +443,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     // Load secondary Phase 2 data without blocking startup or vault setup.
+    void get().loadVaultStatus();
     void useSpacesStore.getState().load();
     void useInboxStore.getState().load();
     void useModelStore.getState().loadModels();
@@ -490,6 +516,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         savedRawNotes: detail.raw_notes,
         externalConflict: false,
         enhancedNotes: detail.enhanced_notes,
+        enhancedOrigins: normalizeOrigins(detail.enhanced_origins),
         anchors: toAnchorDrafts(detail.anchors),
         speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
         attendees: Array.isArray(detail.attendees) ? detail.attendees : [],
@@ -547,6 +574,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           savedRawNotes: deletedActive ? "" : state.savedRawNotes,
           externalConflict: deletedActive ? false : state.externalConflict,
           enhancedNotes: deletedActive ? null : state.enhancedNotes,
+          enhancedOrigins: deletedActive ? [] : state.enhancedOrigins,
           anchors: deletedActive ? [] : state.anchors,
           speakers: deletedActive ? [] : state.speakers,
           attendees: deletedActive ? [] : state.attendees,
@@ -709,6 +737,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         meetings: upsertMeeting(state.meetings, detail.meeting),
         activeMeeting: detail.meeting,
         enhancedNotes: detail.enhanced_notes,
+        enhancedOrigins: normalizeOrigins(detail.enhanced_origins),
         speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
         attendees: Array.isArray(detail.attendees) ? detail.attendees : [],
         // Typed on since the click: that text stays, and so does the banner with its choice.
@@ -832,6 +861,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         meetings: upsertMeeting(state.meetings, detail.meeting),
         activeMeeting: state.activeMeetingId === id ? detail.meeting : state.activeMeeting,
         enhancedNotes: state.activeMeetingId === id ? detail.enhanced_notes : state.enhancedNotes,
+        enhancedOrigins:
+          state.activeMeetingId === id
+            ? normalizeOrigins(detail.enhanced_origins)
+            : state.enhancedOrigins,
         activeTab: state.activeMeetingId === id ? "enhanced" : state.activeTab,
         liveAnnouncement: "Enhanced notes ready",
       }));
@@ -1025,6 +1058,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
         if (enhancedSeq === outsideEnhancedSeq) {
           next.enhancedNotes = detail.enhanced_notes;
+          next.enhancedOrigins = normalizeOrigins(detail.enhanced_origins);
         }
         if (rawSeq === outsideRawSeq && !rawDirty) {
           // Re-check dirtiness after the async read so edits typed in the meantime survive.
@@ -1052,25 +1086,51 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ noticeError: null });
     try {
       const meeting = await api.importAudio(path, useSpacesStore.getState().filter);
-      windowImports.add(meeting.id);
-      set((state) => ({
-        meetings: upsertMeeting(state.meetings, meeting),
-        importProgress: {
-          ...state.importProgress,
-          [meeting.id]: {
-            meeting_id: meeting.id,
-            stage: "converting",
-            message: "Preparing audio",
+      const already = get().importProgress[meeting.id];
+      if (!already || (already.stage !== "done" && already.stage !== "failed")) {
+        windowImports.add(meeting.id);
+      }
+      set((state) => {
+        const existing = state.importProgress[meeting.id];
+        // A fast import-progress event can land before invoke() resolves; keep it and report failure once.
+        if (existing) {
+          return {
+            meetings: upsertMeeting(state.meetings, meeting),
+            ...(existing.stage === "failed"
+              ? {
+                  noticeError:
+                    existing.message ||
+                    "Audio import failed. Check the file format and try again.",
+                  liveAnnouncement: "Audio import failed",
+                }
+              : existing.stage === "done"
+                ? { liveAnnouncement: "Audio import finished" }
+                : { liveAnnouncement: `Importing ${meeting.title}` }),
+          };
+        }
+        return {
+          meetings: upsertMeeting(state.meetings, meeting),
+          importProgress: {
+            ...state.importProgress,
+            [meeting.id]: {
+              meeting_id: meeting.id,
+              stage: "converting",
+              message: "Preparing audio",
+            },
           },
-        },
-        liveAnnouncement: `Importing ${meeting.title}`,
-      }));
+          liveAnnouncement: `Importing ${meeting.title}`,
+        };
+      });
     } catch (error) {
       set({ noticeError: formatAppError(error, "Could not import audio").message });
     }
   },
 
   handleImportProgress: async (progress) => {
+    if (retranscribingIds.has(progress.meeting_id)) {
+      return;
+    }
+
     set((state) => ({
       importProgress: {
         ...state.importProgress,
@@ -1094,6 +1154,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               meetings: upsertMeeting(state.meetings, detail.meeting),
               activeMeeting: detail.meeting,
               enhancedNotes: detail.enhanced_notes,
+              enhancedOrigins: normalizeOrigins(detail.enhanced_origins),
             }));
           }
         } catch {
@@ -1106,6 +1167,71 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         liveAnnouncement: "Audio import failed",
       });
     }
+  },
+
+  retranscribe: async (id, options) => {
+    if (get().retranscribingMeetingId !== null) return;
+    retranscribingIds.add(id);
+    set({
+      retranscribingMeetingId: id,
+      noticeError: null,
+      liveAnnouncement: "Transcribing again",
+    });
+    try {
+      const detail = await api.retranscribeMeeting(id, options);
+      // Never touch rawNotes, savedRawNotes, anchors, notesVersion, notesReloads, or save state.
+      set((state) => {
+        const nextProgress = { ...state.importProgress };
+        delete nextProgress[id];
+        const isOpen = state.activeMeetingId === id;
+        if (isOpen) {
+          useTranscriptStore.getState().setMeetingTranscript(detail.meeting.id, detail.segments);
+        }
+        return {
+          retranscribingMeetingId: null,
+          meetings: upsertMeeting(state.meetings, detail.meeting),
+          importProgress: nextProgress,
+          ...(isOpen
+            ? {
+                activeMeeting: detail.meeting,
+                speakers: Array.isArray(detail.speakers) ? detail.speakers : [],
+                attendees: Array.isArray(detail.attendees) ? detail.attendees : [],
+              }
+            : {}),
+          liveAnnouncement: "Transcript updated",
+        };
+      });
+    } catch (error) {
+      set((state) => {
+        const nextProgress = { ...state.importProgress };
+        delete nextProgress[id];
+        return {
+          retranscribingMeetingId: null,
+          importProgress: nextProgress,
+          noticeError: formatAppError(error, "Could not transcribe again").message,
+          liveAnnouncement: "Could not transcribe again",
+        };
+      });
+    } finally {
+      retranscribingIds.delete(id);
+    }
+  },
+
+  loadVaultStatus: async () => {
+    const seq = ++vaultStatusSeq;
+    try {
+      const status = await api.vaultStatus();
+      if (seq === vaultStatusSeq && status) {
+        set({ vaultStatus: status });
+      }
+    } catch {
+      // Leave current status unchanged if unavailable.
+    }
+  },
+
+  setVaultStatus: (vaultStatus) => {
+    vaultStatusSeq += 1;
+    set({ vaultStatus });
   },
 
   applyMovedMeeting: (meeting) => {
@@ -1423,6 +1549,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setConfirmDialog: (confirmDialog) => set({ confirmDialog }),
   setSpacesDialogOpen: (spacesDialogOpen) => set({ spacesDialogOpen }),
   setMoveMeetingId: (moveMeetingId) => set({ moveMeetingId }),
+  setRetranscribeMeetingId: (retranscribeMeetingId) => set({ retranscribeMeetingId }),
   dismissNoticeError: () => set({ noticeError: null }),
   dismissInsightWarning: () => set({ insightWarning: null }),
   announce: (liveAnnouncement) => set({ liveAnnouncement }),
@@ -1437,7 +1564,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     outsideRawSeq = 0;
     outsideEnhancedSeq = 0;
     echoSeq = 0;
+    vaultStatusSeq = 0;
     windowImports.clear();
+    retranscribingIds.clear();
     answeredQuitTokens.clear();
     useRecordingStore.getState().reset();
     useTranscriptStore.getState().clear();
@@ -1464,6 +1593,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       savedRawNotes: "",
       externalConflict: false,
       enhancedNotes: null,
+      enhancedOrigins: [],
       anchors: [],
       speakers: [],
       attendees: [],
@@ -1482,6 +1612,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       confirmDialog: null,
       spacesDialogOpen: false,
       moveMeetingId: null,
+      retranscribeMeetingId: null,
+      retranscribingMeetingId: null,
+      vaultStatus: null,
       isEnhancing: false,
       isRecordingActionPending: false,
       noticeError: null,
