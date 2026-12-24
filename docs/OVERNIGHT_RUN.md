@@ -65,7 +65,7 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 | 0. Plan, challenger, Wave 0 (migration 0005, contracts, stubs, wiring) | COMPLETED: 16 challenger findings taken; 362 Rust (6 ignored) and 121 frontend tests |
 | 1. W1 hardening, W2 audio and transcription, W3 Spaces and calendar, W4 Audio Inbox; Gate 1 | COMPLETED: W1 (`cbbf17c`), W2 (`efd9b6d` + `87d44c3`), W3 (`19afcf9`), W4 (`eb7b2dc`) |
 | 2. W5 frontend; Gate 2 | COMPLETED: W5 (`d01298e` + `91e3574`); 532 Rust (6 ignored) and 208 frontend tests; entry 104.55 kB gzip |
-| 3. QA-1 backend, QA-2 frontend and visual; fixes; final build | IN PROGRESS: QA-1 and QA-2 launched on Gemini Helium, high |
+| 3. QA-1 backend, QA-2 frontend and visual; fixes; final build | COMPLETED (`5e8dd26`, `8686a98`, fixes `2f0b882`); 9.96 MiB `.app`, 104.71 kB gzip entry, 564 Rust (7 ignored) and 255 frontend tests, MCP smoke and dev boot pass |
 
 ### Gate 1 reading (done while the workers build; the merge still needs each worker's report)
 

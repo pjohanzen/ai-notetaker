@@ -71,10 +71,10 @@ The run's own log, with every model choice and failover, is `docs/OVERNIGHT_RUN.
 | Wave 1: `hardening` (quit flush, atomic export, the Mac's clock, watcher recovery) | Claude Sonnet 5.6 worker | COMPLETED (`cbbf17c`) |
 | Wave 1: `spaces-join-calendar` (Spaces, moving meetings, scoped memory and MCP, join links) | Claude Sonnet 5.6 worker | COMPLETED (`19afcf9`) |
 | Wave 1: `audio-inbox` | Claude Sonnet 5.6 worker, Opus | COMPLETED (`eb7b2dc`) |
-| Wave 1: `audio-glossary-retranscribe` (glossary, speaker bleed, language, transcribing again) | Claude Sonnet 5.6, then Claude Opus 5.5 worker | PLANNED |
-| Wave 2: `phase4-frontend` | Claude Sonnet 5.6, then Claude Opus 5.5 worker | PLANNED |
-| Wave 3: backend QA, frontend and visual QA | Workers | PLANNED |
-| Final build, footprint audit, live checks | Lead | PLANNED |
+| Wave 1: `audio-glossary-retranscribe` (glossary, speaker bleed, language, transcribing again) | Claude Sonnet 5.6, Opus 5.5, then Gemini Helium (High) | COMPLETED (`efd9b6d` + `87d44c3`) |
+| Wave 2: `phase4-frontend` | Claude Sonnet 5.6, Opus 5.5, then Gemini Helium (High) | COMPLETED (`d01298e` + `91e3574`) |
+| Wave 3: backend QA, frontend and visual QA | Gemini Helium (High) workers | COMPLETED (`5e8dd26`, `8686a98`, fixes `2f0b882`) |
+| Final build, footprint audit, live checks | Lead | COMPLETED |
 | Speaker bleed on a real call, a Voice Memo through the inbox, Join & Record on a real invitation, Cmd+Q right after typing | Manual | WAITING ON EXTERNAL PARTY |
 
 ## Later phases
