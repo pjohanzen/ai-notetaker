@@ -103,6 +103,7 @@ interface AppStoreState {
   leaveNotes: (leaveAnyway: () => void) => Promise<boolean>;
   reloadActiveMeetingFromDisk: () => Promise<void>;
   keepMyRawNotes: () => Promise<boolean>;
+  flushBeforeQuit: (token: number) => Promise<void>;
 
   enhanceNotes: (id: string, allowCloud?: boolean) => Promise<void>;
   startRecording: (title?: string | null, eventId?: string | null) => Promise<void>;
@@ -163,6 +164,8 @@ let insightsSeq = 0;
 let knownSpeakersSeq = 0;
 let outsideRawSeq = 0;
 let outsideEnhancedSeq = 0;
+/** Rust asks once per token, and waits only a moment for the one answer. */
+const answeredQuitTokens = new Set<number>();
 
 const CONFLICT_GUARD_MESSAGE = "Choose Reload or Keep mine first.";
 
@@ -737,6 +740,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const next = saveChain.then(run, run);
     saveChain = next;
     return next;
+  },
+
+  flushBeforeQuit: async (token) => {
+    if (answeredQuitTokens.has(token)) return;
+    answeredQuitTokens.add(token);
+    try {
+      // Typing goes on while a save runs. No dialog may open here: nobody is left to answer it.
+      while (get().activeMeetingId && get().isDirty && !get().externalConflict) {
+        const meetingId = get().activeMeetingId;
+        if (!(await get().flushRawNotes()) && get().activeMeetingId === meetingId) break;
+      }
+      const { activeMeetingId, isDirty, rawNotes } = get();
+      // Refused or behind the banner: a new file beside the meeting's overwrites nothing.
+      if (activeMeetingId && isDirty) await api.saveNotesCopy(activeMeetingId, rawNotes);
+    } catch {
+      // A failed copy has nobody left to tell, and quitting goes on.
+    } finally {
+      try {
+        await api.quitFlushed(token);
+      } catch {
+        // Rust stops waiting by itself.
+      }
+    }
   },
 
   enhanceNotes: async (id, allowCloud = false) => {
@@ -1320,6 +1346,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     knownSpeakersSeq = 0;
     outsideRawSeq = 0;
     outsideEnhancedSeq = 0;
+    answeredQuitTokens.clear();
     useRecordingStore.getState().reset();
     useTranscriptStore.getState().clear();
     usePlayerStore.getState().clearRequest();

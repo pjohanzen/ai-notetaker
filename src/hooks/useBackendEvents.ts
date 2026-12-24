@@ -166,6 +166,13 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
       lifecycle,
     );
 
+    attach(
+      on("flush-before-quit", ({ token }) => {
+        void useAppStore.getState().flushBeforeQuit(token);
+      }),
+      lifecycle,
+    );
+
     try {
       const webview = getCurrentWebview();
       attach(
