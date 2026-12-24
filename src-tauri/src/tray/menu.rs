@@ -1,8 +1,10 @@
 //! The menu bar item's menu and title as plain values, so they are tested without macOS.
 
-use chrono::{DateTime, Local, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
-use crate::contracts::{CalendarEvent, MeetingDetection, PrivacyMode, TRAY_START_LEAD_MS};
+use crate::contracts::{
+    CalendarEvent, JoinService, MeetingDetection, PrivacyMode, TRAY_START_LEAD_MS,
+};
 
 /// What the menu shows, read from the app's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +36,10 @@ pub enum MenuAction {
     StartEvent {
         event_id: String,
     },
+    /// Record against the event, then open its call.
+    JoinEvent {
+        event_id: String,
+    },
     ShowWindow,
     HideWindow,
     Quit,
@@ -53,6 +59,7 @@ impl MenuAction {
             Self::Start => format!("{PREFIX}start"),
             Self::Stop => format!("{PREFIX}stop"),
             Self::StartEvent { event_id } => format!("{PREFIX}event:{event_id}"),
+            Self::JoinEvent { event_id } => format!("{PREFIX}join:{event_id}"),
             Self::ShowWindow => format!("{PREFIX}show"),
             Self::HideWindow => format!("{PREFIX}hide"),
             Self::Quit => format!("{PREFIX}quit"),
@@ -73,6 +80,7 @@ impl MenuAction {
             ("start", None) => Self::Start,
             ("stop", None) => Self::Stop,
             ("event", Some(event_id)) => Self::StartEvent { event_id },
+            ("join", Some(event_id)) => Self::JoinEvent { event_id },
             ("show", None) => Self::ShowWindow,
             ("hide", None) => Self::HideWindow,
             ("quit", None) => Self::Quit,
@@ -108,8 +116,21 @@ fn line(name: &str, label: impl Into<String>) -> Entry {
     }
 }
 
-/// The menu, top to bottom.
-pub fn menu_model(state: &MenuState, now: DateTime<Utc>) -> Vec<Entry> {
+fn service_name(service: JoinService) -> &'static str {
+    match service {
+        JoinService::Zoom => "Zoom",
+        JoinService::GoogleMeet => "Google Meet",
+        JoinService::Teams => "Teams",
+        JoinService::Webex => "Webex",
+    }
+}
+
+/// The menu, top to bottom. `clock` writes a time of day the way this Mac does.
+pub fn menu_model(
+    state: &MenuState,
+    now: DateTime<Utc>,
+    clock: &dyn Fn(DateTime<Utc>) -> String,
+) -> Vec<Entry> {
     let mut entries = Vec::new();
 
     if let Some(detection) = &state.detection {
@@ -154,14 +175,23 @@ pub fn menu_model(state: &MenuState, now: DateTime<Utc>) -> Vec<Entry> {
         && let Some(start) = parse_time(&event.starts_at)
     {
         let soon = start <= now + TimeDelta::milliseconds(TRAY_START_LEAD_MS);
-        let time = start.with_timezone(&Local).format("%H:%M");
+        let clickable = soon && !state.recording;
         entries.push(action(
             MenuAction::StartEvent {
                 event_id: event.id.clone(),
             },
-            format!("{} at {time}", event.title),
-            soon && !state.recording,
+            format!("{} at {}", event.title, clock(start)),
+            clickable,
         ));
+        if clickable && let Some(service) = event.join_service {
+            entries.push(action(
+                MenuAction::JoinEvent {
+                    event_id: event.id.clone(),
+                },
+                format!("Join & Record on {}", service_name(service)),
+                true,
+            ));
+        }
     }
 
     if let Some(privacy) = state.privacy {
@@ -281,15 +311,14 @@ mod tests {
         })
     }
 
-    fn local_time(event: &CalendarEvent) -> String {
-        parse_time(&event.starts_at)
-            .map(|start| start.with_timezone(&Local).format("%H:%M").to_string())
-            .unwrap_or_default()
+    /// Not the Mac's clock, so no test depends on its settings.
+    fn utc_clock(time: DateTime<Utc>) -> String {
+        time.format("%Hh%M").to_string()
     }
 
     #[test]
     fn idle_menu_is_start_privacy_window_and_quit() {
-        let entries = menu_model(&idle_state(), now());
+        let entries = menu_model(&idle_state(), now(), &utc_clock);
         assert_eq!(
             items(&entries),
             vec![
@@ -315,7 +344,7 @@ mod tests {
             window_visible: false,
             ..idle_state()
         };
-        let entries = menu_model(&state, now());
+        let entries = menu_model(&state, now(), &utc_clock);
         assert_eq!(
             find(&entries, "Stop Recording").map(|(id, _)| MenuAction::from_id(id)),
             Some(Some(MenuAction::Stop))
@@ -351,7 +380,8 @@ mod tests {
             next_event: Some(later),
             ..idle_state()
         };
-        let clickable = |at| find(&menu_model(&state, at), "Standup later").map(|(_, on)| on);
+        let clickable =
+            |at| find(&menu_model(&state, at, &utc_clock), "Standup later").map(|(_, on)| on);
         assert_eq!(clickable(start - lead - TimeDelta::seconds(1)), Some(false));
         assert_eq!(clickable(start - lead), Some(true));
     }
@@ -362,18 +392,17 @@ mod tests {
             privacy: None,
             ..idle_state()
         };
-        assert!(find(&menu_model(&state, now()), "Privacy").is_none());
+        assert!(find(&menu_model(&state, now(), &utc_clock), "Privacy").is_none());
     }
 
     #[test]
     fn next_event_within_lead_is_enabled_and_starts_against_it() {
-        let soon = event("e1", 29, 30);
         let state = MenuState {
-            next_event: Some(soon.clone()),
+            next_event: Some(event("e1", 29, 30)),
             ..idle_state()
         };
-        let entries = menu_model(&state, now());
-        let label = format!("Standup e1 at {}", local_time(&soon));
+        let entries = menu_model(&state, now(), &utc_clock);
+        let label = "Standup e1 at 10h29".to_owned();
         let (id, enabled) = find(&entries, &label).unwrap_or(("", false));
         assert!(enabled);
         assert_eq!(
@@ -393,7 +422,7 @@ mod tests {
             ..idle_state()
         };
         assert_eq!(
-            find(&menu_model(&state, now()), "Standup e1").map(|(_, e)| e),
+            find(&menu_model(&state, now(), &utc_clock), "Standup e1").map(|(_, e)| e),
             Some(false)
         );
     }
@@ -405,7 +434,7 @@ mod tests {
             ..idle_state()
         };
         assert_eq!(
-            find(&menu_model(&state, now()), "Standup e1").map(|(_, e)| e),
+            find(&menu_model(&state, now(), &utc_clock), "Standup e1").map(|(_, e)| e),
             Some(true)
         );
     }
@@ -417,19 +446,68 @@ mod tests {
             ..idle_state()
         };
         assert_eq!(
-            find(&menu_model(&state, now()), "Standup e1").map(|(_, e)| e),
+            find(&menu_model(&state, now(), &utc_clock), "Standup e1").map(|(_, e)| e),
             Some(true)
         );
         state.recording = true;
         assert_eq!(
-            find(&menu_model(&state, now()), "Standup e1").map(|(_, e)| e),
+            find(&menu_model(&state, now(), &utc_clock), "Standup e1").map(|(_, e)| e),
             Some(false)
         );
     }
 
+    fn call(id: &str, start_offset_min: i64, service: JoinService) -> CalendarEvent {
+        CalendarEvent {
+            join_service: Some(service),
+            ..event(id, start_offset_min, 30)
+        }
+    }
+
+    #[test]
+    fn a_clickable_event_with_a_call_also_offers_join_and_record() {
+        for (service, name) in [
+            (JoinService::Zoom, "Zoom"),
+            (JoinService::GoogleMeet, "Google Meet"),
+            (JoinService::Teams, "Teams"),
+            (JoinService::Webex, "Webex"),
+        ] {
+            let state = MenuState {
+                next_event: Some(call("e:1", 5, service)),
+                ..idle_state()
+            };
+            let entries = menu_model(&state, now(), &utc_clock);
+            let shown = items(&entries);
+            // Directly under the event's line.
+            assert_eq!(shown[1].0, "Standup e:1 at 10h05");
+            assert_eq!(shown[2], (format!("Join & Record on {name}"), true));
+            assert_eq!(
+                find(&entries, "Join & Record").map(|(id, _)| MenuAction::from_id(id)),
+                Some(Some(MenuAction::JoinEvent {
+                    event_id: "e:1".into()
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn join_and_record_needs_a_call_an_event_in_reach_and_no_recording() {
+        let offered = |next_event, recording| {
+            let state = MenuState {
+                next_event: Some(next_event),
+                recording,
+                ..idle_state()
+            };
+            find(&menu_model(&state, now(), &utc_clock), "Join & Record").is_some()
+        };
+        assert!(offered(call("e1", 30, JoinService::Zoom), false));
+        assert!(!offered(call("e1", 31, JoinService::Zoom), false));
+        assert!(!offered(call("e1", -5, JoinService::Zoom), true));
+        assert!(!offered(event("e1", 5, 30), false));
+    }
+
     #[test]
     fn no_event_leaves_the_line_out() {
-        let entries = menu_model(&idle_state(), now());
+        let entries = menu_model(&idle_state(), now(), &utc_clock);
         assert!(
             entries
                 .iter()
@@ -468,7 +546,7 @@ mod tests {
             detection: Some(detection(Some(event("e1", -1, 30)), Some("Zoom"))),
             ..idle_state()
         };
-        let entries = menu_model(&state, now());
+        let entries = menu_model(&state, now(), &utc_clock);
         let shown = items(&entries);
         assert_eq!(shown[0], ("Meeting detected: Standup e1".into(), false));
         assert_eq!(shown[1], ("Start Recording".into(), true));
@@ -509,14 +587,14 @@ mod tests {
             ..idle_state()
         };
         assert_eq!(
-            items(&menu_model(&with_app, now()))[0].0,
+            items(&menu_model(&with_app, now(), &utc_clock))[0].0,
             "Meeting detected: Zoom"
         );
         let unnamed = MenuState {
             detection: Some(detection(None, None)),
             ..idle_state()
         };
-        let entries = menu_model(&unnamed, now());
+        let entries = menu_model(&unnamed, now(), &utc_clock);
         assert_eq!(items(&entries)[0].0, "Meeting detected: microphone in use");
         assert_eq!(
             find(&entries, "Start Recording").map(|(id, _)| MenuAction::from_id(id)),
@@ -528,10 +606,10 @@ mod tests {
     fn every_item_id_is_unique() {
         let state = MenuState {
             detection: Some(detection(Some(event("e1", -1, 30)), None)),
-            next_event: Some(event("e1", -1, 30)),
+            next_event: Some(call("e1", -1, JoinService::Zoom)),
             ..idle_state()
         };
-        let ids: Vec<String> = menu_model(&state, now())
+        let ids: Vec<String> = menu_model(&state, now(), &utc_clock)
             .into_iter()
             .filter_map(|entry| match entry {
                 Entry::Item { id, .. } => Some(id),
@@ -558,6 +636,9 @@ mod tests {
             MenuAction::Start,
             MenuAction::Stop,
             MenuAction::StartEvent {
+                event_id: "id:with:colons".into(),
+            },
+            MenuAction::JoinEvent {
                 event_id: "id:with:colons".into(),
             },
             MenuAction::ShowWindow,

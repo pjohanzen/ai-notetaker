@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use objc2::MainThreadMarker;
+use objc2_foundation::{NSDate, NSDateFormatter, NSDateFormatterStyle};
 use tauri::{
     AppHandle, Manager, WindowEvent, Wry,
     async_runtime::JoinHandle,
@@ -421,7 +422,7 @@ fn apply_snapshot(app: &AppHandle, snapshot: Snapshot) {
         privacy: snapshot.privacy,
         window_visible,
     };
-    let entries = menu::menu_model(&state, Utc::now());
+    let entries = menu::menu_model(&state, Utc::now(), &short_time());
     if tray.main().shown_menu != entries {
         match build_menu(app, &entries).and_then(|menu| item.set_menu(Some(menu))) {
             Ok(()) => tray.main().shown_menu = entries,
@@ -442,6 +443,20 @@ fn apply_snapshot(app: &AppHandle, snapshot: Snapshot) {
         start_timer(app, &tray);
     } else {
         stop_timer(&tray);
+    }
+}
+
+/// The time of day as this Mac writes it, 12 or 24 hour as System Settings says. One formatter for
+/// each refresh, so a changed setting shows at the next.
+fn short_time() -> impl Fn(DateTime<Utc>) -> String {
+    let formatter = NSDateFormatter::new();
+    formatter.setDateStyle(NSDateFormatterStyle::NoStyle);
+    formatter.setTimeStyle(NSDateFormatterStyle::ShortStyle);
+    move |time| {
+        let seconds = time.timestamp_millis() as f64 / 1_000.0;
+        formatter
+            .stringFromDate(&NSDate::dateWithTimeIntervalSince1970(seconds))
+            .to_string()
     }
 }
 
@@ -558,6 +573,9 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
                 event_id: Some(event_id),
             },
         ),
+        MenuAction::JoinEvent { event_id } => {
+            recording_from_outside(app, OutsideRequest::JoinAndStart { event_id });
+        }
         MenuAction::Stop => recording_from_outside(app, OutsideRequest::Stop),
         MenuAction::Snooze { detection_id } => {
             answer_prompt(app, detection_id, crate::detect::snooze);
@@ -576,8 +594,9 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
             }
             refresh(app);
         }
-        // The exit handler finalizes a running recording.
-        MenuAction::Quit => app.exit(0),
+        // The same path as Cmd+Q: the window saves, then the exit handler finalizes a
+        // running recording.
+        MenuAction::Quit => crate::quit::request(app),
     }
 }
 
@@ -620,6 +639,24 @@ fn accept_press(last: &mut Option<Instant>, now: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The wording depends on the Mac's settings; that it is a short time of day does not.
+    #[test]
+    fn the_macs_short_time_has_no_date_and_no_seconds() {
+        let clock = short_time();
+        let at = |text: &str| {
+            clock(
+                DateTime::parse_from_rfc3339(text)
+                    .map(|time| time.with_timezone(&Utc))
+                    .unwrap(),
+            )
+        };
+        let time = at("2026-03-02T13:07:00Z");
+        assert!(!time.is_empty() && time.chars().count() <= 12, "{time:?}");
+        // Neither the day nor the seconds are in it.
+        assert_eq!(time, at("2026-03-03T13:07:45Z"));
+        assert_ne!(time, at("2026-03-02T13:08:00Z"));
+    }
 
     #[test]
     fn presses_within_half_a_second_of_the_last_accepted_are_ignored() {

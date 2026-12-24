@@ -7,14 +7,23 @@
 //! for the index is decided by `Store::sync_vault_file` in `storage/vault_sync.rs`. The rules
 //! are in `docs/swarm/phase3.5/PLAN.md` ("Watcher rules").
 //!
+//! Phase 4 (`docs/swarm/phase4/1-hardening.md`): the folders below the vault are watched too.
+//! Finder reports a renamed folder rather than the files in it, so an event for a folder looks at
+//! the meetings below it. The whole vault is walked only at start, when it comes back and when
+//! FSEvents lost events, and then only for a meeting whose file is missing. A vault folder that
+//! goes away is looked for every [`VAULT_CHECK_MS`]; meanwhile nothing is reported or written.
+//!
 //! The watcher never starts an embedding. It reports each change to its callback, and the
 //! caller (`insights::notes_edited_outside`) never embeds for a Local-Only meeting.
 //!
 //! [`VAULT_DEBOUNCE_MS`]: crate::contracts::VAULT_DEBOUNCE_MS
 //! [`VAULT_DEBOUNCE_MAX_MS`]: crate::contracts::VAULT_DEBOUNCE_MAX_MS
 //! [`SELF_WRITE_TTL_MS`]: crate::contracts::SELF_WRITE_TTL_MS
+//! [`VAULT_CHECK_MS`]: crate::contracts::VAULT_CHECK_MS
 
 mod debounce;
+#[cfg(test)]
+mod phase4_tests;
 #[cfg(test)]
 mod qa_tests;
 mod registry;
@@ -23,6 +32,7 @@ use std::{
     collections::HashSet,
     fs,
     io::{self, Read},
+    os::macos::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -33,14 +43,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use notify::{RecursiveMode, Watcher};
+use notify::{
+    EventKind, RecursiveMode, Watcher,
+    event::{CreateKind, ModifyKind, RemoveKind},
+};
 
 use crate::{
     contracts::{
-        AppError, AppResult, VAULT_DEBOUNCE_MAX_MS, VAULT_DEBOUNCE_MS, VaultMeetingUpdated,
-        VaultState, VaultStatus,
+        AppError, AppResult, Meeting, SPACE_MAX_DEPTH, VAULT_CHECK_MS, VAULT_DEBOUNCE_MAX_MS,
+        VAULT_DEBOUNCE_MS, VaultChange, VaultMeetingUpdated, VaultState, VaultStatus,
     },
-    storage::Store,
+    storage::{Store, spaces::space_of_file},
 };
 
 use debounce::Debouncer;
@@ -55,12 +68,14 @@ const STOP_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 const BATCH_SLACK: Duration = Duration::from_millis(100);
 /// How much of an unknown file reconcile reads to decide whether it is worth reading whole.
 const HEAD_BYTES: u64 = 4096;
+/// The `st_flags` bit of a file that is only in iCloud. Opening such a file downloads it, so the
+/// watcher never does.
+const SF_DATALESS: u32 = 0x4000_0000;
 
 /// Receives each change the index took in, on the watcher's thread. Must return quickly.
 pub type OnVaultUpdate = Arc<dyn Fn(VaultMeetingUpdated) + Send + Sync + 'static>;
 
 /// What the watcher noticed about the vault itself.
-#[expect(dead_code)] // W1 sends them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultSignal {
     /// The folder went away or came back.
@@ -93,10 +108,12 @@ impl Drop for DoneGuard {
     }
 }
 
-/// Watches one vault folder. Dropping it stops the FSEvents stream and ends its thread.
+/// Watches one vault folder and everything below it, also across the folder going away and coming
+/// back. Dropping it stops the FSEvents stream and ends its thread.
 pub struct VaultWatcher {
     vault_dir: PathBuf,
-    events: Option<notify::RecommendedWatcher>,
+    /// Set while the folder is gone.
+    missing: Arc<AtomicBool>,
     stop_tx: Option<mpsc::Sender<WatcherMsg>>,
     stopped: Arc<AtomicBool>,
     done_rx: mpsc::Receiver<()>,
@@ -105,59 +122,55 @@ pub struct VaultWatcher {
 
 impl VaultWatcher {
     /// Starts watching `vault_dir`, and reconciles every meeting file in it once, in the
-    /// background.
+    /// background. A folder that is not there is waited for.
+    #[cfg(test)] // The app starts it through `VaultWatch`, which also wants the signals.
     pub fn start(vault_dir: &Path, store: Arc<Store>, on_update: OnVaultUpdate) -> AppResult<Self> {
-        if !vault_dir.is_dir() {
-            return Err(AppError::VaultMissing(format!(
-                "Vault folder does not exist: {}",
-                vault_dir.display()
-            )));
-        }
-
-        let vault_buf = vault_dir.to_path_buf();
-        let canon_vault = fs::canonicalize(vault_dir).unwrap_or_else(|_| vault_buf.clone());
-
-        let (tx, rx) = mpsc::channel::<WatcherMsg>();
-        let event_tx = tx.clone();
-        // Never take a lock or block inside the FSEvents callback: FsEventWatcher::stop spins
-        // until its run loop is idle, so blocking here would deadlock retarget and quit.
-        let mut events = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let _ = event_tx.send(WatcherMsg::Notify(res));
-        })
-        .map_err(|err| AppError::Storage(format!("Could not create vault watcher: {err}")))?;
-
-        events
-            .watch(vault_dir, RecursiveMode::NonRecursive)
-            .map_err(|err| {
-                AppError::Storage(format!(
-                    "Could not watch vault folder {}: {err}",
-                    vault_dir.display()
-                ))
-            })?;
-
-        let stopped = Arc::new(AtomicBool::new(false));
-        let (done_tx, done_rx) = mpsc::channel::<()>();
-        let job = Worker {
-            vault_dir: vault_buf.clone(),
-            canon_vault,
+        let check_every = Duration::from_millis(VAULT_CHECK_MS);
+        Self::start_with(
+            vault_dir,
             store,
             on_update,
-            stopped: Arc::clone(&stopped),
-        };
+            Arc::new(|_| {}),
+            check_every,
+            false,
+        )
+    }
 
+    /// `announce` sends `Watching` once the folder has been reconciled, for a window that was last
+    /// told the vault is missing.
+    fn start_with(
+        vault_dir: &Path,
+        store: Arc<Store>,
+        on_update: OnVaultUpdate,
+        on_signal: OnVaultSignal,
+        check_every: Duration,
+        announce: bool,
+    ) -> AppResult<Self> {
+        let (tx, rx) = mpsc::channel::<WatcherMsg>();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let missing = Arc::new(AtomicBool::new(false));
+        let mut job = Worker::new(vault_dir, store, on_update, tx.clone());
+        job.on_signal = on_signal;
+        job.stopped = Arc::clone(&stopped);
+        job.missing = Arc::clone(&missing);
+        job.check_every = check_every;
+        // Here rather than on the thread: from the moment this returns, edits are seen.
+        missing.store(!job.attach(), Ordering::SeqCst);
+
+        let (done_tx, done_rx) = mpsc::channel::<()>();
         let worker = thread::Builder::new()
             .name("vault-watcher".into())
             .spawn(move || {
                 let _guard = DoneGuard(done_tx);
-                job.run(&rx);
+                job.run(&rx, announce);
             })
             .map_err(|err| {
                 AppError::Storage(format!("Could not start vault watcher thread: {err}"))
             })?;
 
         Ok(Self {
-            vault_dir: vault_buf,
-            events: Some(events),
+            vault_dir: vault_dir.to_path_buf(),
+            missing,
             stop_tx: Some(tx),
             stopped,
             done_rx,
@@ -168,16 +181,19 @@ impl VaultWatcher {
     pub fn vault_dir(&self) -> &Path {
         &self.vault_dir
     }
+
+    fn is_missing(&self) -> bool {
+        self.missing.load(Ordering::SeqCst)
+    }
 }
 
 impl Drop for VaultWatcher {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::SeqCst);
-        // Drop the FSEvents watcher first so no more callbacks can be queued.
-        let _ = self.events.take();
         if let Some(tx) = self.stop_tx.take() {
             let _ = tx.send(WatcherMsg::Stop);
         }
+        // The thread owns the FSEvents stream and stops it on its way out.
         if let Some(handle) = self.worker.take() {
             match self.done_rx.recv_timeout(STOP_JOIN_TIMEOUT) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -194,72 +210,194 @@ impl Drop for VaultWatcher {
     }
 }
 
-/// What the worker thread needs to look at a file and report what changed.
+/// The folder at `dir`, following a symlink: which one it is, and its path as FSEvents reports it.
+fn folder_at(dir: &Path) -> Option<((u64, u64), PathBuf)> {
+    let meta = fs::metadata(dir).ok().filter(fs::Metadata::is_dir)?;
+    let canon = fs::canonicalize(dir).ok()?;
+    Some(((meta.st_dev(), meta.st_ino()), canon))
+}
+
+/// Everything the watcher's thread does.
 struct Worker {
     vault_dir: PathBuf,
     canon_vault: PathBuf,
+    /// Device and inode of the folder the stream was started on.
+    identity: (u64, u64),
+    /// `None` while the folder is gone.
+    stream: Option<notify::RecommendedWatcher>,
+    events_tx: mpsc::Sender<WatcherMsg>,
+    /// Folders seen below the vault. Once one is gone, nothing else says it was a folder.
+    known_folders: HashSet<PathBuf>,
     store: Arc<Store>,
     on_update: OnVaultUpdate,
+    on_signal: OnVaultSignal,
+    missing: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
+    check_every: Duration,
 }
 
 impl Worker {
-    fn run(&self, rx: &mpsc::Receiver<WatcherMsg>) {
+    fn new(
+        vault_dir: &Path,
+        store: Arc<Store>,
+        on_update: OnVaultUpdate,
+        events_tx: mpsc::Sender<WatcherMsg>,
+    ) -> Self {
+        Self {
+            vault_dir: vault_dir.to_path_buf(),
+            canon_vault: vault_dir.to_path_buf(),
+            identity: (0, 0),
+            stream: None,
+            events_tx,
+            known_folders: HashSet::new(),
+            store,
+            on_update,
+            on_signal: Arc::new(|_| {}),
+            missing: Arc::default(),
+            stopped: Arc::default(),
+            check_every: Duration::from_millis(VAULT_CHECK_MS),
+        }
+    }
+
+    /// Starts a stream on the folder, when it is there.
+    fn attach(&mut self) -> bool {
+        let Some((identity, canon_vault)) = folder_at(&self.vault_dir) else {
+            return false;
+        };
+        let tx = self.events_tx.clone();
+        // Never take a lock or block inside the FSEvents callback: FsEventWatcher::stop spins
+        // until its run loop is idle, so blocking here would deadlock retarget and quit.
+        let stream = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let _ = tx.send(WatcherMsg::Notify(res));
+        })
+        .and_then(|mut stream| {
+            stream.watch(&self.vault_dir, RecursiveMode::Recursive)?;
+            Ok(stream)
+        });
+        match stream {
+            Ok(stream) => {
+                self.stream = Some(stream);
+                self.identity = identity;
+                self.canon_vault = canon_vault;
+                true
+            }
+            Err(err) => {
+                eprintln!(
+                    "vault watcher: could not watch {}: {err}",
+                    self.vault_dir.display()
+                );
+                false
+            }
+        }
+    }
+
+    /// Whether the folder the stream was started on is still at its path.
+    fn folder_is_there(&self) -> bool {
+        folder_at(&self.vault_dir)
+            .is_some_and(|(identity, canon)| identity == self.identity && canon == self.canon_vault)
+    }
+
+    fn signal(&self, signal: VaultSignal) {
+        if !self.is_stopped() {
+            (self.on_signal)(signal);
+        }
+    }
+
+    fn signal_status(&self, state: VaultState) {
+        self.signal(VaultSignal::Status(VaultStatus { state }));
+    }
+
+    fn run(mut self, rx: &mpsc::Receiver<WatcherMsg>, announce: bool) {
         let quiet = Duration::from_millis(VAULT_DEBOUNCE_MS);
         let max_wait = Duration::from_millis(VAULT_DEBOUNCE_MAX_MS);
         let mut debouncer = Debouncer::new(quiet, max_wait);
         // FSEvents dropped events: look at the whole folder, once it is quiet.
         let mut rescan: Option<(Instant, Instant)> = None;
 
-        // Catches up with edits made while nothing was watching.
-        self.reconcile();
+        if self.stream.is_some() {
+            // Catches up with edits made while nothing was watching.
+            self.reconcile();
+            if announce {
+                self.signal_status(VaultState::Watching);
+            }
+        } else {
+            self.signal_status(VaultState::Missing);
+        }
+        let mut next_check = Instant::now() + self.check_every;
 
         while !self.is_stopped() {
             let rescan_due = rescan.map(|(first, last)| (last + quiet).min(first + max_wait));
-            let deadline = match (debouncer.next_deadline(), rescan_due) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            let received = match deadline {
-                Some(deadline) => {
-                    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                        Ok(msg) => Some(msg),
-                        Err(mpsc::RecvTimeoutError::Timeout) => None,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    }
-                }
-                None => match rx.recv() {
-                    Ok(msg) => Some(msg),
-                    Err(_) => return,
-                },
+            let deadline = [debouncer.next_deadline(), rescan_due]
+                .into_iter()
+                .flatten()
+                .fold(next_check, Instant::min);
+            let received = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(msg) => Some(msg),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
 
             let now = Instant::now();
+            let mut vault_named = false;
             match received {
                 Some(WatcherMsg::Stop) => return,
-                Some(WatcherMsg::Notify(Ok(event))) => {
+                Some(WatcherMsg::Notify(Ok(event))) if self.stream.is_some() => {
                     if event.need_rescan() {
                         rescan = Some((rescan.map_or(now, |(first, _)| first), now));
                     }
                     for path in event.paths {
-                        if is_eligible_path(&path, &self.canon_vault) {
+                        if path == self.canon_vault || path == self.vault_dir {
+                            vault_named = true;
+                        } else if self.concerns_us(&path, event.kind) {
                             debouncer.push(path, now);
                         }
                     }
                 }
+                // Left over from a stream on a folder that is gone.
+                Some(WatcherMsg::Notify(Ok(_))) | None => {}
                 Some(WatcherMsg::Notify(Err(err))) => {
                     eprintln!("vault watcher: FSEvents error: {err}");
                 }
-                None => {}
             }
 
             // Also after an event, or a steady stream of them would hold back what is due.
-            if deadline.is_some_and(|deadline| deadline <= now) {
-                self.process_batch(debouncer.take_due(now + BATCH_SLACK));
-                if rescan_due.is_some_and(|due| due <= now) {
+            let batch_due = debouncer.next_deadline().is_some_and(|due| due <= now);
+            let rescan_now = rescan_due.is_some_and(|due| due <= now);
+            let check_due = next_check <= now;
+            if self.stream.is_some() {
+                if !(vault_named || batch_due || rescan_now || check_due) {
+                    continue;
+                }
+                // Before anything is made of the events: with the folder gone, every file in it
+                // looks deleted.
+                if !self.folder_is_there() {
+                    self.stream = None;
+                    debouncer = Debouncer::new(quiet, max_wait);
+                    rescan = None;
+                    self.missing.store(true, Ordering::SeqCst);
+                    self.signal_status(VaultState::Missing);
+                    next_check = now + self.check_every;
+                    continue;
+                }
+                if check_due {
+                    next_check = now + self.check_every;
+                }
+                if batch_due {
+                    self.process_batch(debouncer.take_due(now + BATCH_SLACK));
+                }
+                if rescan_now {
                     rescan = None;
                     self.reconcile();
                 }
+            } else if check_due {
+                // The new stream first, so nothing falls between it and the reconcile.
+                if self.attach() {
+                    self.reconcile();
+                    self.missing.store(false, Ordering::SeqCst);
+                    self.signal_status(VaultState::Watching);
+                }
+                next_check = Instant::now() + self.check_every;
             }
         }
     }
@@ -268,27 +406,86 @@ impl Worker {
         self.stopped.load(Ordering::SeqCst)
     }
 
-    fn report(&self, path: &Path, outcome: AppResult<Option<VaultMeetingUpdated>>) {
-        match outcome {
-            // Nothing is reported once the watcher is told to stop.
-            Ok(Some(update)) if !self.is_stopped() => (self.on_update)(update),
-            Ok(_) => {}
-            Err(err) => eprintln!("vault watcher: {}: {err}", path.display()),
+    /// Whether an event path is worth a place in the batch: a meeting file, or something that is or
+    /// was a visible folder.
+    fn concerns_us(&mut self, path: &Path, kind: EventKind) -> bool {
+        if is_eligible_path(path, &self.vault_dir, &self.canon_vault) {
+            return true;
+        }
+        // A folder's own attributes changing moves nothing.
+        let structural = !matches!(
+            kind,
+            EventKind::Access(_) | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_))
+        );
+        // `None` behind a hidden folder or a symlink, or too deep.
+        if !structural
+            || space_of_file(&self.vault_dir, &self.canon_vault, &path.join("_")).is_none()
+        {
+            return false;
+        }
+        if matches!(
+            kind,
+            EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder)
+        ) {
+            self.known_folders.insert(path.to_path_buf());
+        }
+        match fs::symlink_metadata(path) {
+            Ok(meta) => meta.is_dir(),
+            Err(err) => err.kind() == io::ErrorKind::NotFound,
+        }
+    }
+
+    fn report(&self, update: VaultMeetingUpdated) {
+        // Nothing is reported once the watcher is told to stop.
+        if !self.is_stopped() {
+            (self.on_update)(update);
+        }
+    }
+
+    /// Brings the index in step with a file. The meeting's id when the file had moved.
+    fn take_in(&self, path: &Path) -> Option<String> {
+        if fs::symlink_metadata(path).is_ok_and(|meta| is_dataless(&meta)) {
+            return None;
+        }
+        match self.store.sync_vault_file(path) {
+            Ok(Some(update)) => {
+                let moved =
+                    (update.change == VaultChange::Moved).then(|| update.meeting_id.clone());
+                self.report(update);
+                moved
+            }
+            Ok(None) => None,
+            Err(err) => {
+                eprintln!("vault watcher: {}: {err}", path.display());
+                None
+            }
         }
     }
 
     /// Takes in a file unless it still holds what this app wrote there.
     fn sync(&self, path: &Path) {
+        if fs::symlink_metadata(path).map_or(true, |meta| is_dataless(&meta)) {
+            return;
+        }
         let Ok(bytes) = fs::read(path) else {
             return;
         };
-        if registry::is_self_write(path, &bytes) {
-            return;
+        if !registry::is_self_write(path, &bytes) {
+            self.take_in(path);
         }
-        self.report(path, self.store.sync_vault_file(path));
     }
 
-    fn process_batch(&self, paths: Vec<PathBuf>) {
+    fn report_missing(&self, path: &Path) {
+        match self.store.vault_file_missing(path) {
+            // Looked at again: the whole vault may have gone while the batch ran.
+            Ok(Some(update)) if self.folder_is_there() => self.report(update),
+            Ok(_) => {}
+            Err(err) => eprintln!("vault watcher: {}: {err}", path.display()),
+        }
+    }
+
+    fn process_batch(&mut self, paths: Vec<PathBuf>) {
+        let mut folders = Vec::new();
         let mut gone = Vec::new();
 
         // Existing files first so a rename updates `vault_path` before the old path is checked.
@@ -297,101 +494,267 @@ impl Worker {
                 return;
             }
             match fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_file() => self.sync(&path),
+                Ok(meta) if meta.is_file() && is_markdown(&path) => self.sync(&path),
+                Ok(meta) if meta.is_dir() => folders.push(path),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => gone.push(path),
                 _ => {}
             }
         }
-        for path in gone {
+        if folders.is_empty() && gone.is_empty() {
+            return;
+        }
+
+        // Sets, not searches: a batch can name thousands of notes that are no meeting's.
+        let meetings = self.meetings();
+        let files: HashSet<PathBuf> = meetings
+            .iter()
+            .filter_map(|meeting| self.folded(Path::new(&meeting.vault_path)))
+            .collect();
+        let holding: HashSet<&Path> = files
+            .iter()
+            .flat_map(|file| file.ancestors().skip(1))
+            .collect();
+        let gone_folders: HashSet<&Path> = gone
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(|path| {
+                self.known_folders.contains(*path)
+                    || self
+                        .folded(path)
+                        .is_some_and(|folder| holding.contains(folder.as_path()))
+            })
+            .collect();
+        if !folders.is_empty() || !gone_folders.is_empty() {
+            self.folders_changed(&folders, &gone_folders, &meetings);
+        }
+
+        for path in &gone {
             if self.is_stopped() {
                 return;
             }
-            self.report(&path, self.store.vault_file_missing(&path));
+            // What was inside a folder that went has been reported with it.
+            let with_folder = path
+                .ancestors()
+                .skip(1)
+                .any(|folder| gone_folders.contains(folder));
+            if !with_folder && self.folded(path).is_some_and(|file| files.contains(&file)) {
+                self.report_missing(path);
+            }
         }
     }
 
-    /// Syncs every meeting whose file lives in the vault folder; if any of those files are gone,
-    /// looks for them among the unknown `.md` files there. Reports `Modified` and `Moved`, never
-    /// `Missing`.
-    fn reconcile(&self) {
-        let meetings = match self.store.list_meetings() {
-            Ok(list) => list,
-            Err(err) => {
-                eprintln!("vault watcher: reconcile could not list meetings: {err}");
-                return;
-            }
-        };
+    /// Folders appeared, or went. The meetings below them are looked at, and missing ones are
+    /// looked for below those that are there, and only there.
+    fn folders_changed(&mut self, there: &[PathBuf], gone: &HashSet<&Path>, meetings: &[Meeting]) {
+        self.known_folders
+            .retain(|known| !known.ancestors().any(|folder| gone.contains(folder)));
+        self.known_folders.extend(there.iter().cloned());
+        let changed: HashSet<PathBuf> = there
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(gone.iter().copied())
+            .filter_map(|folder| self.folded(folder))
+            .collect();
 
-        let mut known_paths = HashSet::new();
-        let mut missing_ids = HashSet::new();
+        let mut known = HashSet::new();
+        let mut missing = HashSet::new();
         for meeting in meetings {
             if self.is_stopped() {
                 return;
             }
-            let path = PathBuf::from(&meeting.vault_path);
-            let Some(parent) = path.parent() else {
-                continue;
-            };
-            let canon_parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-            if canon_parent != self.canon_vault {
+            let path = Path::new(&meeting.vault_path);
+            if !is_file(path) {
+                missing.insert(meeting.id.clone());
                 continue;
             }
-            known_paths.insert(canonical_key(&path));
-            if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
-                self.sync(&path);
-            } else {
-                missing_ids.insert(meeting.id);
+            known.insert(canonical_key(path));
+            // A folder renamed only in its spelling still answers to the old one.
+            if self.is_inside(meeting, &changed) {
+                self.take_in(path);
             }
         }
-        if missing_ids.is_empty() {
-            return;
+        if !missing.is_empty() {
+            for folder in there {
+                if let Some(space) =
+                    space_of_file(&self.vault_dir, &self.canon_vault, &folder.join("_"))
+                {
+                    self.walk(folder, space.parts().count(), &mut missing, &known);
+                }
+            }
         }
-
-        let Ok(entries) = fs::read_dir(&self.vault_dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
+        for meeting in self.meetings() {
             if self.is_stopped() {
                 return;
             }
-            let path = entry.path();
-            if is_eligible_path(&path, &self.canon_vault)
-                && !known_paths.contains(&canonical_key(&path))
-                && head_names_missing_meeting(&path, &missing_ids)
-            {
+            let path = Path::new(&meeting.vault_path);
+            if self.is_inside(&meeting, &changed) && !is_file(path) {
+                self.report_missing(path);
+            }
+        }
+        // Last, so whoever reads the folders again sees the meetings where they are now.
+        self.signal(VaultSignal::FoldersChanged);
+    }
+
+    /// The meetings whose file belongs in this vault folder, at any depth.
+    fn meetings(&self) -> Vec<Meeting> {
+        match self.store.list_meetings() {
+            Ok(meetings) => meetings
+                .into_iter()
+                .filter(|meeting| self.relative(Path::new(&meeting.vault_path)).is_some())
+                .collect(),
+            Err(err) => {
+                eprintln!("vault watcher: could not list meetings: {err}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// A path below the vault, as parts after it.
+    fn relative(&self, path: &Path) -> Option<PathBuf> {
+        let below = [&self.vault_dir, &self.canon_vault]
+            .into_iter()
+            .find_map(|base| path.strip_prefix(base).ok().map(Path::to_path_buf));
+        // A row written with another spelling of the vault folder.
+        below.or_else(|| {
+            let key = canonical_key(path);
+            key.strip_prefix(&self.canon_vault)
+                .ok()
+                .map(Path::to_path_buf)
+        })
+    }
+
+    /// A path below the vault, without regard to case, as the file system has it. This only picks
+    /// what to look at again.
+    fn folded(&self, path: &Path) -> Option<PathBuf> {
+        self.relative(path)
+            .map(|path| PathBuf::from(path.to_string_lossy().to_lowercase()))
+    }
+
+    /// Whether the meeting's file is below one of `folders`, as `folded` gives them.
+    fn is_inside(&self, meeting: &Meeting, folders: &HashSet<PathBuf>) -> bool {
+        self.folded(Path::new(&meeting.vault_path))
+            .is_some_and(|file| {
+                file.ancestors()
+                    .skip(1)
+                    .any(|folder| folders.contains(folder))
+            })
+    }
+
+    /// Syncs every meeting whose file lives below the vault folder; if any of those files are gone,
+    /// looks for them among the unknown `.md` files there. Reports `Modified` and `Moved`, never
+    /// `Missing`.
+    fn reconcile(&mut self) {
+        // The folders a list of Spaces shows: the first level, and those that hold a meeting.
+        if let Ok(entries) = fs::read_dir(&self.canon_vault) {
+            self.known_folders.extend(
+                entries
+                    .flatten()
+                    .filter(|entry| !is_hidden(&entry.file_name()))
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                    .map(|entry| entry.path()),
+            );
+        }
+
+        let mut known = HashSet::new();
+        let mut missing = HashSet::new();
+        for meeting in self.meetings() {
+            if self.is_stopped() {
+                return;
+            }
+            let path = PathBuf::from(&meeting.vault_path);
+            if let Some(relative) = self.relative(&path) {
+                let folders = relative.ancestors().skip(1);
+                self.known_folders.extend(
+                    folders
+                        .filter(|folder| !folder.as_os_str().is_empty())
+                        .map(|folder| self.canon_vault.join(folder)),
+                );
+            }
+            if is_file(&path) {
+                known.insert(canonical_key(&path));
                 self.sync(&path);
+            } else {
+                missing.insert(meeting.id);
+            }
+        }
+        if !missing.is_empty() {
+            let root = self.canon_vault.clone();
+            self.walk(&root, 0, &mut missing, &known);
+        }
+    }
+
+    /// Looks below `folder`, `depth` folders down from the vault, for the files of the `missing`
+    /// meetings. Hidden folders and symlinks are not entered.
+    fn walk(
+        &mut self,
+        folder: &Path,
+        depth: usize,
+        missing: &mut HashSet<String>,
+        known: &HashSet<PathBuf>,
+    ) {
+        let Ok(entries) = fs::read_dir(folder) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if self.is_stopped() || missing.is_empty() {
+                return;
+            }
+            if is_hidden(&entry.file_name()) {
+                continue;
+            }
+            // Of the entry itself: a symlink is neither a folder nor a file here.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                if depth < SPACE_MAX_DEPTH {
+                    self.known_folders.insert(path.clone());
+                    self.walk(&path, depth + 1, missing, known);
+                }
+            } else if kind.is_file()
+                && is_markdown(&path)
+                && !known.contains(&path)
+                && entry.metadata().is_ok_and(|meta| !is_dataless(&meta))
+                && head_names_missing_meeting(&path, missing)
+                && let Some(id) = self.take_in(&path)
+            {
+                missing.remove(&id);
             }
         }
     }
 }
 
-fn is_eligible_path(path: &Path, canon_vault: &Path) -> bool {
-    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    if file_name.starts_with('.') {
-        return false;
-    }
-    let is_md = path
-        .extension()
+fn is_dataless(meta: &fs::Metadata) -> bool {
+    meta.st_flags() & SF_DATALESS != 0
+}
+
+fn is_hidden(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
+}
+
+fn is_markdown(path: &Path) -> bool {
+    path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
-    if !is_md {
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
+/// A regular file, not a symlink to one.
+fn is_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+/// A visible `.md` file below the vault, there or gone, with no hidden folder or symlink on the way.
+fn is_eligible_path(path: &Path, vault_dir: &Path, canon_vault: &Path) -> bool {
+    if path.file_name().is_none_or(is_hidden)
+        || !is_markdown(path)
+        || space_of_file(vault_dir, canon_vault, path).is_none()
+    {
         return false;
     }
-
-    let Some(parent) = path.parent() else {
-        return false;
-    };
-    let canon_parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-    if canon_parent != canon_vault {
-        return false;
-    }
-
     match fs::symlink_metadata(path) {
-        Ok(meta) => !meta.file_type().is_symlink() && meta.is_file(),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => true,
-        Err(_) => false,
+        Ok(meta) => meta.is_file(),
+        Err(err) => err.kind() == io::ErrorKind::NotFound,
     }
 }
 
@@ -421,8 +784,9 @@ fn head_names_missing_meeting(path: &Path, missing_ids: &HashSet<String>) -> boo
 pub struct VaultWatch {
     store: Arc<Store>,
     on_update: OnVaultUpdate,
-    #[expect(dead_code)] // W1 uses it.
     on_signal: OnVaultSignal,
+    /// How often the folder is checked, and looked for again while it is gone.
+    check_every: Duration,
     current: Mutex<Option<VaultWatcher>>,
 }
 
@@ -432,38 +796,49 @@ impl VaultWatch {
             store,
             on_update,
             on_signal,
+            check_every: Duration::from_millis(VAULT_CHECK_MS),
             current: Mutex::new(None),
         }
     }
 
-    /// Watches `vault_dir`, or nothing for `None`. A no-op when that folder is already watched.
-    /// The old folder's stream stops before the new one starts.
-    pub fn retarget(&self, vault_dir: Option<&Path>) -> AppResult<()> {
-        let mut current = self
-            .current
+    fn current(&self) -> std::sync::MutexGuard<'_, Option<VaultWatcher>> {
+        self.current
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Watches `vault_dir`, or nothing for `None`. A no-op when that folder is already watched.
+    /// The old folder's stream stops before the new one starts. A folder that is not there is not
+    /// an error: it is waited for.
+    pub fn retarget(&self, vault_dir: Option<&Path>) -> AppResult<()> {
+        let mut current = self.current();
         if current.as_ref().map(VaultWatcher::vault_dir) == vault_dir {
             return Ok(());
         }
+        let was_missing = current.as_ref().is_some_and(VaultWatcher::is_missing);
         *current = None;
         if let Some(dir) = vault_dir {
-            *current = Some(VaultWatcher::start(
+            *current = Some(VaultWatcher::start_with(
                 dir,
                 Arc::clone(&self.store),
                 Arc::clone(&self.on_update),
+                Arc::clone(&self.on_signal),
+                self.check_every,
+                was_missing,
             )?);
+        } else if was_missing {
+            drop(current);
+            (self.on_signal)(VaultSignal::Status(VaultStatus {
+                state: VaultState::Unset,
+            }));
         }
         Ok(())
     }
 
     pub fn status(&self) -> VaultStatus {
-        let current = self
-            .current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         VaultStatus {
-            state: match *current {
+            state: match &*self.current() {
+                Some(watcher) if watcher.is_missing() => VaultState::Missing,
                 Some(_) => VaultState::Watching,
                 None => VaultState::Unset,
             },
@@ -472,11 +847,7 @@ impl VaultWatch {
 
     /// Stops watching. From `RunEvent::Exit`.
     pub fn stop(&self) {
-        let _ = self
-            .current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let _ = self.current().take();
     }
 }
 
@@ -685,14 +1056,14 @@ mod tests {
         assert_eq!(fs::read_to_string(&shopping).unwrap(), "- eggs\n- milk\n");
     }
 
+    /// A worker with no stream, for calling its steps directly.
     fn worker(vault_dir: &Path, store: &Arc<Store>, on_update: OnVaultUpdate) -> Worker {
-        Worker {
-            vault_dir: vault_dir.to_path_buf(),
-            canon_vault: fs::canonicalize(vault_dir).unwrap(),
-            store: Arc::clone(store),
-            on_update,
-            stopped: Arc::new(AtomicBool::new(false)),
-        }
+        let (tx, _) = mpsc::channel();
+        let mut worker = Worker::new(vault_dir, Arc::clone(store), on_update, tx);
+        let (identity, canon) = folder_at(vault_dir).unwrap();
+        worker.identity = identity;
+        worker.canon_vault = canon;
+        worker
     }
 
     #[test]
@@ -708,8 +1079,8 @@ mod tests {
         let ours = fs::read_to_string(&path).unwrap();
         let theirs = ours.replace("- ours", "- theirs");
         let (on_update, rx) = collector();
-        let worker = worker(&vault_dir, &store, on_update);
-        let look = || {
+        let mut worker = worker(&vault_dir, &store, on_update);
+        let mut look = || {
             worker.process_batch(vec![path.clone()]);
             rx.try_recv().ok().map(|update| update.raw_changed)
         };
