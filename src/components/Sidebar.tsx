@@ -150,7 +150,7 @@ export function Sidebar() {
           className="w-full rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
         />
         {!hasVault ? null : spaces.length > 0 ? (
-          <div className="mt-2 flex items-center gap-1.5">
+          <div className="mt-2 flex flex-col items-stretch gap-1.5 lg:flex-row lg:items-center">
             <label htmlFor="space-filter" className="sr-only">
               Space
             </label>
@@ -164,7 +164,7 @@ export function Sidebar() {
             <button
               type="button"
               onClick={() => setSpacesDialogOpen(true)}
-              className="shrink-0 rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-raised"
+              className="shrink-0 self-start rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-raised lg:self-auto"
             >
               Spaces…
             </button>

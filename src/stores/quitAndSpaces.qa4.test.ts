@@ -138,7 +138,7 @@ describe("QA-2 quit flush adversarial tests", () => {
     expect(calls("quit_flushed")).toEqual([{ token: 106 }]);
   });
 
-  it.skip("QA-2 finding 2: flushBeforeQuit hangs without writing copy or acking when save_raw_notes never returns", async () => {
+  it("QA-2 finding 2: flushBeforeQuit writes copy and acks within timeout when save_raw_notes never returns", async () => {
     vi.useFakeTimers();
     try {
       useAppStore.setState({

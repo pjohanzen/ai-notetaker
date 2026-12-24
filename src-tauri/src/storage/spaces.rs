@@ -50,6 +50,7 @@ impl SpacePath {
             let usable = !part.is_empty()
                 && !part.starts_with('.')
                 && part.len() <= MAX_NAME_BYTES
+                && !part.contains('\\')
                 && !part.chars().any(char::is_control)
                 && !part.trim().is_empty();
             if !usable {

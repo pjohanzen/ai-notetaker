@@ -68,7 +68,7 @@ impl DeepgramProvider {
 
     pub(crate) fn with_config(config: DeepgramConfig) -> AppResult<Self> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let http = reqwest::Client::builder()
+        let http = crate::privacy::http_client()
             .build()
             .map_err(|e| AppError::Network(format!("Could not initialize HTTP client: {e}")))?;
         Ok(Self { config, http })

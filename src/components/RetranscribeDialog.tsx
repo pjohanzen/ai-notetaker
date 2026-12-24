@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { isAudioAvailable } from "../lib/audio";
 import { useAppStore } from "../stores/appStore";
 import { useModelStore } from "../stores/modelStore";
 import {
@@ -70,7 +71,9 @@ export function RetranscribeDialog() {
         ? "cloud"
         : engine;
 
+  const audioAvailable = isAudioAvailable(meeting);
   const canSubmit =
+    audioAvailable &&
     retranscribingMeetingId === null &&
     (effectiveEngine === "local"
       ? !noLocalModels && installedWhisper.some((m) => m.id === localModel)
@@ -195,6 +198,12 @@ export function RetranscribeDialog() {
             ))}
           </select>
         </div>
+
+        {!audioAvailable ? (
+          <p className="text-xs text-record" role="alert">
+            Audio is no longer available for this meeting.
+          </p>
+        ) : null}
 
         <div className="mt-5 flex justify-end gap-2">
           <button

@@ -131,7 +131,6 @@ fn qa4_space_path_rejects_traversal_hidden_control_deep_and_long() {
 /// Proves whether `SpacePath::parse` (used by `inbox_space`, `move_meeting`, `rename_space`,
 /// `ask_memory`, and MCP `space` filter) rejects backslash `\`.
 #[test]
-#[ignore = "QA-1 finding 1: SpacePath::parse accepts backslash '\\' (only parse_new rejects it)"]
 fn qa4_space_path_parse_rejects_backslash() {
     let env = Env::new();
     assert!(

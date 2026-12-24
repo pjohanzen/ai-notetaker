@@ -191,7 +191,7 @@ describe("QA-2 Local-Only RetranscribeDialog", () => {
     });
   });
 
-  it.skip("QA-2 finding 3: RetranscribeDialog stays enabled when audio expires while open", async () => {
+  it("QA-2 finding 3: RetranscribeDialog disables submit when audio expires while open", async () => {
     const m = makeMeeting("m-exp", {
       audio_expires_at: new Date(Date.now() + 60_000).toISOString(),
     });
@@ -233,7 +233,7 @@ describe("QA-2 Local-Only RetranscribeDialog", () => {
 });
 
 describe("QA-2 MoveMeetingDialog when Space changes in Finder", () => {
-  it.skip("QA-2 finding 1: MoveMeetingDialog keeps deleted Space selected and enables Move when Finder deletes it while open", async () => {
+  it("QA-2 finding 1: MoveMeetingDialog disables Move when Finder deletes the selected Space while open", async () => {
     const m = makeMeeting("m1", { space: "Clients" });
     useAppStore.setState({
       settings: BASE_SETTINGS,
@@ -324,7 +324,7 @@ describe("QA-2 Settings adversarial tests", () => {
     expect(useAppStore.getState().settingsOpen).toBe(true);
   });
 
-  it.skip("QA-2 finding 4: SettingsTranscriptionTab renders an empty role=alert element when whisperModels is empty and listError is null", async () => {
+  it("QA-2 finding 4: SettingsTranscriptionTab omits empty role=alert element when whisperModels is empty and listError is null", async () => {
     invokeMock.mockImplementation(backend({ list_models: () => [] }));
     useAppStore.setState({ settings: BASE_SETTINGS, settingsOpen: true, settingsTab: "transcription" });
     render(<SettingsDialog />);

@@ -190,9 +190,11 @@ export function SettingsTranscriptionTab({
           Choose an installed model to transcribe on this Mac in Local-Only mode.
         </p>
         {whisperModels.length === 0 ? (
-          <p className="text-xs text-record" role="alert">
-            {listError}
-          </p>
+          listError ? (
+            <p className="text-xs text-record" role="alert">
+              {listError}
+            </p>
+          ) : null
         ) : (
           <ul className="space-y-2">
             {whisperModels.map((model) => (

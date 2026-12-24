@@ -62,6 +62,7 @@ function ReadyBriefLine({ brief }: { brief: MeetingBrief }) {
         ) : (
           <button
             type="button"
+            disabled={startPending}
             onClick={() => void startRecording(null, event.id)}
             className={SMALL_BUTTON}
           >
@@ -103,6 +104,7 @@ export function InlineStatusBar() {
   const openSettings = useAppStore((s) => s.openSettings);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const startRecording = useAppStore((s) => s.startRecording);
+  const startPending = useAppStore((s) => s.isRecordingActionPending);
   const vaultStatus = useAppStore((s) => s.vaultStatus);
 
   const models = useModelStore((s) => s.models);
@@ -219,6 +221,7 @@ export function InlineStatusBar() {
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
+              disabled={startPending}
               onClick={() => void startRecording(null, detection.event?.id ?? null)}
               className={SMALL_BUTTON}
             >
@@ -300,13 +303,15 @@ export function InlineStatusBar() {
       {inboxWaiting ? (
         <div className="flex items-center justify-between gap-3 py-0.5 text-muted" role="status">
           <span className="min-w-0 truncate">{inboxWaiting}</span>
-          <button
-            type="button"
-            onClick={() => openSettings("transcription")}
-            className={`shrink-0 ${SMALL_BUTTON}`}
-          >
-            Open Settings
-          </button>
+          {/(key|model)/i.test(inboxWaiting) ? (
+            <button
+              type="button"
+              onClick={() => openSettings("transcription")}
+              className={`shrink-0 ${SMALL_BUTTON}`}
+            >
+              Open Settings
+            </button>
+          ) : null}
         </div>
       ) : null}
 

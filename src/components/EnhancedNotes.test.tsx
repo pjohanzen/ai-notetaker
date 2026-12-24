@@ -62,7 +62,7 @@ describe("EnhancedNotes", () => {
     });
     const { rerender } = render(<EnhancedNotes />);
     expect(
-      screen.getByText("Darker text keeps your own words. Lighter text was added from the transcript."),
+      screen.getByText("Stronger text keeps your own words. Dimmer text was added from the transcript."),
     ).toBeTruthy();
     expect(screen.getByText("From me").getAttribute("title")).toBe("From your notes");
     expect(screen.getByText("From transcript").getAttribute("title")).toBeNull();
@@ -70,12 +70,12 @@ describe("EnhancedNotes", () => {
     // Only user lines -> no legend
     useAppStore.setState({ enhancedOrigins: ["user", "neutral", "user"] });
     rerender(<EnhancedNotes />);
-    expect(screen.queryByText(/Darker text keeps your own words/)).toBeNull();
+    expect(screen.queryByText(/Stronger text keeps your own words/)).toBeNull();
 
     // Length mismatch -> plain, no legend or title
     useAppStore.setState({ enhancedOrigins: ["user"] });
     rerender(<EnhancedNotes />);
-    expect(screen.queryByText(/Darker text keeps your own words/)).toBeNull();
+    expect(screen.queryByText(/Stronger text keeps your own words/)).toBeNull();
     expect(screen.getByText("From me").getAttribute("title")).toBeNull();
   });
 

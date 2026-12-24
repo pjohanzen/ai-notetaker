@@ -821,18 +821,28 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   flushBeforeQuit: async (token) => {
     if (answeredQuitTokens.has(token)) return;
     answeredQuitTokens.add(token);
+    // Rust gives quit flushing 1.5 s; stop waiting slightly earlier so a backup copy can still run.
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<"timeout">((resolve) => {
+      timeoutId = setTimeout(() => resolve("timeout"), 1_100);
+    });
     try {
-      // Typing goes on while a save runs. No dialog may open here: nobody is left to answer it.
-      while (get().activeMeetingId && get().isDirty && !get().externalConflict) {
-        const meetingId = get().activeMeetingId;
-        if (!(await get().flushRawNotes()) && get().activeMeetingId === meetingId) break;
-      }
+      const saveLoop = (async () => {
+        // Typing goes on while a save runs. No dialog may open here: nobody is left to answer it.
+        while (get().activeMeetingId && get().isDirty && !get().externalConflict) {
+          const meetingId = get().activeMeetingId;
+          if (!(await get().flushRawNotes()) && get().activeMeetingId === meetingId) break;
+        }
+        return "done" as const;
+      })();
+      await Promise.race([saveLoop, deadline]);
       const { activeMeetingId, isDirty, rawNotes } = get();
-      // Refused or behind the banner: a new file beside the meeting's overwrites nothing.
+      // Refused, timed out, or behind the banner: a new file beside the meeting's overwrites nothing.
       if (activeMeetingId && isDirty) await api.saveNotesCopy(activeMeetingId, rawNotes);
     } catch {
       // A failed copy has nobody left to tell, and quitting goes on.
     } finally {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
       try {
         await api.quitFlushed(token);
       } catch {

@@ -96,7 +96,7 @@ export function EnhancedNotes() {
       </div>
       {showLegend ? (
         <p className="mb-2 max-w-2xl text-xs text-muted">
-          Darker text keeps your own words. Lighter text was added from the transcript.
+          Stronger text keeps your own words. Dimmer text was added from the transcript.
         </p>
       ) : null}
       <article

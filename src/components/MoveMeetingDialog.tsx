@@ -30,8 +30,15 @@ export function MoveMeetingDialog() {
 
   const close = () => setMoveMeetingId(null);
   const target = choice === NEW_SPACE ? newPath.trim() : choice;
+  const choiceExists =
+    choice === NEW_SPACE || choice === "" || spaces.some((s) => s.path === choice);
   const unchanged = choice !== NEW_SPACE && choice === meeting.space;
-  const canMove = !moving && !recording && !unchanged && (choice !== NEW_SPACE || target !== "");
+  const canMove =
+    !moving &&
+    !recording &&
+    choiceExists &&
+    !unchanged &&
+    (choice !== NEW_SPACE || target !== "");
 
   const handleMove = async (e: React.FormEvent) => {
     e.preventDefault();

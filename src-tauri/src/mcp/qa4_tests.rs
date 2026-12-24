@@ -256,7 +256,6 @@ fn qa4_mcp_rejects_bad_space_filters_without_leaking_paths() {
 
 /// Proves MCP `space` filter accepts backslash `\` via `SpacePath::parse`.
 #[test]
-#[ignore = "QA-1 finding 1: MCP space filter accepts backslash '\\' via SpacePath::parse"]
 fn qa4_mcp_rejects_backslash_space_filter() {
     let env = Env::new();
     let ro = env.read_only();

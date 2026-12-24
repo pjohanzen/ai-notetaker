@@ -79,7 +79,6 @@ fn qa4_unknown_language_codes_are_refused() {
 /// Proves Deepgram batch HTTP client does NOT disable redirects (uses `reqwest::Client::builder()`
 /// instead of `privacy::http_client()`).
 #[tokio::test]
-#[ignore = "QA-1 finding 2: DeepgramProvider HTTP client follows redirects and uses proxies (does not use privacy::http_client())"]
 async fn qa4_deepgram_batch_client_does_not_follow_redirects() {
     use std::sync::{
         Arc,

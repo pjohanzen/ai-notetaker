@@ -1,18 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isAudioAvailable } from "../lib/audio";
 import { useAppStore } from "../stores/appStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import { useTranscriptStore } from "../stores/transcriptStore";
-import type { Meeting, SttStatusEvent, Track } from "../types/ipc";
+import type { SttStatusEvent, Track } from "../types/ipc";
 import { TranscriptLine } from "./TranscriptLine";
 
 const BOTTOM_THRESHOLD_PX = 48;
-
-function isAudioAvailable(meeting: Meeting): boolean {
-  if (!meeting.audio_path) return false;
-  if (!meeting.audio_expires_at) return true;
-  const expiresMs = Date.parse(meeting.audio_expires_at);
-  return Number.isNaN(expiresMs) || expiresMs > Date.now();
-}
 
 function formatSttBanner(statuses: Partial<Record<Track, SttStatusEvent>>): string | null {
   const parts: string[] = [];
