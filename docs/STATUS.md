@@ -48,7 +48,7 @@ Labels: `COMPLETED`, `PLANNED`, `WAITING ON EXTERNAL PARTY`, `FUTURE / OPTIONAL`
 
 ## Phase 3.5
 
-The run's own log, with every model choice and failover, is `docs/OVERNIGHT_RUN.md`.
+The run's own log, with every model choice and failover, is `docs/swarm/phase3.5/OVERNIGHT_RUN.md`.
 
 | Item | Owner | Status |
 |---|---|---|
