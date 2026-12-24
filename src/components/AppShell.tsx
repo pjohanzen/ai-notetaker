@@ -18,6 +18,7 @@ import {
   LazyMoveMeetingDialog,
   LazyPermissionDialog,
   LazyRecipesTab,
+  LazyRetranscribeDialog,
   LazySettingsDialog,
   LazySpacesDialog,
   RailFallback,
@@ -42,6 +43,7 @@ export function AppShell() {
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const spacesDialogOpen = useAppStore((s) => s.spacesDialogOpen);
   const moveMeetingId = useAppStore((s) => s.moveMeetingId);
+  const retranscribeMeetingId = useAppStore((s) => s.retranscribeMeetingId);
   const permissionDialog = useAppStore((s) => s.permissionDialog);
   const dismissPermissionDialog = useAppStore((s) => s.dismissPermissionDialog);
   const openPrivacySettings = useAppStore((s) => s.openPrivacySettings);
@@ -292,6 +294,12 @@ export function AppShell() {
         <Suspense fallback={null}>
           {/* Keyed, so that each meeting starts from its own Space. */}
           <LazyMoveMeetingDialog key={moveMeetingId} />
+        </Suspense>
+      ) : null}
+
+      {retranscribeMeetingId ? (
+        <Suspense fallback={null}>
+          <LazyRetranscribeDialog key={retranscribeMeetingId} />
         </Suspense>
       ) : null}
 

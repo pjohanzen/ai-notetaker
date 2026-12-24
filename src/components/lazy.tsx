@@ -52,6 +52,9 @@ export const LazySpacesDialog = lazy(() =>
 export const LazyMoveMeetingDialog = lazy(() =>
   import("./MoveMeetingDialog").then((m) => ({ default: m.MoveMeetingDialog })),
 );
+export const LazyRetranscribeDialog = lazy(() =>
+  import("./RetranscribeDialog").then((m) => ({ default: m.RetranscribeDialog })),
+);
 
 export function RailFallback({ title }: { title: string }) {
   return (

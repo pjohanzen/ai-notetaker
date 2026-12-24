@@ -190,6 +190,13 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
     );
 
     attach(
+      on("vault-status", (payload) => {
+        useAppStore.getState().setVaultStatus(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
       on("flush-before-quit", ({ token }) => {
         void useAppStore.getState().flushBeforeQuit(token);
       }),

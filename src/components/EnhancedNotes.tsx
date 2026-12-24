@@ -1,5 +1,10 @@
 import { useMemo } from "react";
-import { ENHANCED_MARKDOWN_CLASS, renderEnhancedMarkdown } from "../lib/citations";
+import {
+  ENHANCED_MARKDOWN_CLASS,
+  hasBothProvenanceKinds,
+  renderEnhancedMarkdown,
+  stripProvenanceFromFragment,
+} from "../lib/citations";
 import { useAppStore } from "../stores/appStore";
 import { usePlayerStore } from "../stores/playerStore";
 import { CopyMenu } from "./CopyMenu";
@@ -7,14 +12,16 @@ import { CopyMenu } from "./CopyMenu";
 export function EnhancedNotes() {
   const activeMeetingId = useAppStore((s) => s.activeMeetingId);
   const enhancedNotes = useAppStore((s) => s.enhancedNotes);
+  const enhancedOrigins = useAppStore((s) => s.enhancedOrigins);
   const isEnhancing = useAppStore((s) => s.isEnhancing);
   const enhanceNotes = useAppStore((s) => s.enhanceNotes);
   const playFrom = usePlayerStore((s) => s.playFrom);
 
   const html = useMemo(
-    () => (enhancedNotes ? renderEnhancedMarkdown(enhancedNotes) : ""),
-    [enhancedNotes],
+    () => (enhancedNotes ? renderEnhancedMarkdown(enhancedNotes, enhancedOrigins) : ""),
+    [enhancedNotes, enhancedOrigins],
   );
+  const showLegend = useMemo(() => hasBothProvenanceKinds(html), [html]);
 
   if (!activeMeetingId) {
     return null;
@@ -63,6 +70,22 @@ export function EnhancedNotes() {
     }
   };
 
+  const handleCopy = (event: React.ClipboardEvent<HTMLElement>) => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+    const range = selection.getRangeAt(0);
+    if (!event.currentTarget.contains(range.commonAncestorContainer)) return;
+
+    const wrapper = document.createElement("div");
+    wrapper.appendChild(range.cloneContents());
+    stripProvenanceFromFragment(wrapper);
+
+    // Strip provenance attributes and citation buttons so nothing internal leaves the app.
+    event.clipboardData.setData("text/html", wrapper.innerHTML);
+    event.clipboardData.setData("text/plain", selection.toString());
+    event.preventDefault();
+  };
+
   return (
     <div
       className="min-h-0 flex-1 overflow-y-auto px-6 py-5 lg:px-16"
@@ -71,9 +94,15 @@ export function EnhancedNotes() {
       <div className="mb-3 max-w-2xl">
         <CopyMenu meetingId={activeMeetingId} source={{ kind: "enhanced" }} />
       </div>
+      {showLegend ? (
+        <p className="mb-2 max-w-2xl text-xs text-muted">
+          Darker text keeps your own words. Lighter text was added from the transcript.
+        </p>
+      ) : null}
       <article
         aria-label="Enhanced notes"
         className={ENHANCED_MARKDOWN_CLASS}
+        onCopy={handleCopy}
         dangerouslySetInnerHTML={{ __html: html }}
       />
     </div>

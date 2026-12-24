@@ -177,4 +177,62 @@ describe("appStore", () => {
     expect(state.speakers).toHaveLength(1);
     expect(state.speakers[0]?.speaker_name).toBe("Ana");
   });
+
+  it("surfaces a fast import failure arriving before importAudio resolves", async () => {
+    let resolveImport!: (value: Meeting) => void;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "import_audio") {
+        return new Promise<Meeting>((resolve) => {
+          resolveImport = resolve;
+        });
+      }
+      return undefined;
+    });
+
+    const pending = useAppStore.getState().importAudio("/tmp/bad.m4a");
+
+    // Backend emits failed before invoke("import_audio") resolves in JS.
+    await useAppStore.getState().handleImportProgress({
+      meeting_id: "imp-1",
+      stage: "failed",
+      message: "Unsupported audio codec.",
+    });
+
+    resolveImport(meeting("imp-1", "Bad import"));
+    await pending;
+
+    const state = useAppStore.getState();
+    expect(state.importProgress["imp-1"]?.stage).toBe("failed");
+    expect(state.noticeError).toBe("Unsupported audio codec.");
+    expect(state.liveAnnouncement).toBe("Audio import failed");
+  });
+
+  it("keeps enhancedOrigins in sync with enhancedNotes across loads, enhances, and deletes", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_meeting") {
+        return {
+          ...detail("m1", "raw", "line one\n\nline two"),
+          enhanced_origins: ["user", "neutral", "ai"],
+        };
+      }
+      if (cmd === "enhance_notes") {
+        return {
+          ...detail("m1", "raw", "updated"),
+          enhanced_origins: ["ai"],
+        };
+      }
+      return undefined;
+    });
+
+    await useAppStore.getState().selectMeeting("m1");
+    expect(useAppStore.getState().enhancedOrigins).toEqual(["user", "neutral", "ai"]);
+
+    await useAppStore.getState().enhanceNotes("m1");
+    expect(useAppStore.getState().enhancedNotes).toBe("updated");
+    expect(useAppStore.getState().enhancedOrigins).toEqual(["ai"]);
+
+    await useAppStore.getState().deleteMeeting("m1");
+    expect(useAppStore.getState().enhancedNotes).toBeNull();
+    expect(useAppStore.getState().enhancedOrigins).toEqual([]);
+  });
 });

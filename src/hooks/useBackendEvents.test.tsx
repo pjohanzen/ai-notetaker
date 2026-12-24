@@ -4,6 +4,7 @@ import type { Settings } from "../types/ipc";
 
 const unlistenSpy = vi.fn();
 const resolvers: Array<(fn: () => void) => void> = [];
+const handlers = new Map<string, (event: { payload: unknown }) => void>();
 let closeHandler: ((event: { preventDefault: () => void }) => Promise<void>) | null = null;
 const closeSpy = vi.fn(() => Promise.resolve());
 const destroySpy = vi.fn(() => Promise.resolve());
@@ -15,10 +16,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(
-    () =>
-      new Promise<() => void>((resolve) => {
+    (name: string, handler: (event: { payload: unknown }) => void) => {
+      handlers.set(name, handler);
+      return new Promise<() => void>((resolve) => {
         resolvers.push(resolve);
-      }),
+      });
+    },
   ),
 }));
 vi.mock("@tauri-apps/api/webview", () => ({
@@ -81,6 +84,7 @@ describe("useBackendEvents", () => {
   beforeEach(() => {
     unlistenSpy.mockReset();
     resolvers.length = 0;
+    handlers.clear();
     closeHandler = null;
     closeSpy.mockReset();
     destroySpy.mockReset();
@@ -218,6 +222,19 @@ describe("useBackendEvents", () => {
     expect(preventDefault).toHaveBeenCalledTimes(2);
     expect(useAppStore.getState().noticeError).toBe("Choose Reload or Keep mine first.");
     expect(destroySpy).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it("updates vault status from vault-status events", () => {
+    const { unmount } = render(<Harness />);
+    const listener = handlers.get("vault-status");
+    expect(listener).toBeDefined();
+
+    listener!({ payload: { state: "missing" } });
+    expect(useAppStore.getState().vaultStatus).toEqual({ state: "missing" });
+
+    listener!({ payload: { state: "watching" } });
+    expect(useAppStore.getState().vaultStatus).toEqual({ state: "watching" });
     unmount();
   });
 });

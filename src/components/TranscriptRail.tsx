@@ -2,10 +2,17 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../stores/appStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import { useTranscriptStore } from "../stores/transcriptStore";
-import type { SttStatusEvent, Track } from "../types/ipc";
+import type { Meeting, SttStatusEvent, Track } from "../types/ipc";
 import { TranscriptLine } from "./TranscriptLine";
 
 const BOTTOM_THRESHOLD_PX = 48;
+
+function isAudioAvailable(meeting: Meeting): boolean {
+  if (!meeting.audio_path) return false;
+  if (!meeting.audio_expires_at) return true;
+  const expiresMs = Date.parse(meeting.audio_expires_at);
+  return Number.isNaN(expiresMs) || expiresMs > Date.now();
+}
 
 function formatSttBanner(statuses: Partial<Record<Track, SttStatusEvent>>): string | null {
   const parts: string[] = [];
@@ -26,10 +33,13 @@ function formatSttBanner(statuses: Partial<Record<Track, SttStatusEvent>>): stri
 
 export function TranscriptRail() {
   const activeMeetingId = useAppStore((s) => s.activeMeetingId);
+  const activeMeeting = useAppStore((s) => s.activeMeeting);
   const activeRail = useAppStore((s) => s.activeRail);
   const speakers = useAppStore((s) => s.speakers);
   const speakerError = useAppStore((s) => s.speakerError);
   const clearSpeakerError = useAppStore((s) => s.clearSpeakerError);
+  const retranscribingMeetingId = useAppStore((s) => s.retranscribingMeetingId);
+  const setRetranscribeMeetingId = useAppStore((s) => s.setRetranscribeMeetingId);
   const recordingMeetingId = useRecordingStore((s) => s.meetingId);
   const segments = useTranscriptStore((s) => s.segments);
   const sttStatus = useTranscriptStore((s) => s.sttStatus);
@@ -110,21 +120,38 @@ export function TranscriptRail() {
   };
 
   const statusBanner = formatSttBanner(sttStatus);
+  const isRetranscribingThis =
+    activeMeeting !== null && retranscribingMeetingId === activeMeeting.id;
+  const canShowRetranscribe =
+    activeMeeting !== null &&
+    !isLive &&
+    activeMeeting.status !== "recording" &&
+    (isRetranscribingThis || activeMeeting.status !== "processing") &&
+    isAudioAvailable(activeMeeting);
 
   return (
     <aside
       aria-label="Transcript"
       className="relative flex h-full w-64 shrink-0 flex-col border-l border-line bg-rail lg:w-72"
     >
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-3">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-line px-3">
         <h2 className="text-xs font-medium text-muted">Transcript</h2>
         {isLive && !following ? (
           <button
             type="button"
             onClick={jumpToLatest}
-            className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-raised"
+            className="shrink-0 whitespace-nowrap rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-raised"
           >
             Jump to latest
+          </button>
+        ) : canShowRetranscribe ? (
+          <button
+            type="button"
+            disabled={retranscribingMeetingId !== null}
+            onClick={() => setRetranscribeMeetingId(activeMeeting.id)}
+            className="shrink-0 whitespace-nowrap rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-raised disabled:opacity-50"
+          >
+            {isRetranscribingThis ? "Transcribing…" : "Transcribe again"}
           </button>
         ) : null}
       </div>
