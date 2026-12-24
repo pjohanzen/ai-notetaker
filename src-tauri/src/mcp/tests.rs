@@ -1337,7 +1337,7 @@ fn every_meeting_names_its_space_and_the_tools_filter_by_it() {
     assert_eq!(values(&root, "hits", "space"), [""]);
     assert_eq!(
         values(&root, "hits", "meeting_id"),
-        [fx.visible_meeting_id.clone()]
+        std::slice::from_ref(&fx.visible_meeting_id)
     );
 
     let meeting = fx.data("get_meeting", json!({"meeting_id": nested}));
