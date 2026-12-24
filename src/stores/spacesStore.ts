@@ -109,11 +109,16 @@ export const useSpacesStore = create<SpacesStoreState>((set, get) => ({
     const name = rawName.trim();
     if (!name) return false;
     set({ error: null });
+    // Taken first: `spaces-changed` can reload the list before the command answers, and would
+    // then drop both to every meeting.
+    const filter = get().filter;
+    const askSpace = useMemoryStore.getState().askSpace;
     try {
       const renamed = await api.renameSpace(path, name);
-      set((state) => ({
-        filter: state.filter ? renamedPath(state.filter, path, renamed.path) : state.filter,
-      }));
+      const follow = (space: string | null) =>
+        space ? renamedPath(space, path, renamed.path) : space;
+      set({ filter: follow(filter) });
+      useMemoryStore.getState().setAskSpace(follow(askSpace));
       await Promise.all([get().load(), useAppStore.getState().refreshMeetings()]);
       followOpenMeetingSpace();
       useAppStore.getState().announce(`Renamed to ${renamed.path}`);

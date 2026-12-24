@@ -212,6 +212,23 @@ describe("the Space filter", () => {
     expect(useSpacesStore.getState().filter).toBeNull();
   });
 
+  it("carries the filter and Ask Memory's Space through a rename, even when spaces-changed comes first", async () => {
+    useSpacesStore.setState({ spaces: SPACES, loaded: true, filter: "Clients/Acme" });
+    useMemoryStore.getState().setAskSpace("Clients");
+    const after = [makeSpace("Customers"), makeSpace("Customers/Acme", 1), makeSpace("Clients2", 1)];
+    use({
+      rename_space: async () => {
+        // The watcher reports the new folders before the command has answered.
+        await useSpacesStore.getState().load();
+        return makeSpace("Customers");
+      },
+      list_spaces: () => (calls("rename_space").length > 0 ? after : SPACES),
+    });
+    expect(await useSpacesStore.getState().rename("Clients", "Customers")).toBe(true);
+    expect(useSpacesStore.getState().filter).toBe("Customers/Acme");
+    expect(useMemoryStore.getState().askSpace).toBe("Customers");
+  });
+
   it("follows spaces-changed: reloads the Spaces and the meetings, and moves only the open meeting's Space", async () => {
     const { unmount } = render(<SpacesEventsHarness />);
     useAppStore.setState({
