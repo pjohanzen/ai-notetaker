@@ -228,6 +228,18 @@ function recordingErrorState(error: unknown): Partial<AppStoreState> {
   };
 }
 
+/** The recording runs whatever happens here; only the call may not open. */
+async function joinCall(
+  eventId: string,
+  set: (partial: Partial<AppStoreState>) => void,
+): Promise<void> {
+  try {
+    await api.joinMeeting(eventId);
+  } catch (error) {
+    set({ noticeError: formatAppError(error, "Could not open the call").message });
+  }
+}
+
 /** Shows a meeting whose recording has just started, here or outside the window. */
 function openStartedMeeting(
   started: Meeting,
@@ -852,6 +864,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return;
       }
       const meeting = await api.startRecording(title, eventId, space);
+      // Only once the recording runs: a call that opens first would hide our own errors.
+      if (options.join && eventId) void joinCall(eventId, set);
       const open = () => openStartedMeeting(meeting, eventId, set, get);
       // Starting takes a moment, and the open notes can be typed in until it is done.
       if (await get().leaveNotes(open)) {

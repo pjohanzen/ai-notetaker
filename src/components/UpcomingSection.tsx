@@ -1,6 +1,8 @@
+import { joinTitle } from "../lib/join";
 import { formatMeetingDate } from "../lib/time";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
+import { useRecordingStore } from "../stores/recordingStore";
 
 const MAX_UPCOMING = 5;
 
@@ -12,6 +14,9 @@ export function UpcomingSection() {
   const requestAccess = useAgendaStore((s) => s.requestAccess);
   const openBrief = useAgendaStore((s) => s.openBrief);
   const openPrivacySettings = useAppStore((s) => s.openPrivacySettings);
+  const startRecording = useAppStore((s) => s.startRecording);
+  const startPending = useAppStore((s) => s.isRecordingActionPending);
+  const isRecording = useRecordingStore((s) => s.meetingId !== null);
 
   if (permission === null) {
     return null;
@@ -78,6 +83,18 @@ export function UpcomingSection() {
                     {formatMeetingDate(event.starts_at)}
                   </div>
                 </button>
+                {/* A sibling of the event's button, never inside it. */}
+                {event.join_service ? (
+                  <button
+                    type="button"
+                    disabled={isRecording || startPending}
+                    title={joinTitle(event.join_service)}
+                    onClick={() => void startRecording(null, event.id, { join: true })}
+                    className="mb-1 ml-2 rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail disabled:opacity-40"
+                  >
+                    Join &amp; Record
+                  </button>
+                ) : null}
               </li>
             );
           })}

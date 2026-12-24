@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { joinTitle } from "../lib/join";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useDetectStore } from "../stores/detectStore";
@@ -22,6 +23,7 @@ function ReadyBriefLine({ brief }: { brief: MeetingBrief }) {
   const { event } = brief;
   const isRecording = useRecordingStore((s) => s.meetingId !== null);
   const startRecording = useAppStore((s) => s.startRecording);
+  const startPending = useAppStore((s) => s.isRecordingActionPending);
   const openReadyBrief = useAgendaStore((s) => s.openReadyBrief);
   const dismissReadyBrief = useAgendaStore((s) => s.dismissReadyBrief);
   const [now, setNow] = useState(() => Date.now());
@@ -46,7 +48,17 @@ function ReadyBriefLine({ brief }: { brief: MeetingBrief }) {
         <button type="button" onClick={openReadyBrief} className={SMALL_BUTTON}>
           Open brief
         </button>
-        {!isRecording ? (
+        {isRecording ? null : event.join_service ? (
+          <button
+            type="button"
+            disabled={startPending}
+            title={joinTitle(event.join_service)}
+            onClick={() => void startRecording(null, event.id, { join: true })}
+            className={SMALL_BUTTON}
+          >
+            Join &amp; Record
+          </button>
+        ) : (
           <button
             type="button"
             onClick={() => void startRecording(null, event.id)}
@@ -54,7 +66,7 @@ function ReadyBriefLine({ brief }: { brief: MeetingBrief }) {
           >
             Start meeting
           </button>
-        ) : null}
+        )}
         <button
           type="button"
           onClick={() => dismissReadyBrief()}

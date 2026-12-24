@@ -5,6 +5,7 @@ import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import { useSpacesStore } from "../stores/spacesStore";
+import { CopyNoticeButton } from "./CopyNoticeButton";
 import { LevelMeters } from "./LevelMeters";
 
 export function TopBar() {
@@ -113,7 +114,8 @@ export function TopBar() {
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      {/* Wraps on its own row in a narrow window; the title keeps its 160 px. */}
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
         {isRecording ? (
           <>
             <LevelMeters active />
@@ -146,6 +148,15 @@ export function TopBar() {
             Start
           </button>
         )}
+
+        {isRecording ? (
+          <CopyNoticeButton
+            label="Copy notice"
+            title="Copy the disclosure notice to paste into the call's chat"
+            errorIn="notice"
+            className="whitespace-nowrap rounded-control border border-line bg-paper px-2.5 py-1 text-xs text-ink hover:bg-rail disabled:opacity-40"
+          />
+        ) : null}
 
         {isRecording ? null : (
           <button
