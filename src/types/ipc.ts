@@ -764,6 +764,12 @@ export const api = {
     anchors: AnchorDraft[],
     baseRawNotes: string | null = null,
   ) => invoke<void>("save_raw_notes", { id, rawNotes, anchors, baseRawNotes }),
+  /**
+   * Puts notes that cannot be saved in a new file beside the meeting's ("… (unsaved notes).md") and
+   * resolves with its name. For quitting only: elsewhere, ask the person what to do.
+   */
+  saveNotesCopy: (id: string, rawNotes: string) =>
+    invoke<string>("save_notes_copy", { id, rawNotes }),
   searchMeetings: (query: string, limit = 50) =>
     invoke<SearchHit[]>("search_meetings", { query, limit }),
   /** Rejects with "busy" while the meeting is being transcribed again. */

@@ -14,8 +14,9 @@ npm packages.
    `marked` lexer in any chunk the first screen loads. Every lazy part opens in a test without an error,
    the new dialogs included.
 2. **Screens in a real WKWebView** (the engine the app uses). Use the harness at
-   `/private/tmp/claude-501/-Users-pjohanzen-Documents-stuff-AI-Notetaker/bb9127f2-894d-47ca-b1e9-0341760c9a26/scratchpad/look/look.swift`
-   (a `WKWebView` loading `dist/` with an injected `window.__TAURI_INTERNALS__` mock). Copy it to a temporary
+   `/Users/pjohanzen/Documents/stuff/AI Notetaker/.toolchain.nosync/qa-tools/look/` (`look.swift`: a `WKWebView`
+   loading `dist/` with an injected `window.__TAURI_INTERNALS__` mock; `mock35.js` and `steps35.json`: the mock and
+   the steps of Phase 3.5, to extend with the Phase 4 commands). Copy it to a temporary
    folder of your own and extend the copy; never commit it. The sample meetings in the mock are test data
    and never ship.
    - At 820 × 700 and 1280 × 800, light and dark: the sidebar with Spaces and a selected Space; an Upcoming event with

@@ -47,6 +47,8 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 | 15:44 | W1, W2 | Gemini Neon, medium | Antigravity Claude Opus 5.5, high | Next registered provider, for the two hardest tasks. New worktrees from `42fcd84`; each commits after every part |
 | 15:44 | W3, W4 | Gemini Neon, medium | Claude provider, Sonnet 5.6, high | Antigravity's Claude quota is small (two to eight minutes for three workers in Phase 3.5), so only two workers go there. Sonnet, because this provider's limit is Opus's own |
 | 15:46 | W1, W2 | Antigravity Claude Opus 5.5, high | Claude provider, Sonnet 5.6, high | "Third-party quota reached … Resets in 154h56m53s": a weekly limit, so Antigravity's Claude models are out for the rest of this run. No file written. New worktrees from `42fcd84` |
+| about 15:50 | W2, W3 | Claude Sonnet 5.6, high | same | "You've hit your 5-hour limit · resets 8:10pm". No file written. The user reset the limit at once; both went on in the same worktrees at 15:55 |
+| 16:01, 16:08 | all | — | same | The Mac restarted twice; macOS had logged low memory at 15:41 and 15:52. All files were intact and T3 resumed all four |
 
 ## Stages
 
@@ -63,6 +65,14 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
   Workers clone the main checkout's build output copy-on-write (`COMMON.md`, "Setup") and build with
   two jobs. Do not build in the main checkout while they clone. About 130 GB of build output sits in the
   worktrees of earlier phases; pruning those is the user's to do.
+- **Rust builds take turns.** `cargo` in `.toolchain.nosync/cargo/bin` is a small script that waits for a
+  lock (one build, a second one while 45 % of memory is free), because rustc needs about 1 GB for this crate and the Mac ran out of memory. The
+  rustup link that was there is `cargo-shim`; the script says how to put it back. At most four workers at a
+  time for the same reason, so W5 starts when the first backend worker is done.
+- The user's rule since 16:03: when a model hits a limit, go straight to the next best one that is available.
+  Opus 5.6 and Gemini Neon are the usual two; use all quotas.
+- Tools that must survive a restart live in `.toolchain.nosync/qa-tools/` (ignored by git): the WKWebView
+  screenshot harness, the MCP smoke test, the memory and dev-boot scripts.
 - `#[expect(dead_code)]` with a worker's name marks a stub not used yet.
 
 ## Next step
@@ -73,9 +83,9 @@ W1 to W4 are running on Claude Sonnet 5.6 (Wave 0 is `42fcd84`; branches
 empty). As they finish: Gate 1 in the order W1, W3, W2, W4, each diff read line by line. After each merge
 remove the stub marks that are left and run the full checks.
 
-Opus adds at Gate 1: `save_notes_copy(id, raw_notes)`, which writes the text on screen to a new file beside
-the meeting ("… (my unsaved notes).md"). Quitting while the "changed in another app" banner is open would
-otherwise drop that text. Then add it to part 1 of the W5 brief.
+`save_notes_copy(id, raw_notes)` is in: quitting while the "changed in another app" banner is open puts the
+text on screen in a new file beside the meeting instead of dropping it.
 
-Then W5 from the Gate 1 commit (`docs/swarm/phase4/5-frontend.md`), Gate 2, and QA-1 and QA-2 (briefs 6 and
+W5 (`docs/swarm/phase4/5-frontend.md`) needs only `ipc.ts`, so it starts from `main` as soon as one of the
+four is done. Then Gate 2, and QA-1 and QA-2 (briefs 6 and
 7), on Gemini Neon if it is back (about 20:15).

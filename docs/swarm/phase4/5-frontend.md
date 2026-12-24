@@ -6,8 +6,9 @@
 `docs/swarm/COMMON.md`, then `src/types/ipc.ts` (every type, command and event you need is there; the
 Phase 4 parts are commented), then `docs/swarm/phase4/PLAN.md`.
 
-The backend for this phase is merged before you start. If something there looks wrong or missing,
-report it; never fake it in the UI. **No new npm packages.** No mock or sample data in app code; tests
+The backend is being built by four other workers at the same time, so in your worktree many commands still
+return `not_implemented`. Their names, arguments and results in `ipc.ts` are final: build against those. If
+something there looks wrong or missing, report it; never fake it in the UI. **No new npm packages.** No mock or sample data in app code; tests
 mock `invoke` the way the existing tests do.
 
 ## Targets
@@ -62,6 +63,11 @@ On `flush-before-quit`: save the open meeting's unsaved notes with `flushRawNote
 unsaved (typing can go on during a save; stop as soon as a save fails), then call
 `api.quitFlushed(token)`. **Always** call it, exactly once per token, also when a save fails, throws or
 there is nothing to save. Nothing may open a dialog here. Rust stops waiting after 1.5 s.
+
+Text that still is not saved then, because the "changed in another app" banner is open or because the save
+failed, goes to `api.saveNotesCopy(id, rawNotes)` before the acknowledgement: a new file beside the
+meeting's, so nothing is lost and nothing is overwritten. Only here, never on closing the window (that asks,
+as today). A failure of the copy is ignored: there is no one left to tell.
 
 ### 2. Spaces
 
@@ -225,7 +231,7 @@ by itself on `watching`.
 Extend the existing tests; never delete one or weaken an assertion. Cover:
 
 - Quit: unsaved text is saved, then acknowledged with the same token; acknowledged when the save fails and
-  when nothing is unsaved; text typed during the save is saved too; exactly one acknowledgement.
+  when nothing is unsaved; with the banner open, or after a failed save, a copy is written first; text typed during the save is saved too; exactly one acknowledgement.
 - Spaces: `inSpace` (prefix trap, General, nested); the filter; a new recording and an import go to the
   selected Space; a meeting opened from outside resets the filter; a vanished Space resets it; create,
   rename, delete, default recipe; move with unsaved notes saves first; move refused while recording; an
@@ -247,7 +253,10 @@ Extend the existing tests; never delete one or weaken an assertion. Cover:
 ## Checks and report
 
 `source scripts/env.sh`, then `npm run typecheck`, `npm test`, `npm run build`. Clone `node_modules` as
-`COMMON.md` says (you need no Rust build). Commit after each numbered part that passes its tests.
+`COMMON.md` says (you need no Rust build, so do not clone `target.nosync`). Commit after each numbered part
+that passes its tests. The Mac is short of memory: while you work, run only the test files you touch, with
+`npx vitest run --maxWorkers=2 <file>`, and the whole suite once at the end, also with `--maxWorkers=2`. Never
+leave a watcher or dev server running.
 
 Report as `COMMON.md` says, plus: the full chunk list with raw and gzip sizes, the entry chunk's gzip size,
 every new user-facing string, and what you could not check by eye. A screenshot pass at 820 and 1280 px runs
