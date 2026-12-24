@@ -14,14 +14,19 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::{
-    audio::reader::{Channel, RecordingReader},
+    audio::{
+        GatedRecording,
+        reader::{Channel, RecordingReader},
+    },
     contracts::{
-        AppError, AppResult, AudioFrame, BoxFuture, STT_SAMPLE_RATE_HZ, SegmentDraft,
-        SttBatchRequest, SttConnection, SttEvent, SttProvider, SttStatusEvent, SttStreamRequest,
-        Track,
+        AppError, AppResult, AudioFrame, AudioLayout, BoxFuture, STT_SAMPLE_RATE_HZ, SegmentDraft,
+        SttBatchRequest, SttConnection, SttEvent, SttHints, SttProvider, SttStatusEvent,
+        SttStreamRequest, Track,
     },
     helper::{Handler, ModelHelper},
 };
+
+use super::glossary::{prompt_sentence, prompt_terms, repeats_prompt};
 
 const SAMPLES_PER_MS: usize = (STT_SAMPLE_RATE_HZ / 1_000) as usize;
 const PAUSE_CUT_MS: i64 = 500;
@@ -40,6 +45,12 @@ const DOUBTFUL_TEXT_THRESHOLD: f32 = 0.5;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct HelperRequest {
     model_path: String,
+    /// What the prompt is made of. The helper builds it, and drops text that only repeats it.
+    #[serde(default)]
+    terms: Vec<String>,
+    /// One of `STT_LANGUAGES`; `None` detects the language.
+    #[serde(default)]
+    language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,8 +65,30 @@ struct HelperResponse {
     segments: Vec<HelperSegment>,
 }
 
+/// What helps recognize a clip.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ClipHints {
+    terms: Vec<String>,
+    language: Option<&'static str>,
+}
+
+impl ClipHints {
+    /// `InvalidInput` for a language Whisper is not offered for.
+    fn new(hints: &SttHints) -> AppResult<Self> {
+        Ok(Self {
+            terms: prompt_terms(&hints.terms),
+            language: super::check_language(hints.language.as_deref())?,
+        })
+    }
+}
+
 trait ClipTranscriber: Send + Sync {
-    fn transcribe(&self, model_path: &Path, samples: &[f32]) -> AppResult<Vec<HelperSegment>>;
+    fn transcribe(
+        &self,
+        model_path: &Path,
+        hints: &ClipHints,
+        samples: &[f32],
+    ) -> AppResult<Vec<HelperSegment>>;
 }
 
 struct ModelHelperTranscriber {
@@ -63,9 +96,16 @@ struct ModelHelperTranscriber {
 }
 
 impl ClipTranscriber for ModelHelperTranscriber {
-    fn transcribe(&self, model_path: &Path, samples: &[f32]) -> AppResult<Vec<HelperSegment>> {
+    fn transcribe(
+        &self,
+        model_path: &Path,
+        hints: &ClipHints,
+        samples: &[f32],
+    ) -> AppResult<Vec<HelperSegment>> {
         let request = HelperRequest {
             model_path: model_path.to_string_lossy().into_owned(),
+            terms: hints.terms.clone(),
+            language: hints.language.map(str::to_owned),
         };
         let raw = self.helper.call(&request, samples)?;
         let parsed: HelperResponse = serde_json::from_slice(&raw).map_err(|_| {
@@ -143,12 +183,17 @@ impl SttProvider for WhisperLocalProvider {
     ) -> BoxFuture<'a, AppResult<()>> {
         // `api_key`, `model`, and `diarize` are ignored for local Whisper.
         let track = request.track;
+        let hints = match ClipHints::new(&request.hints) {
+            Ok(hints) => hints,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
         let transcriber = Arc::clone(&self.transcriber);
         let model_path = self.model_path.clone();
         let config = self.stream_config;
         Box::pin(run_stream(
             transcriber,
             model_path,
+            hints,
             track,
             config,
             frames,
@@ -163,25 +208,37 @@ impl SttProvider for WhisperLocalProvider {
         let transcriber = Arc::clone(&self.transcriber);
         let model_path = self.model_path.clone();
         let audio_path = request.audio_path;
+        let hints = ClipHints::new(&request.hints);
+        let (layout, echo_suppression) = (request.layout, request.echo_suppression);
         let min_clip_ms = self.stream_config.min_clip_ms;
         Box::pin(async move {
+            let hints = hints?;
             tokio::task::spawn_blocking(move || {
                 if !audio_path.exists() {
                     return Err(AppError::NotFound(
                         "The audio file to transcribe could not be found.".into(),
                     ));
                 }
-                let mut reader = RecordingReader::open(&audio_path)?;
-                let duration_ms = reader.duration_ms();
-                transcribe_reader(
-                    duration_ms,
-                    |start_ms, len_ms| reader.read(start_ms, len_ms, Channel::Mix),
-                    &*transcriber,
-                    &model_path,
-                    MAX_FILE_PIECE_MS,
-                    QUIET_SEARCH_WINDOW_MS,
+                let run = FileRun {
+                    transcriber: &*transcriber,
+                    model_path: &model_path,
+                    hints: &hints,
+                    max_piece_ms: MAX_FILE_PIECE_MS,
+                    search_window_ms: QUIET_SEARCH_WINDOW_MS,
                     min_clip_ms,
-                )
+                };
+                match layout {
+                    AudioLayout::Mixed => {
+                        let mut reader = RecordingReader::open(&audio_path)?;
+                        let duration_ms = reader.duration_ms();
+                        run.transcribe(duration_ms, Track::Others, |start_ms, len_ms| {
+                            reader.read(start_ms, len_ms, Channel::Mix)
+                        })
+                    }
+                    AudioLayout::MeOthers => {
+                        transcribe_me_others(&run, &audio_path, echo_suppression)
+                    }
+                }
             })
             .await
             .map_err(|error| AppError::LocalModel(format!("Transcription task stopped: {error}")))?
@@ -289,6 +346,7 @@ impl UtteranceBuffer {
 async fn run_stream(
     transcriber: Arc<dyn ClipTranscriber>,
     model_path: PathBuf,
+    hints: ClipHints,
     track: Track,
     config: StreamConfig,
     mut frames: mpsc::Receiver<AudioFrame>,
@@ -315,13 +373,14 @@ async fn run_stream(
         tokio::task::JoinHandle<AppResult<Vec<HelperSegment>>>,
     )> = config.warm_up.then(|| {
         let (t, path) = (Arc::clone(&transcriber), model_path.clone());
+        let hints = hints.clone();
         (
             ClipMeta {
                 start_ms: 0,
                 end_ms: 0,
             },
             // The helper answers a clip without audio once its model is loaded.
-            tokio::task::spawn_blocking(move || t.transcribe(&path, &[])),
+            tokio::task::spawn_blocking(move || t.transcribe(&path, &hints, &[])),
         )
     });
 
@@ -336,8 +395,9 @@ async fn run_stream(
             };
             let t = Arc::clone(&transcriber);
             let path = model_path.clone();
+            let hints = hints.clone();
             let samples = clip.samples;
-            let handle = tokio::task::spawn_blocking(move || t.transcribe(&path, &samples));
+            let handle = tokio::task::spawn_blocking(move || t.transcribe(&path, &hints, &samples));
             in_flight = Some((meta, handle));
         }
 
@@ -532,15 +592,87 @@ async fn emit_status(
 
 // ------------------------------------------------------------ file batch
 
-fn transcribe_reader(
-    duration_ms: i64,
-    mut read_piece: impl FnMut(i64, i64) -> AppResult<Vec<f32>>,
-    transcriber: &dyn ClipTranscriber,
-    model_path: &Path,
+/// How a finished file is cut into pieces for the model.
+struct FileRun<'a> {
+    transcriber: &'a dyn ClipTranscriber,
+    model_path: &'a Path,
+    hints: &'a ClipHints,
     max_piece_ms: i64,
     search_window_ms: i64,
     min_clip_ms: i64,
+}
+
+impl FileRun<'_> {
+    fn transcribe(
+        &self,
+        duration_ms: i64,
+        track: Track,
+        read_piece: impl FnMut(i64, i64) -> AppResult<Vec<f32>>,
+    ) -> AppResult<Vec<SegmentDraft>> {
+        transcribe_reader(self, duration_ms, track, read_piece)
+    }
+}
+
+/// A recording: each channel on its own, so `Me` and `Others` stay apart, merged by time. With
+/// `echo_suppression`, `Me` goes through the speaker-bleed gate first, reading both channels in
+/// step; each reader holds one piece at a time.
+fn transcribe_me_others(
+    run: &FileRun<'_>,
+    audio_path: &Path,
+    echo_suppression: bool,
 ) -> AppResult<Vec<SegmentDraft>> {
+    let mut others = RecordingReader::open(audio_path)?;
+    let duration_ms = others.duration_ms();
+    let mut me = RecordingReader::open(audio_path)?;
+    let mut segments = if echo_suppression {
+        let mut beside = RecordingReader::open(audio_path)?;
+        let mut gated = GatedRecording::new(|from: usize, count: usize| {
+            let (start_ms, len_ms) = (samples_to_ms(from), samples_to_ms(count));
+            Ok((
+                to_pcm(&me.read(start_ms, len_ms, Channel::Me)?),
+                to_pcm(&beside.read(start_ms, len_ms, Channel::Others)?),
+            ))
+        });
+        run.transcribe(duration_ms, Track::Me, |start_ms, len_ms| {
+            let piece = gated.samples(ms_to_samples(start_ms), ms_to_samples(len_ms))?;
+            Ok(piece.iter().map(|&s| f32::from(s) / 32_768.0).collect())
+        })?
+    } else {
+        run.transcribe(duration_ms, Track::Me, |start_ms, len_ms| {
+            me.read(start_ms, len_ms, Channel::Me)
+        })?
+    };
+    segments.extend(
+        run.transcribe(duration_ms, Track::Others, |start_ms, len_ms| {
+            others.read(start_ms, len_ms, Channel::Others)
+        })?,
+    );
+    // Stable: at the same moment, the user's words come first.
+    segments.sort_by_key(|segment| segment.start_ms);
+    Ok(segments)
+}
+
+fn to_pcm(samples: &[f32]) -> Vec<i16> {
+    samples
+        .iter()
+        .map(|&s| (s * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16)
+        .collect()
+}
+
+fn transcribe_reader(
+    run: &FileRun<'_>,
+    duration_ms: i64,
+    track: Track,
+    mut read_piece: impl FnMut(i64, i64) -> AppResult<Vec<f32>>,
+) -> AppResult<Vec<SegmentDraft>> {
+    let FileRun {
+        transcriber,
+        model_path,
+        hints,
+        max_piece_ms,
+        search_window_ms,
+        min_clip_ms,
+    } = *run;
     let mut out = Vec::new();
     let mut cursor_ms = 0_i64;
     let min_samples = ms_to_samples(min_clip_ms);
@@ -571,8 +703,8 @@ fn transcribe_reader(
                 start_ms: cursor_ms,
                 end_ms: cursor_ms.saturating_add(slice_ms),
             };
-            let segments = transcriber.transcribe(model_path, slice)?;
-            out.extend(map_segments(segments, meta, Track::Others));
+            let segments = transcriber.transcribe(model_path, hints, slice)?;
+            out.extend(map_segments(segments, meta, track));
         }
 
         if is_last || slice_ms == 0 {
@@ -650,12 +782,20 @@ fn map_segments(segments: Vec<HelperSegment>, meta: ClipMeta, track: Track) -> V
         .collect()
 }
 
-fn filter_segment_text(raw: &str, no_speech: f32, confidence: f32) -> Option<String> {
-    if no_speech >= NO_SPEECH_THRESHOLD && confidence < DOUBTFUL_TEXT_THRESHOLD {
+fn filter_segment_text(
+    raw: &str,
+    no_speech: f32,
+    confidence: f32,
+    prompt_terms: &[String],
+) -> Option<String> {
+    let silent = no_speech >= NO_SPEECH_THRESHOLD;
+    let unsure = confidence < DOUBTFUL_TEXT_THRESHOLD;
+    if silent && unsure {
         return None;
     }
     let cleaned = strip_bracketed_tags(raw);
-    if cleaned.is_empty() {
+    // Text that could be the prompt coming back needs only one doubtful score to go.
+    if cleaned.is_empty() || ((silent || unsure) && repeats_prompt(&cleaned, prompt_terms)) {
         None
     } else {
         Some(cleaned)
@@ -699,6 +839,9 @@ pub(crate) fn helper_handler() -> Handler {
 
     whisper_rs::install_logging_hooks();
     let mut loaded: Option<(PathBuf, WhisperContext)> = None;
+    // Kept between clips: whisper-rs never frees the language string `set_language` makes, so it
+    // is made once per language rather than once per clip.
+    let mut base: Option<(Option<&'static str>, FullParams<'static, 'static>)> = None;
 
     Box::new(move |json, samples| {
         let req: HelperRequest = serde_json::from_slice(json).map_err(|error| {
@@ -728,15 +871,40 @@ pub(crate) fn helper_handler() -> Handler {
             AppError::LocalModel(format!("Could not create transcription state: {error}"))
         })?;
 
-        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        params.set_no_context(true);
-        params.set_language(None);
-        params.set_print_special(false);
-        params.set_print_progress(false);
-        params.set_print_realtime(false);
-        params.set_print_timestamps(false);
-        params.set_suppress_blank(true);
-        params.set_suppress_nst(true);
+        let chosen = prompt_terms(&req.terms);
+        // As tokens, not `set_initial_prompt`: whisper-rs never frees the string that makes, so
+        // it would grow with every clip. whisper.cpp treats the two alike. No text has more
+        // tokens than bytes, and whisper-rs cannot be told that a buffer was too small.
+        let prompt = prompt_sentence(&chosen)
+            .and_then(|sentence| ctx.tokenize(&sentence, sentence.len() + 16).ok())
+            .unwrap_or_default();
+
+        let language = super::check_language(req.language.as_deref())?;
+        if base
+            .as_ref()
+            .is_none_or(|(current, _)| *current != language)
+        {
+            let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+            params.set_no_context(true);
+            // `None` detects the language.
+            params.set_language(language);
+            params.set_print_special(false);
+            params.set_print_progress(false);
+            params.set_print_realtime(false);
+            params.set_print_timestamps(false);
+            params.set_suppress_blank(true);
+            params.set_suppress_nst(true);
+            base = Some((language, params));
+        }
+        let Some((_, template)) = base.as_ref() else {
+            return Err(AppError::LocalModel(
+                "Transcription settings are missing.".into(),
+            ));
+        };
+        let mut params: FullParams<'static, '_> = template.clone();
+        if !prompt.is_empty() {
+            params.set_tokens(&prompt);
+        }
 
         state
             .full(params, samples)
@@ -754,7 +922,7 @@ pub(crate) fn helper_handler() -> Handler {
             });
             let confidence = sum / count.max(1.0);
             let Some(text) =
-                filter_segment_text(&raw_text, seg.no_speech_probability(), confidence)
+                filter_segment_text(&raw_text, seg.no_speech_probability(), confidence, &chosen)
             else {
                 continue;
             };
@@ -818,6 +986,7 @@ mod tests {
     };
 
     struct RecordedCall {
+        hints: ClipHints,
         samples: Vec<f32>,
     }
 
@@ -853,11 +1022,17 @@ mod tests {
     }
 
     impl ClipTranscriber for FakeTranscriber {
-        fn transcribe(&self, _model_path: &Path, samples: &[f32]) -> AppResult<Vec<HelperSegment>> {
+        fn transcribe(
+            &self,
+            _model_path: &Path,
+            hints: &ClipHints,
+            samples: &[f32],
+        ) -> AppResult<Vec<HelperSegment>> {
             let idx = {
                 let mut calls = self.calls.lock().unwrap();
                 let idx = calls.len();
                 calls.push(RecordedCall {
+                    hints: hints.clone(),
                     samples: samples.to_vec(),
                 });
                 idx
@@ -883,7 +1058,7 @@ mod tests {
 
     #[test]
     fn drops_sound_tags_and_text_that_is_probably_not_speech() {
-        let sure = |text: &str| filter_segment_text(text, 0.1, 0.9);
+        let sure = |text: &str| filter_segment_text(text, 0.1, 0.9, &[]);
         assert_eq!(sure("[BLANK_AUDIO]"), None);
         assert_eq!(
             sure("[MUSIC] hello [laughter] world"),
@@ -892,9 +1067,79 @@ mod tests {
         assert_eq!(sure("   [  ]  "), None);
         assert_eq!(sure("a [unclosed"), Some("a [unclosed".into()));
         // One doubtful score is not enough to throw away someone's words.
-        assert_eq!(filter_segment_text("Thank you.", 0.9, 0.3), None);
-        assert!(filter_segment_text("Sounds good.", 0.9, 0.7).is_some());
-        assert!(filter_segment_text("Sounds good.", 0.1, 0.3).is_some());
+        assert_eq!(filter_segment_text("Thank you.", 0.9, 0.3, &[]), None);
+        assert!(filter_segment_text("Sounds good.", 0.9, 0.7, &[]).is_some());
+        assert!(filter_segment_text("Sounds good.", 0.1, 0.3, &[]).is_some());
+    }
+
+    #[tokio::test]
+    async fn the_language_reaches_every_clip_and_an_unknown_one_is_refused() {
+        let fake = FakeTranscriber::new(|_, _| Ok(Vec::new()));
+        let provider = WhisperLocalProvider::with_transcriber(
+            fake.clone(),
+            PathBuf::from("unused.bin"),
+            StreamConfig::default(),
+        );
+        let request = |language: &str| SttStreamRequest {
+            api_key: None,
+            model: String::new(),
+            track: Track::Me,
+            diarize: false,
+            hints: SttHints {
+                language: Some(language.into()),
+                terms: Vec::new(),
+            },
+        };
+
+        let (frames, frame_rx) = mpsc::channel(4);
+        let (event_tx, events) = mpsc::channel(16);
+        frames.send(frame(0, 600, 1_000)).await.unwrap();
+        drop(frames);
+        provider
+            .stream(request("fr"), frame_rx, event_tx)
+            .await
+            .unwrap();
+        drop(collect_events(events).await);
+        assert_eq!(fake.call_count(), 1);
+        assert_eq!(fake.calls.lock().unwrap()[0].hints.language, Some("fr"));
+
+        for bad in ["xx", "EN", "en\0", ""] {
+            let (_frames, frame_rx) = mpsc::channel(1);
+            let (event_tx, _events) = mpsc::channel(4);
+            let error = provider
+                .stream(request(bad), frame_rx, event_tx)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, AppError::InvalidInput(_)), "{bad:?}");
+            let error = provider
+                .transcribe_file(SttBatchRequest {
+                    api_key: None,
+                    model: String::new(),
+                    audio_path: PathBuf::from("/nonexistent.m4a"),
+                    hints: request(bad).hints,
+                    layout: AudioLayout::Mixed,
+                    echo_suppression: false,
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(error, AppError::InvalidInput(_)), "{bad:?}");
+        }
+        assert_eq!(fake.call_count(), 1, "nothing reached the model");
+    }
+
+    #[test]
+    fn a_prompt_handed_back_is_dropped_when_either_score_is_doubtful() {
+        let terms = vec!["Acme".to_owned(), "Zed".to_owned()];
+        let kept = |text: &str, no_speech, confidence| {
+            filter_segment_text(text, no_speech, confidence, &terms).is_some()
+        };
+        assert!(!kept("Acme, Zed.", 0.9, 0.9));
+        assert!(!kept(" This conversation may mention Zed, Acme.", 0.1, 0.3));
+        assert!(!kept("[MUSIC] Acme", 0.7, 0.9));
+        // Said clearly, the same words are speech; a doubtful sentence of one's own stays.
+        assert!(kept("Acme, Zed.", 0.1, 0.9));
+        assert!(kept("Acme is late.", 0.9, 0.9));
+        assert!(kept("Acme is late.", 0.1, 0.3));
     }
 
     #[tokio::test]
@@ -909,6 +1154,7 @@ mod tests {
         let task = tokio::spawn(run_stream(
             fake.clone(),
             PathBuf::from("unused.bin"),
+            ClipHints::default(),
             Track::Others,
             config,
             frame_rx,
@@ -952,7 +1198,10 @@ mod tests {
                         model: "ignored".into(),
                         track: Track::Me,
                         diarize: true,
-                        hints: Default::default(),
+                        hints: SttHints {
+                            language: None,
+                            terms: vec!["Acme".into(), "bad\0term".into()],
+                        },
                     },
                     frx,
                     etx,
@@ -974,6 +1223,14 @@ mod tests {
         let events = collect_events(erx).await;
 
         assert_eq!(fake.call_count(), 2);
+        // Every clip carries the glossary, without the term that no C string could hold.
+        assert!(
+            fake.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|call| call.hints.terms == ["Acme"] && call.hints.language.is_none())
+        );
         let segments: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -1328,9 +1585,16 @@ mod tests {
             }])
         });
         let mut piece_lens = Vec::new();
-        let segments = transcribe_reader(
-            total_ms,
-            |start_ms, len_ms| {
+        let run = FileRun {
+            transcriber: &*fake,
+            model_path: Path::new("unused.bin"),
+            hints: &ClipHints::default(),
+            max_piece_ms: MAX_FILE_PIECE_MS,
+            search_window_ms: QUIET_SEARCH_WINDOW_MS,
+            min_clip_ms: MIN_CLIP_MS,
+        };
+        let segments = run
+            .transcribe(total_ms, Track::Others, |start_ms, len_ms| {
                 let mut buf = vec![0.5_f32; ms_to_samples(len_ms)];
                 // Place a quiet gap around 28,000 ms and 56,000 ms in meeting time.
                 for valley in [28_000_i64, 56_000_i64] {
@@ -1344,14 +1608,8 @@ mod tests {
                 }
                 piece_lens.push((start_ms, len_ms));
                 Ok(buf)
-            },
-            &*fake,
-            Path::new("unused.bin"),
-            MAX_FILE_PIECE_MS,
-            QUIET_SEARCH_WINDOW_MS,
-            MIN_CLIP_MS,
-        )
-        .unwrap();
+            })
+            .unwrap();
 
         assert_eq!(segments.len(), 3);
         assert!(segments.iter().all(|s| s.track == Track::Others));
@@ -1369,6 +1627,141 @@ mod tests {
         assert_eq!(segments[1].start_ms, call_lens[0] + 100);
         assert_eq!(segments[2].start_ms, call_lens[0] + call_lens[1] + 100);
         assert_eq!(call_lens.iter().sum::<i64>(), total_ms);
+    }
+
+    /// A 16 kHz stereo WAV: left is `Me`, right is `Others`.
+    fn write_stereo_wav(path: &Path, left: &[i16], right: &[i16]) {
+        let data_len = (left.len() * 4) as u32;
+        let mut buf = Vec::with_capacity(44 + data_len as usize);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&(36 + data_len).to_le_bytes());
+        buf.extend_from_slice(b"WAVEfmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&STT_SAMPLE_RATE_HZ.to_le_bytes());
+        buf.extend_from_slice(&(STT_SAMPLE_RATE_HZ * 4).to_le_bytes());
+        buf.extend_from_slice(&4u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_len.to_le_bytes());
+        for (l, r) in left.iter().zip(right) {
+            buf.extend_from_slice(&l.to_le_bytes());
+            buf.extend_from_slice(&r.to_le_bytes());
+        }
+        std::fs::write(path, buf).unwrap();
+    }
+
+    /// Noise in bursts of 150 ms with 100 ms pauses, like syllables.
+    fn bursts(seed: u32, len: usize, amp: f32) -> Vec<f32> {
+        let mut state = seed | 1;
+        (0..len)
+            .map(|i| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let on = (i % 4_000) < 2_400;
+                if on {
+                    (state as f32 / u32::MAX as f32 * 2.0 - 1.0) * amp
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_recording_keeps_its_two_tracks_and_gates_the_echo_offline() {
+        let rate = STT_SAMPLE_RATE_HZ as usize;
+        let len = 40 * rate;
+        let pcm = |v: &[f32]| -> Vec<i16> { v.iter().map(|s| (s * 32_767.0) as i16).collect() };
+        // Others speak all along; the user speaks only from 30 s, well above the echo.
+        let others = bursts(7, len, 0.3);
+        let lag = rate * 40 / 1_000;
+        let mut me: Vec<f32> = (0..len)
+            .map(|i| i.checked_sub(lag).map_or(0.0, |j| others[j] * 0.5))
+            .collect();
+        let voice = bursts(11, len, 0.6);
+        for i in 30 * rate..len {
+            me[i] += voice[i];
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("call.wav");
+        write_stereo_wav(&path, &pcm(&me), &pcm(&others));
+
+        // Words from the first loud sample of a clip on; nothing for a clip without one.
+        let fake = FakeTranscriber::new(|_, samples| {
+            Ok(samples
+                .iter()
+                .position(|s| s.abs() > 0.05)
+                .map(|first| {
+                    vec![HelperSegment {
+                        start_ms: samples_to_ms(first),
+                        end_ms: samples_to_ms(samples.len()),
+                        text: "words".into(),
+                    }]
+                })
+                .unwrap_or_default())
+        });
+        let provider = WhisperLocalProvider::with_transcriber(
+            fake.clone(),
+            PathBuf::from("unused.bin"),
+            StreamConfig::default(),
+        );
+        let request = |echo_suppression| SttBatchRequest {
+            api_key: None,
+            model: String::new(),
+            audio_path: path.clone(),
+            hints: SttHints::default(),
+            layout: AudioLayout::MeOthers,
+            echo_suppression,
+        };
+
+        let plain = provider.transcribe_file(request(false)).await.unwrap();
+        let me_plain: Vec<_> = plain.iter().filter(|s| s.track == Track::Me).collect();
+        assert!(
+            me_plain.iter().any(|s| s.start_ms < 30_000),
+            "the echo is heard as Me"
+        );
+        assert!(
+            plain
+                .iter()
+                .any(|s| s.track == Track::Others && s.speaker_label == "Others")
+        );
+        assert!(plain.windows(2).all(|w| w[0].start_ms <= w[1].start_ms));
+
+        let first_gated_call = fake.call_count();
+        let gated = provider.transcribe_file(request(true)).await.unwrap();
+        // The first clip of each run is `Me` from the start. Past the gate's first second of
+        // learning, the gated one holds only what is left of the echo.
+        let level = |call: usize| {
+            let calls = fake.calls.lock().unwrap();
+            let clip = &calls[call].samples[2 * rate..26 * rate];
+            (clip.iter().map(|s| s * s).sum::<f32>() / clip.len() as f32).sqrt()
+        };
+        let (plain_level, gated_level) = (level(0), level(first_gated_call));
+        assert!(plain_level > 0.05, "{plain_level}");
+        assert!(
+            gated_level < plain_level / 10.0,
+            "{gated_level} vs {plain_level}"
+        );
+        let me_gated: Vec<_> = gated.iter().filter(|s| s.track == Track::Me).collect();
+        assert!(
+            me_gated.iter().any(|s| s.start_ms >= 30_000),
+            "the user is kept"
+        );
+        assert!(me_gated.iter().all(|s| s.speaker_label == "Me"));
+        // Others are not touched by the gate.
+        let others_of = |segments: &[SegmentDraft]| -> Vec<SegmentDraft> {
+            segments
+                .iter()
+                .filter(|s| s.track == Track::Others)
+                .cloned()
+                .collect()
+        };
+        assert_eq!(others_of(&gated), others_of(&plain));
+        assert!(gated.windows(2).all(|w| w[0].start_ms <= w[1].start_ms));
     }
 
     #[cfg(target_os = "macos")]
@@ -1393,7 +1786,14 @@ mod tests {
             .collect();
 
         let mut handler = helper_handler();
-        let req = serde_json::to_vec(&HelperRequest { model_path }).unwrap();
+        let req = serde_json::to_vec(&HelperRequest {
+            model_path,
+            language: std::env::var("NOTETAKER_TEST_WHISPER_LANGUAGE").ok(),
+            terms: std::env::var("NOTETAKER_TEST_WHISPER_TERMS")
+                .map(|terms| terms.split(',').map(str::to_owned).collect())
+                .unwrap_or_default(),
+        })
+        .unwrap();
         let raw = handler(&req, &samples).unwrap();
         let resp: HelperResponse = serde_json::from_slice(&raw).unwrap();
         assert!(!resp.segments.is_empty(), "expected non-empty transcript");
