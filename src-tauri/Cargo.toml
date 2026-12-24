@@ -51,7 +51,7 @@ ringbuf = "0.6.0"
 # --- feature list of these lines only, and must report each addition.
 objc2 = "0.6.5"
 block2 = "0.6.2"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSDate", "NSEnumerator", "NSFileManager", "NSNotification", "NSObject", "NSOperation", "NSPredicate", "NSString", "NSURL", "NSUUID", "NSValue", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSDate", "NSDateFormatter", "NSEnumerator", "NSFileManager", "NSFormatter", "NSNotification", "NSObject", "NSOperation", "NSPathUtilities", "NSPredicate", "NSString", "NSURL", "NSUUID", "NSValue", "block2"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
 # macos-audio
 objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "HostTime", "block2", "dispatch2", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
