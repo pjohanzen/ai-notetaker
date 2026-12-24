@@ -9,6 +9,7 @@ import { copyToClipboard } from "../lib/clipboard";
 import { formatMeetingDate } from "../lib/time";
 import { useAppStore } from "../stores/appStore";
 import { usePlayerStore } from "../stores/playerStore";
+import { useSpacesStore } from "../stores/spacesStore";
 import { useWorkflowStore } from "../stores/workflowStore";
 import {
   RECIPE_INSTRUCTIONS_MAX_CHARS,
@@ -120,7 +121,9 @@ export function RecipesTab() {
   const deleteRecipeRun = useWorkflowStore((s) => s.deleteRecipeRun);
   const sendWebhook = useWorkflowStore((s) => s.sendWebhook);
 
-  const [selectedRecipeId, setSelectedRecipeId] = useState("");
+  const recipeChoice = useWorkflowStore((s) => s.recipeChoice);
+  const chooseRecipe = useWorkflowStore((s) => s.chooseRecipe);
+  const spaces = useSpacesStore((s) => s.spaces);
 
   // Per-run copy and webhook send UI state
   const [copiedRunId, setCopiedRunId] = useState<string | null>(null);
@@ -167,16 +170,6 @@ export function RecipesTab() {
   const customRecipes = useMemo(() => recipes.filter((r) => !r.built_in), [recipes]);
 
   useEffect(() => {
-    if (recipes.length === 0) {
-      setSelectedRecipeId("");
-      return;
-    }
-    if (!recipes.some((r) => r.id === selectedRecipeId)) {
-      setSelectedRecipeId((builtInRecipes[0] ?? recipes[0])!.id);
-    }
-  }, [recipes, builtInRecipes, selectedRecipeId]);
-
-  useEffect(() => {
     if (webhooks.length > 0 && !webhooks.some((w) => w.id === selectedWebhookId)) {
       setSelectedWebhookId(webhooks[0]!.id);
     }
@@ -187,6 +180,18 @@ export function RecipesTab() {
   }
 
   const isLocalOnlyMeeting = activeMeeting.local_only;
+
+  // The person's choice for this meeting, else its Space's recipe, else the first one.
+  const exists = (id: string | null | undefined): id is string =>
+    Boolean(id) && recipes.some((r) => r.id === id);
+  const chosen = recipeChoice?.meetingId === activeMeeting.id ? recipeChoice.recipeId : null;
+  const spaceDefault = spaces.find((s) => s.path === activeMeeting.space)?.default_recipe_id;
+  const selectedRecipeId = exists(chosen)
+    ? chosen
+    : exists(spaceDefault)
+      ? spaceDefault
+      : ((builtInRecipes[0] ?? recipes[0])?.id ?? "");
+  const setSelectedRecipeId = (id: string) => chooseRecipe(activeMeeting.id, id);
 
   const handleCopyRun = async (run: RecipeRun) => {
     setCopyErrorByRun((prev) => {

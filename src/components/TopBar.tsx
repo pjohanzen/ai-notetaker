@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { spaceLabel } from "../lib/spaces";
 import { formatTimestamp } from "../lib/time";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useRecordingStore } from "../stores/recordingStore";
+import { useSpacesStore } from "../stores/spacesStore";
 import { LevelMeters } from "./LevelMeters";
 
 export function TopBar() {
@@ -23,6 +25,8 @@ export function TopBar() {
   const toggleTranscript = useAppStore((s) => s.toggleTranscript);
   const toggleMemory = useAppStore((s) => s.toggleMemory);
   const toggleCopilot = useAppStore((s) => s.toggleCopilot);
+  const setMoveMeetingId = useAppStore((s) => s.setMoveMeetingId);
+  const spaceFilter = useSpacesStore((s) => s.filter);
   const transcriptOpen = activeRail === "transcript" && activeMeeting !== null;
   const vaultMissing = useAppStore((s) => s.bootstrapped && s.settings !== null && !s.settings.vault_path);
 
@@ -87,9 +91,22 @@ export function TopBar() {
                 {activeMeeting.title}
               </button>
             )}
-            {attendeeNames ? (
-              <p className="truncate px-1 text-xs text-muted">{attendeeNames}</p>
-            ) : null}
+            <div className="flex min-w-0 items-center gap-1 text-xs text-muted">
+              <button
+                type="button"
+                disabled={recordingMeetingId === activeMeeting.id}
+                title={
+                  recordingMeetingId === activeMeeting.id
+                    ? "Stop the recording to move this meeting."
+                    : "Move to another Space"
+                }
+                onClick={() => setMoveMeetingId(activeMeeting.id)}
+                className="max-w-48 shrink-0 truncate rounded-control px-1 text-left hover:bg-rail hover:text-ink disabled:hover:bg-transparent"
+              >
+                {spaceLabel(activeMeeting.space)}
+              </button>
+              {attendeeNames ? <p className="min-w-0 truncate">{attendeeNames}</p> : null}
+            </div>
           </div>
         ) : (
           <span className="text-sm text-muted">AI Notetaker</span>
@@ -122,6 +139,7 @@ export function TopBar() {
           <button
             type="button"
             disabled={isRecordingActionPending || vaultMissing}
+            title={spaceFilter === null ? undefined : `Records into ${spaceLabel(spaceFilter)}`}
             onClick={() => void startRecording(null)}
             className="whitespace-nowrap rounded-control border border-line bg-raised px-2.5 py-1 text-xs font-medium text-ink hover:bg-rail disabled:opacity-40"
           >

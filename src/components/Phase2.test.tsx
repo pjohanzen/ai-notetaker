@@ -246,6 +246,7 @@ describe("Phase 2 UI", () => {
         error: null,
         pending: false,
         keepLocal: true,
+        space: null,
       })),
     });
 
@@ -331,6 +332,7 @@ describe("Phase 2 UI", () => {
           error: null,
           pending: false,
           keepLocal: true,
+          space: null,
         },
         {
           id: "m-msg-2",
@@ -344,6 +346,7 @@ describe("Phase 2 UI", () => {
           error: null,
           pending: false,
           keepLocal: true,
+          space: null,
         },
       ],
     });

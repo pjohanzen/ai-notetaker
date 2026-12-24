@@ -9,6 +9,7 @@ import { useCopilotStore } from "../stores/copilotStore";
 import { useDetectStore } from "../stores/detectStore";
 import { useModelStore } from "../stores/modelStore";
 import { useRecordingStore } from "../stores/recordingStore";
+import { useSpacesStore } from "../stores/spacesStore";
 import { useTranscriptStore } from "../stores/transcriptStore";
 import { useWorkflowStore } from "../stores/workflowStore";
 import { on } from "../types/ipc";
@@ -162,6 +163,13 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
     attach(
       on("recording-changed-outside", (payload) => {
         void useAppStore.getState().handleOutsideRecording(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("spaces-changed", () => {
+        void useSpacesStore.getState().handleSpacesChanged();
       }),
       lifecycle,
     );

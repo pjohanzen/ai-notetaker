@@ -15,9 +15,11 @@ import {
   LazyEnhancedNotes,
   LazyMeetingBriefView,
   LazyMemoryPanel,
+  LazyMoveMeetingDialog,
   LazyPermissionDialog,
   LazyRecipesTab,
   LazySettingsDialog,
+  LazySpacesDialog,
   RailFallback,
   TabPanelFallback,
 } from "./lazy";
@@ -38,6 +40,8 @@ export function AppShell() {
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const activeRail = useAppStore((s) => s.activeRail);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const spacesDialogOpen = useAppStore((s) => s.spacesDialogOpen);
+  const moveMeetingId = useAppStore((s) => s.moveMeetingId);
   const permissionDialog = useAppStore((s) => s.permissionDialog);
   const dismissPermissionDialog = useAppStore((s) => s.dismissPermissionDialog);
   const openPrivacySettings = useAppStore((s) => s.openPrivacySettings);
@@ -275,6 +279,19 @@ export function AppShell() {
       {settingsOpen ? (
         <Suspense fallback={null}>
           <LazySettingsDialog />
+        </Suspense>
+      ) : null}
+
+      {spacesDialogOpen ? (
+        <Suspense fallback={null}>
+          <LazySpacesDialog />
+        </Suspense>
+      ) : null}
+
+      {moveMeetingId ? (
+        <Suspense fallback={null}>
+          {/* Keyed, so that each meeting starts from its own Space. */}
+          <LazyMoveMeetingDialog key={moveMeetingId} />
         </Suspense>
       ) : null}
 

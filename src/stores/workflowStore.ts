@@ -35,6 +35,10 @@ interface WorkflowStoreState {
   loadingDeliveries: boolean;
   deliveryError: string | null;
 
+  /** The recipe the person chose in Recipes; it counts until another meeting opens. */
+  recipeChoice: { meetingId: string; recipeId: string } | null;
+  chooseRecipe: (meetingId: string, recipeId: string) => void;
+
   loadRecipes: () => Promise<void>;
   createRecipe: (draft: RecipeDraft) => Promise<Recipe | null>;
   updateRecipe: (id: string, draft: RecipeDraft) => Promise<Recipe | null>;
@@ -112,6 +116,9 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   deliveries: [],
   loadingDeliveries: false,
   deliveryError: null,
+
+  recipeChoice: null,
+  chooseRecipe: (meetingId, recipeId) => set({ recipeChoice: { meetingId, recipeId } }),
 
   loadRecipes: async () => {
     const seq = ++recipesSeq;
@@ -467,6 +474,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       deliveries: [],
       loadingDeliveries: false,
       deliveryError: null,
+      recipeChoice: null,
     });
   },
 }));
