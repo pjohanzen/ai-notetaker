@@ -367,6 +367,59 @@ fn one_batch_reports_folders_once_and_both_halves_of_a_rename_as_moved() {
 }
 
 #[test]
+fn a_batch_of_ordinary_files_changes_nothing_and_a_removed_tree_reports_each_meeting_once() {
+    let vault = Vault::new();
+    let kept = vault.meeting("Kept", "");
+    let deep = vault.meeting("Deep", "Clients/Acme");
+    let (tx, seen) = mpsc::channel();
+    let signals = tx.clone();
+    let (events, _keep) = mpsc::channel();
+    let mut worker = Worker::new(
+        &vault.dir,
+        Arc::clone(&vault.store),
+        Arc::new(move |update| {
+            let _ = tx.send(Seen::Update(update));
+        }),
+        events,
+    );
+    worker.on_signal = Arc::new(move |signal| {
+        let _ = signals.send(Seen::Signal(signal));
+    });
+    (worker.identity, worker.canon_vault) = folder_at(&vault.dir).unwrap();
+    let canon = worker.canon_vault.clone();
+    fs::write(vault.dir.join("Shopping.md"), "- eggs\n").unwrap();
+
+    // A note, a note that went, an editor's temporary file and a picture that went.
+    worker.process_batch(vec![
+        canon.join("Shopping.md"),
+        canon.join("Deleted note.md"),
+        canon.join("Clients/Acme/x.md.tmp"),
+        canon.join("Clients/picture.png"),
+    ]);
+    let ordinary: Vec<Seen> = seen.try_iter().collect();
+    assert!(ordinary.is_empty(), "{ordinary:?}");
+
+    // `rm -r` names the files and the folders.
+    let file = Path::new(&deep.vault_path)
+        .strip_prefix(&vault.dir)
+        .unwrap()
+        .to_path_buf();
+    fs::remove_dir_all(vault.dir.join("Clients")).unwrap();
+    worker.process_batch(vec![
+        canon.join(&file),
+        canon.join("Clients"),
+        canon.join("Clients/Acme"),
+    ]);
+    let removed: Vec<Seen> = seen.try_iter().collect();
+    let gone = updates(&removed);
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert_eq!(gone[0].change, VaultChange::Missing);
+    assert_eq!(gone[0].meeting_id, deep.id);
+    assert_eq!(folder_signals(&removed), 1);
+    assert_eq!(vault.row(&kept), kept);
+}
+
+#[test]
 fn a_vault_renamed_away_and_back_takes_in_what_was_edited_meanwhile() {
     let vault = Vault::new();
     let meeting = vault.meeting("Away", "Clients");

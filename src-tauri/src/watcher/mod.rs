@@ -504,47 +504,57 @@ impl Worker {
             return;
         }
 
+        // Sets, not searches: a batch can name thousands of notes that are no meeting's.
         let meetings = self.meetings();
-        let gone_folders: Vec<&PathBuf> = gone
+        let files: HashSet<PathBuf> = meetings
             .iter()
+            .filter_map(|meeting| self.folded(Path::new(&meeting.vault_path)))
+            .collect();
+        let holding: HashSet<&Path> = files
+            .iter()
+            .flat_map(|file| file.ancestors().skip(1))
+            .collect();
+        let gone_folders: HashSet<&Path> = gone
+            .iter()
+            .map(PathBuf::as_path)
             .filter(|path| {
                 self.known_folders.contains(*path)
-                    || meetings.iter().any(|meeting| self.is_below(meeting, path))
+                    || self
+                        .folded(path)
+                        .is_some_and(|folder| holding.contains(folder.as_path()))
             })
             .collect();
         if !folders.is_empty() || !gone_folders.is_empty() {
             self.folders_changed(&folders, &gone_folders, &meetings);
         }
-        // What was inside a folder that went has been reported with it.
-        let alone = gone.iter().filter(|path| {
-            is_markdown(path)
-                && !gone_folders
-                    .iter()
-                    .any(|folder| *folder != *path && path.starts_with(folder))
-        });
-        for path in alone {
+
+        for path in &gone {
             if self.is_stopped() {
                 return;
             }
-            self.report_missing(path);
+            // What was inside a folder that went has been reported with it.
+            let with_folder = path
+                .ancestors()
+                .skip(1)
+                .any(|folder| gone_folders.contains(folder));
+            if !with_folder && self.folded(path).is_some_and(|file| files.contains(&file)) {
+                self.report_missing(path);
+            }
         }
     }
 
     /// Folders appeared, or went. The meetings below them are looked at, and missing ones are
     /// looked for below those that are there, and only there.
-    fn folders_changed(&mut self, there: &[PathBuf], gone: &[&PathBuf], meetings: &[Meeting]) {
-        self.signal(VaultSignal::FoldersChanged);
-        for folder in gone {
-            self.known_folders
-                .retain(|known| !known.starts_with(folder));
-        }
+    fn folders_changed(&mut self, there: &[PathBuf], gone: &HashSet<&Path>, meetings: &[Meeting]) {
+        self.known_folders
+            .retain(|known| !known.ancestors().any(|folder| gone.contains(folder)));
         self.known_folders.extend(there.iter().cloned());
-        let changed: Vec<&PathBuf> = there.iter().chain(gone.iter().copied()).collect();
-        let below = |worker: &Self, meeting: &Meeting| {
-            changed
-                .iter()
-                .any(|folder| worker.is_below(meeting, folder))
-        };
+        let changed: HashSet<PathBuf> = there
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(gone.iter().copied())
+            .filter_map(|folder| self.folded(folder))
+            .collect();
 
         let mut known = HashSet::new();
         let mut missing = HashSet::new();
@@ -559,7 +569,7 @@ impl Worker {
             }
             known.insert(canonical_key(path));
             // A folder renamed only in its spelling still answers to the old one.
-            if below(self, meeting) {
+            if self.is_inside(meeting, &changed) {
                 self.take_in(path);
             }
         }
@@ -577,10 +587,12 @@ impl Worker {
                 return;
             }
             let path = Path::new(&meeting.vault_path);
-            if below(self, &meeting) && !is_file(path) {
+            if self.is_inside(&meeting, &changed) && !is_file(path) {
                 self.report_missing(path);
             }
         }
+        // Last, so whoever reads the folders again sees the meetings where they are now.
+        self.signal(VaultSignal::FoldersChanged);
     }
 
     /// The meetings whose file belongs in this vault folder, at any depth.
@@ -611,20 +623,21 @@ impl Worker {
         })
     }
 
-    /// Somewhere inside `folder`, so never the path itself. Without regard to case, as the file
-    /// system has it: this only picks what to look at again.
-    fn is_below(&self, meeting: &Meeting, folder: &Path) -> bool {
-        let lower = |path: PathBuf| PathBuf::from(path.to_string_lossy().to_lowercase());
-        match (
-            self.relative(Path::new(&meeting.vault_path)),
-            self.relative(folder),
-        ) {
-            (Some(file), Some(folder)) => {
-                let (file, folder) = (lower(file), lower(folder));
-                file != folder && file.starts_with(folder)
-            }
-            _ => false,
-        }
+    /// A path below the vault, without regard to case, as the file system has it. This only picks
+    /// what to look at again.
+    fn folded(&self, path: &Path) -> Option<PathBuf> {
+        self.relative(path)
+            .map(|path| PathBuf::from(path.to_string_lossy().to_lowercase()))
+    }
+
+    /// Whether the meeting's file is below one of `folders`, as `folded` gives them.
+    fn is_inside(&self, meeting: &Meeting, folders: &HashSet<PathBuf>) -> bool {
+        self.folded(Path::new(&meeting.vault_path))
+            .is_some_and(|file| {
+                file.ancestors()
+                    .skip(1)
+                    .any(|folder| folders.contains(folder))
+            })
     }
 
     /// Syncs every meeting whose file lives below the vault folder; if any of those files are gone,
