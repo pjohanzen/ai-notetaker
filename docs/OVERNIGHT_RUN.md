@@ -67,7 +67,15 @@ signed in. Cursor, OpenCode, fx, Kiro, Muse and Pi are disabled.
 
 ## Next step
 
-W1 to W4 are running (Wave 0 is `42fcd84`). Their worktrees are the newest ones in
-`git worktree list`. As they finish: Gate 1 in the order W1, W3, W2, W4. After each merge remove the
-stub marks that are left and run the full checks. The W5 brief is
-`docs/swarm/phase4/5-frontend.md`; launch W5 from the Gate 1 commit.
+W1 to W4 are running on Claude Sonnet 5.6 (Wave 0 is `42fcd84`; branches
+`t3/phase4-harden-quit-export-watcher`, `t3/phase4-audio-glossary-retranscribe`,
+`t3/phase4-spaces-join-calendar-1`, `t3/phase4-audio-inbox-1`; the other branches from that commit are
+empty). As they finish: Gate 1 in the order W1, W3, W2, W4, each diff read line by line. After each merge
+remove the stub marks that are left and run the full checks.
+
+Opus adds at Gate 1: `save_notes_copy(id, raw_notes)`, which writes the text on screen to a new file beside
+the meeting ("… (my unsaved notes).md"). Quitting while the "changed in another app" banner is open would
+otherwise drop that text. Then add it to part 1 of the W5 brief.
+
+Then W5 from the Gate 1 commit (`docs/swarm/phase4/5-frontend.md`), Gate 2, and QA-1 and QA-2 (briefs 6 and
+7), on Gemini Neon if it is back (about 20:15).
