@@ -8,6 +8,8 @@ mod glossary_repo;
 mod inbox_repo;
 mod memory_repo;
 mod people;
+#[cfg(test)]
+mod qa4_tests;
 mod retention;
 mod search;
 pub(crate) mod spaces;

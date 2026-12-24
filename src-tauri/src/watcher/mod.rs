@@ -25,6 +25,8 @@ mod debounce;
 #[cfg(test)]
 mod phase4_tests;
 #[cfg(test)]
+mod qa4_tests;
+#[cfg(test)]
 mod qa_tests;
 mod registry;
 

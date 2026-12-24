@@ -18,6 +18,8 @@ mod markdown;
 mod pasteboard;
 
 #[cfg(test)]
+mod qa4_tests;
+#[cfg(test)]
 mod qa_tests;
 #[cfg(test)]
 mod tests;

@@ -9,6 +9,8 @@ mod converter;
 mod dsp;
 mod hal;
 mod permissions;
+#[cfg(test)]
+mod qa4_tests;
 pub mod reader;
 mod writer;
 
