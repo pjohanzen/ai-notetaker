@@ -12,6 +12,8 @@ mod permissions;
 pub mod reader;
 mod writer;
 
+pub(crate) use dsp::GatedRecording;
+
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,9 +31,9 @@ use crate::contracts::{
 
 use converter::PcmConverter;
 use dsp::{
-    DropAccumulator, LevelMeter, MAX_RECORDING_QUEUE_FRAMES, NoSignalDetector,
-    RECORDING_SAMPLE_RATE_HZ, RingConsumer, SilenceGate, TRACK_FLUSH_LAG_MS, TimelineAligner,
-    downmix_to_mono_f32, interleave_stereo,
+    BleedGate, BleedGateConfig, DropAccumulator, LevelMeter, MAX_RECORDING_QUEUE_FRAMES,
+    NoSignalDetector, RECORDING_SAMPLE_RATE_HZ, RingConsumer, SilenceGate, TRACK_FLUSH_LAG_MS,
+    TimelineAligner, downmix_to_mono_f32, interleave_stereo,
 };
 use hal::{
     DefaultDeviceListener, MicSource, SystemTapSource, current_host_time_ns,
@@ -72,6 +74,7 @@ impl Capture {
         let worker_stop = Arc::clone(&stop_flag);
         let worker_elapsed = Arc::clone(&elapsed_ms);
         let recording_path = config.recording_path;
+        let bleed = BleedGate::new(BleedGateConfig::default(), config.echo_suppression);
 
         let worker = thread::Builder::new()
             .name("audio-capture".into())
@@ -85,6 +88,7 @@ impl Capture {
                     system,
                     mic_state,
                     sys_state,
+                    bleed,
                     outputs,
                     worker_stop,
                     worker_elapsed,
@@ -156,6 +160,8 @@ struct TrackState {
     resampled_buf: Vec<f32>,
     aligned_buf: Vec<f32>,
     stt_i16_buf: Vec<i16>,
+    /// What the speaker-bleed gate let through. Used on the microphone's track only.
+    bleed_out: Vec<i16>,
     frames_out: Vec<AudioFrame>,
     pending_rebuild: bool,
     last_rebuild_attempt: Option<Instant>,
@@ -183,6 +189,7 @@ impl TrackState {
             resampled_buf: Vec::with_capacity(4_096),
             aligned_buf: Vec::with_capacity(8_192),
             stt_i16_buf: Vec::with_capacity(4_096),
+            bleed_out: Vec::with_capacity(4_096),
             frames_out: Vec::with_capacity(16),
             pending_rebuild: false,
             last_rebuild_attempt: None,
@@ -201,11 +208,13 @@ impl TrackState {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn drain_consumer(
         &mut self,
         consumer: &mut RingConsumer,
         active_for_no_signal: bool,
         meter: &mut LevelMeter,
+        bleed: &mut BleedGate,
         sender: &mpsc::Sender<AudioFrame>,
         on_warning: &(dyn Fn(CaptureWarning) + Send),
     ) -> AppResult<()> {
@@ -246,10 +255,12 @@ impl TrackState {
                 self.stt_converter.reset();
                 let gap_16k = (aligned.gap_silence_frames * STT_SAMPLE_RATE_HZ as usize)
                     / RECORDING_SAMPLE_RATE_HZ as usize;
-                self.gate.advance_silence(gap_16k);
-                self.convert_and_send_stt(aligned.gap_silence_frames, sender)?;
+                let gap_end = self.aligner.cursor_frames()
+                    - (aligned.total_emitted_frames - aligned.gap_silence_frames) as i64;
+                self.skip_silence(gap_16k, stt_position(gap_end), bleed, sender);
+                self.convert_and_send_stt(aligned.gap_silence_frames, bleed, sender)?;
             } else {
-                self.convert_and_send_stt(0, sender)?;
+                self.convert_and_send_stt(0, bleed, sender)?;
             }
         }
         Ok(())
@@ -258,6 +269,7 @@ impl TrackState {
     fn convert_and_send_stt(
         &mut self,
         start_offset: usize,
+        bleed: &mut BleedGate,
         sender: &mpsc::Sender<AudioFrame>,
     ) -> AppResult<()> {
         let samples_48k = match self.aligned_buf.get(start_offset..) {
@@ -269,27 +281,84 @@ impl TrackState {
         if self.stt_i16_buf.is_empty() {
             return Ok(());
         }
-        self.frames_out.clear();
-        self.gate.push(&self.stt_i16_buf, &mut self.frames_out);
+        // Where these samples lie in the meeting, by the aligner's clock: the silence gate's own
+        // count loses a little at each converter reset, and the two tracks reset at different
+        // times. The converter holds back as much on both.
+        let position = stt_position(self.aligner.cursor_frames()) - self.stt_i16_buf.len() as i64;
+        match self.track {
+            Track::Me => {
+                self.bleed_out.clear();
+                bleed.push_mic(position, &self.stt_i16_buf, &mut self.bleed_out);
+                self.gate.push(&self.bleed_out, &mut self.frames_out);
+            }
+            Track::Others => {
+                bleed.push_others(position, &self.stt_i16_buf);
+                self.gate.push(&self.stt_i16_buf, &mut self.frames_out);
+            }
+        }
+        self.send_frames(sender);
+        Ok(())
+    }
+
+    fn send_frames(&mut self, sender: &mpsc::Sender<AudioFrame>) {
         for frame in self.frames_out.drain(..) {
             let sample_count = frame.samples.len() as u64;
             if let Err(TrySendError::Full(_)) = sender.try_send(frame) {
                 self.drops.add(sample_count);
             }
         }
-        Ok(())
     }
 
-    fn pad_silence_to_frame(&mut self, target_frame: i64, min_lag_frames: i64) {
+    /// Sends on whatever the microphone still has waiting in the speaker-bleed gate. A no-op on
+    /// the other track.
+    fn flush_bleed(&mut self, bleed: &mut BleedGate, sender: &mpsc::Sender<AudioFrame>) {
+        if self.track != Track::Me {
+            return;
+        }
+        self.bleed_out.clear();
+        bleed.flush(&mut self.bleed_out);
+        self.gate.push(&self.bleed_out, &mut self.frames_out);
+        self.send_frames(sender);
+    }
+
+    /// Moves the STT timeline over silence that is not sent. What waits in the bleed gate lies
+    /// before the jump, so it leaves first; the gate learns that `Others` was quiet until `end`.
+    fn skip_silence(
+        &mut self,
+        samples_16k: usize,
+        end: i64,
+        bleed: &mut BleedGate,
+        sender: &mpsc::Sender<AudioFrame>,
+    ) {
+        match self.track {
+            Track::Me => self.flush_bleed(bleed, sender),
+            Track::Others => bleed.others_silent_until(end),
+        }
+        self.gate.advance_silence(samples_16k);
+    }
+
+    fn pad_silence_to_frame(
+        &mut self,
+        target_frame: i64,
+        min_lag_frames: i64,
+        bleed: &mut BleedGate,
+        sender: &mpsc::Sender<AudioFrame>,
+    ) {
         let padded = self.aligner.pad_silence_to(target_frame, min_lag_frames);
         if padded > 0 {
             self.rec_queue.extend(std::iter::repeat_n(0.0f32, padded));
             self.stt_converter.reset();
             let gap_16k =
                 (padded * STT_SAMPLE_RATE_HZ as usize) / RECORDING_SAMPLE_RATE_HZ as usize;
-            self.gate.advance_silence(gap_16k);
+            let end = stt_position(self.aligner.cursor_frames());
+            self.skip_silence(gap_16k, end, bleed, sender);
         }
     }
+}
+
+/// The 16 kHz sample that a 48 kHz frame of the meeting timeline falls on.
+fn stt_position(frame: i64) -> i64 {
+    frame * i64::from(STT_SAMPLE_RATE_HZ) / i64::from(RECORDING_SAMPLE_RATE_HZ)
 }
 
 fn build_rec_converter(src_rate: f64) -> AppResult<Option<PcmConverter>> {
@@ -313,6 +382,7 @@ fn run_worker(
     system: SystemTapSource,
     mut mic_state: TrackState,
     mut sys_state: TrackState,
+    mut bleed: BleedGate,
     outputs: CaptureOutputs,
     stop_flag: Arc<AtomicBool>,
     elapsed_ms: Arc<AtomicI64>,
@@ -327,6 +397,7 @@ fn run_worker(
         &mut system,
         &mut mic_state,
         &mut sys_state,
+        &mut bleed,
         &outputs,
         &stop_flag,
         &elapsed_ms,
@@ -375,6 +446,7 @@ fn run_worker_inner(
     system: &mut Option<SystemTapSource>,
     mic_state: &mut TrackState,
     sys_state: &mut TrackState,
+    bleed: &mut BleedGate,
     outputs: &CaptureOutputs,
     stop_flag: &AtomicBool,
     elapsed_ms: &AtomicI64,
@@ -408,10 +480,14 @@ fn run_worker_inner(
                         &mut old.consumer,
                         true,
                         &mut meter,
+                        bleed,
                         &outputs.mic_frames,
                         &*outputs.on_warning,
                     );
                 }
+                mic_state.flush_bleed(bleed, &outputs.mic_frames);
+                // Another microphone hears the speakers differently.
+                bleed.reset_echo_path();
                 match MicSource::open() {
                     Ok(new_mic) => {
                         if let Err(err) = mic_state.on_device_rebuilt(new_mic.format.sample_rate) {
@@ -452,10 +528,13 @@ fn run_worker_inner(
                         &mut old.consumer,
                         running,
                         &mut meter,
+                        bleed,
                         &outputs.system_frames,
                         &*outputs.on_warning,
                     );
                 }
+                // Headphones in or out: what was learnt about the echo is void.
+                bleed.reset_echo_path();
                 match SystemTapSource::open() {
                     Ok(new_sys) => {
                         if let Err(err) = sys_state.on_device_rebuilt(new_sys.format.sample_rate) {
@@ -488,22 +567,25 @@ fn run_worker_inner(
                 }
             }
 
-            if let Some(src) = mic_opt.as_mut() {
-                mic_state.drain_consumer(
-                    &mut src.consumer,
-                    true,
-                    &mut meter,
-                    &outputs.mic_frames,
-                    &*outputs.on_warning,
-                )?;
-            }
+            // System audio first: the bleed gate compares the microphone with it.
             if let Some(src) = sys_opt.as_mut() {
                 let output_running = is_device_running_somewhere(src.output_device_id);
                 sys_state.drain_consumer(
                     &mut src.consumer,
                     output_running,
                     &mut meter,
+                    bleed,
                     &outputs.system_frames,
+                    &*outputs.on_warning,
+                )?;
+            }
+            if let Some(src) = mic_opt.as_mut() {
+                mic_state.drain_consumer(
+                    &mut src.consumer,
+                    true,
+                    &mut meter,
+                    bleed,
+                    &outputs.mic_frames,
                     &*outputs.on_warning,
                 )?;
             }
@@ -515,8 +597,18 @@ fn run_worker_inner(
             // Pad any quiet/rebuilding track so the recording timeline tracks meeting time.
             let now_frame = mic_state.aligner.frame_for_host_time(now_ns);
             let flush_target = now_frame.saturating_sub(min_lag_frames);
-            mic_state.pad_silence_to_frame(flush_target, min_lag_frames);
-            sys_state.pad_silence_to_frame(flush_target, min_lag_frames);
+            sys_state.pad_silence_to_frame(
+                flush_target,
+                min_lag_frames,
+                bleed,
+                &outputs.system_frames,
+            );
+            mic_state.pad_silence_to_frame(
+                flush_target,
+                min_lag_frames,
+                bleed,
+                &outputs.mic_frames,
+            );
 
             // Enforce constant memory if one track somehow surged ahead of the other.
             if mic_state.rec_queue.len() > MAX_RECORDING_QUEUE_FRAMES {
@@ -561,16 +653,8 @@ fn run_worker_inner(
     })();
 
     // Stop IOProcs before draining final buffered packets so no samples race teardown.
-    if let Some(mut old_mic) = mic_opt.take() {
+    if let Some(old_mic) = mic_opt.as_mut() {
         old_mic.stop_io();
-        let _ = mic_state.drain_consumer(
-            &mut old_mic.consumer,
-            false,
-            &mut meter,
-            &outputs.mic_frames,
-            &*outputs.on_warning,
-        );
-        drop(old_mic);
     }
     if let Some(mut old_sys) = sys_opt.take() {
         old_sys.stop_io();
@@ -578,11 +662,24 @@ fn run_worker_inner(
             &mut old_sys.consumer,
             false,
             &mut meter,
+            bleed,
             &outputs.system_frames,
             &*outputs.on_warning,
         );
         drop(old_sys);
     }
+    if let Some(mut old_mic) = mic_opt.take() {
+        let _ = mic_state.drain_consumer(
+            &mut old_mic.consumer,
+            false,
+            &mut meter,
+            bleed,
+            &outputs.mic_frames,
+            &*outputs.on_warning,
+        );
+        drop(old_mic);
+    }
+    mic_state.flush_bleed(bleed, &outputs.mic_frames);
 
     // Pad both tracks to the same final frame so the finished recording matches meeting time.
     let stop_ns = current_host_time_ns();
@@ -590,8 +687,8 @@ fn run_worker_inner(
     let final_frame = stop_frame
         .max(mic_state.aligner.cursor_frames())
         .max(sys_state.aligner.cursor_frames());
-    mic_state.pad_silence_to_frame(final_frame, 1);
-    sys_state.pad_silence_to_frame(final_frame, 1);
+    sys_state.pad_silence_to_frame(final_frame, 1, bleed, &outputs.system_frames);
+    mic_state.pad_silence_to_frame(final_frame, 1, bleed, &outputs.mic_frames);
 
     let max_q = mic_state.rec_queue.len().max(sys_state.rec_queue.len());
     if mic_state.rec_queue.len() < max_q {

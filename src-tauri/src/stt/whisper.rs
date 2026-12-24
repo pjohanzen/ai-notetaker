@@ -14,9 +14,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::{
-    audio::reader::{Channel, RecordingReader},
+    audio::{
+        GatedRecording,
+        reader::{Channel, RecordingReader},
+    },
     contracts::{
-        AppError, AppResult, AudioFrame, BoxFuture, STT_SAMPLE_RATE_HZ, SegmentDraft,
+        AppError, AppResult, AudioFrame, AudioLayout, BoxFuture, STT_SAMPLE_RATE_HZ, SegmentDraft,
         SttBatchRequest, SttConnection, SttEvent, SttHints, SttProvider, SttStatusEvent,
         SttStreamRequest, Track,
     },
@@ -196,6 +199,7 @@ impl SttProvider for WhisperLocalProvider {
         let model_path = self.model_path.clone();
         let audio_path = request.audio_path;
         let hints = ClipHints::new(&request.hints);
+        let (layout, echo_suppression) = (request.layout, request.echo_suppression);
         let min_clip_ms = self.stream_config.min_clip_ms;
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
@@ -204,18 +208,26 @@ impl SttProvider for WhisperLocalProvider {
                         "The audio file to transcribe could not be found.".into(),
                     ));
                 }
-                let mut reader = RecordingReader::open(&audio_path)?;
-                let duration_ms = reader.duration_ms();
-                transcribe_reader(
-                    duration_ms,
-                    |start_ms, len_ms| reader.read(start_ms, len_ms, Channel::Mix),
-                    &*transcriber,
-                    &model_path,
-                    &hints,
-                    MAX_FILE_PIECE_MS,
-                    QUIET_SEARCH_WINDOW_MS,
+                let run = FileRun {
+                    transcriber: &*transcriber,
+                    model_path: &model_path,
+                    hints: &hints,
+                    max_piece_ms: MAX_FILE_PIECE_MS,
+                    search_window_ms: QUIET_SEARCH_WINDOW_MS,
                     min_clip_ms,
-                )
+                };
+                match layout {
+                    AudioLayout::Mixed => {
+                        let mut reader = RecordingReader::open(&audio_path)?;
+                        let duration_ms = reader.duration_ms();
+                        run.transcribe(duration_ms, Track::Others, |start_ms, len_ms| {
+                            reader.read(start_ms, len_ms, Channel::Mix)
+                        })
+                    }
+                    AudioLayout::MeOthers => {
+                        transcribe_me_others(&run, &audio_path, echo_suppression)
+                    }
+                }
             })
             .await
             .map_err(|error| AppError::LocalModel(format!("Transcription task stopped: {error}")))?
@@ -569,16 +581,87 @@ async fn emit_status(
 
 // ------------------------------------------------------------ file batch
 
-fn transcribe_reader(
-    duration_ms: i64,
-    mut read_piece: impl FnMut(i64, i64) -> AppResult<Vec<f32>>,
-    transcriber: &dyn ClipTranscriber,
-    model_path: &Path,
-    hints: &ClipHints,
+/// How a finished file is cut into pieces for the model.
+struct FileRun<'a> {
+    transcriber: &'a dyn ClipTranscriber,
+    model_path: &'a Path,
+    hints: &'a ClipHints,
     max_piece_ms: i64,
     search_window_ms: i64,
     min_clip_ms: i64,
+}
+
+impl FileRun<'_> {
+    fn transcribe(
+        &self,
+        duration_ms: i64,
+        track: Track,
+        read_piece: impl FnMut(i64, i64) -> AppResult<Vec<f32>>,
+    ) -> AppResult<Vec<SegmentDraft>> {
+        transcribe_reader(self, duration_ms, track, read_piece)
+    }
+}
+
+/// A recording: each channel on its own, so `Me` and `Others` stay apart, merged by time. With
+/// `echo_suppression`, `Me` goes through the speaker-bleed gate first, reading both channels in
+/// step; each reader holds one piece at a time.
+fn transcribe_me_others(
+    run: &FileRun<'_>,
+    audio_path: &Path,
+    echo_suppression: bool,
 ) -> AppResult<Vec<SegmentDraft>> {
+    let mut others = RecordingReader::open(audio_path)?;
+    let duration_ms = others.duration_ms();
+    let mut me = RecordingReader::open(audio_path)?;
+    let mut segments = if echo_suppression {
+        let mut beside = RecordingReader::open(audio_path)?;
+        let mut gated = GatedRecording::new(|from: usize, count: usize| {
+            let (start_ms, len_ms) = (samples_to_ms(from), samples_to_ms(count));
+            Ok((
+                to_pcm(&me.read(start_ms, len_ms, Channel::Me)?),
+                to_pcm(&beside.read(start_ms, len_ms, Channel::Others)?),
+            ))
+        });
+        run.transcribe(duration_ms, Track::Me, |start_ms, len_ms| {
+            let piece = gated.samples(ms_to_samples(start_ms), ms_to_samples(len_ms))?;
+            Ok(piece.iter().map(|&s| f32::from(s) / 32_768.0).collect())
+        })?
+    } else {
+        run.transcribe(duration_ms, Track::Me, |start_ms, len_ms| {
+            me.read(start_ms, len_ms, Channel::Me)
+        })?
+    };
+    segments.extend(
+        run.transcribe(duration_ms, Track::Others, |start_ms, len_ms| {
+            others.read(start_ms, len_ms, Channel::Others)
+        })?,
+    );
+    // Stable: at the same moment, the user's words come first.
+    segments.sort_by_key(|segment| segment.start_ms);
+    Ok(segments)
+}
+
+fn to_pcm(samples: &[f32]) -> Vec<i16> {
+    samples
+        .iter()
+        .map(|&s| (s * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16)
+        .collect()
+}
+
+fn transcribe_reader(
+    run: &FileRun<'_>,
+    duration_ms: i64,
+    track: Track,
+    mut read_piece: impl FnMut(i64, i64) -> AppResult<Vec<f32>>,
+) -> AppResult<Vec<SegmentDraft>> {
+    let FileRun {
+        transcriber,
+        model_path,
+        hints,
+        max_piece_ms,
+        search_window_ms,
+        min_clip_ms,
+    } = *run;
     let mut out = Vec::new();
     let mut cursor_ms = 0_i64;
     let min_samples = ms_to_samples(min_clip_ms);
@@ -610,7 +693,7 @@ fn transcribe_reader(
                 end_ms: cursor_ms.saturating_add(slice_ms),
             };
             let segments = transcriber.transcribe(model_path, hints, slice)?;
-            out.extend(map_segments(segments, meta, Track::Others));
+            out.extend(map_segments(segments, meta, track));
         }
 
         if is_last || slice_ms == 0 {
@@ -1419,9 +1502,16 @@ mod tests {
             }])
         });
         let mut piece_lens = Vec::new();
-        let segments = transcribe_reader(
-            total_ms,
-            |start_ms, len_ms| {
+        let run = FileRun {
+            transcriber: &*fake,
+            model_path: Path::new("unused.bin"),
+            hints: &ClipHints::default(),
+            max_piece_ms: MAX_FILE_PIECE_MS,
+            search_window_ms: QUIET_SEARCH_WINDOW_MS,
+            min_clip_ms: MIN_CLIP_MS,
+        };
+        let segments = run
+            .transcribe(total_ms, Track::Others, |start_ms, len_ms| {
                 let mut buf = vec![0.5_f32; ms_to_samples(len_ms)];
                 // Place a quiet gap around 28,000 ms and 56,000 ms in meeting time.
                 for valley in [28_000_i64, 56_000_i64] {
@@ -1435,15 +1525,8 @@ mod tests {
                 }
                 piece_lens.push((start_ms, len_ms));
                 Ok(buf)
-            },
-            &*fake,
-            Path::new("unused.bin"),
-            &ClipHints::default(),
-            MAX_FILE_PIECE_MS,
-            QUIET_SEARCH_WINDOW_MS,
-            MIN_CLIP_MS,
-        )
-        .unwrap();
+            })
+            .unwrap();
 
         assert_eq!(segments.len(), 3);
         assert!(segments.iter().all(|s| s.track == Track::Others));
@@ -1461,6 +1544,141 @@ mod tests {
         assert_eq!(segments[1].start_ms, call_lens[0] + 100);
         assert_eq!(segments[2].start_ms, call_lens[0] + call_lens[1] + 100);
         assert_eq!(call_lens.iter().sum::<i64>(), total_ms);
+    }
+
+    /// A 16 kHz stereo WAV: left is `Me`, right is `Others`.
+    fn write_stereo_wav(path: &Path, left: &[i16], right: &[i16]) {
+        let data_len = (left.len() * 4) as u32;
+        let mut buf = Vec::with_capacity(44 + data_len as usize);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&(36 + data_len).to_le_bytes());
+        buf.extend_from_slice(b"WAVEfmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&STT_SAMPLE_RATE_HZ.to_le_bytes());
+        buf.extend_from_slice(&(STT_SAMPLE_RATE_HZ * 4).to_le_bytes());
+        buf.extend_from_slice(&4u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_len.to_le_bytes());
+        for (l, r) in left.iter().zip(right) {
+            buf.extend_from_slice(&l.to_le_bytes());
+            buf.extend_from_slice(&r.to_le_bytes());
+        }
+        std::fs::write(path, buf).unwrap();
+    }
+
+    /// Noise in bursts of 150 ms with 100 ms pauses, like syllables.
+    fn bursts(seed: u32, len: usize, amp: f32) -> Vec<f32> {
+        let mut state = seed | 1;
+        (0..len)
+            .map(|i| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let on = (i % 4_000) < 2_400;
+                if on {
+                    (state as f32 / u32::MAX as f32 * 2.0 - 1.0) * amp
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_recording_keeps_its_two_tracks_and_gates_the_echo_offline() {
+        let rate = STT_SAMPLE_RATE_HZ as usize;
+        let len = 40 * rate;
+        let pcm = |v: &[f32]| -> Vec<i16> { v.iter().map(|s| (s * 32_767.0) as i16).collect() };
+        // Others speak all along; the user speaks only from 30 s, well above the echo.
+        let others = bursts(7, len, 0.3);
+        let lag = rate * 40 / 1_000;
+        let mut me: Vec<f32> = (0..len)
+            .map(|i| i.checked_sub(lag).map_or(0.0, |j| others[j] * 0.5))
+            .collect();
+        let voice = bursts(11, len, 0.6);
+        for i in 30 * rate..len {
+            me[i] += voice[i];
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("call.wav");
+        write_stereo_wav(&path, &pcm(&me), &pcm(&others));
+
+        // Words from the first loud sample of a clip on; nothing for a clip without one.
+        let fake = FakeTranscriber::new(|_, samples| {
+            Ok(samples
+                .iter()
+                .position(|s| s.abs() > 0.05)
+                .map(|first| {
+                    vec![HelperSegment {
+                        start_ms: samples_to_ms(first),
+                        end_ms: samples_to_ms(samples.len()),
+                        text: "words".into(),
+                    }]
+                })
+                .unwrap_or_default())
+        });
+        let provider = WhisperLocalProvider::with_transcriber(
+            fake.clone(),
+            PathBuf::from("unused.bin"),
+            StreamConfig::default(),
+        );
+        let request = |echo_suppression| SttBatchRequest {
+            api_key: None,
+            model: String::new(),
+            audio_path: path.clone(),
+            hints: SttHints::default(),
+            layout: AudioLayout::MeOthers,
+            echo_suppression,
+        };
+
+        let plain = provider.transcribe_file(request(false)).await.unwrap();
+        let me_plain: Vec<_> = plain.iter().filter(|s| s.track == Track::Me).collect();
+        assert!(
+            me_plain.iter().any(|s| s.start_ms < 30_000),
+            "the echo is heard as Me"
+        );
+        assert!(
+            plain
+                .iter()
+                .any(|s| s.track == Track::Others && s.speaker_label == "Others")
+        );
+        assert!(plain.windows(2).all(|w| w[0].start_ms <= w[1].start_ms));
+
+        let first_gated_call = fake.call_count();
+        let gated = provider.transcribe_file(request(true)).await.unwrap();
+        // The first clip of each run is `Me` from the start. Past the gate's first second of
+        // learning, the gated one holds only what is left of the echo.
+        let level = |call: usize| {
+            let calls = fake.calls.lock().unwrap();
+            let clip = &calls[call].samples[2 * rate..26 * rate];
+            (clip.iter().map(|s| s * s).sum::<f32>() / clip.len() as f32).sqrt()
+        };
+        let (plain_level, gated_level) = (level(0), level(first_gated_call));
+        assert!(plain_level > 0.05, "{plain_level}");
+        assert!(
+            gated_level < plain_level / 10.0,
+            "{gated_level} vs {plain_level}"
+        );
+        let me_gated: Vec<_> = gated.iter().filter(|s| s.track == Track::Me).collect();
+        assert!(
+            me_gated.iter().any(|s| s.start_ms >= 30_000),
+            "the user is kept"
+        );
+        assert!(me_gated.iter().all(|s| s.speaker_label == "Me"));
+        // Others are not touched by the gate.
+        let others_of = |segments: &[SegmentDraft]| -> Vec<SegmentDraft> {
+            segments
+                .iter()
+                .filter(|s| s.track == Track::Others)
+                .cloned()
+                .collect()
+        };
+        assert_eq!(others_of(&gated), others_of(&plain));
+        assert!(gated.windows(2).all(|w| w[0].start_ms <= w[1].start_ms));
     }
 
     #[cfg(target_os = "macos")]
