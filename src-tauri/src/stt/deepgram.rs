@@ -18,7 +18,10 @@ use crate::contracts::{
     SttBatchRequest, SttConnection, SttEvent, SttProvider, SttStatusEvent, SttStreamRequest, Track,
 };
 
-use super::clock::StreamClock;
+use super::{
+    clock::StreamClock,
+    glossary::{encode_query_value, keyterm_query},
+};
 
 const DEEPGRAM_WS_URL: &str = "wss://api.deepgram.com/v1/listen";
 const DEEPGRAM_HTTP_URL: &str = "https://api.deepgram.com/v1/listen";
@@ -91,21 +94,7 @@ impl SttProvider for DeepgramProvider {
 
 // ------------------------------------------------------------------ URL/auth
 
-/// Percent-encodes a query parameter value per RFC 3986 unreserved characters.
-fn encode_query_value(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(&mut out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
-fn build_live_url(base: &str, model: &str, diarize: bool) -> String {
+fn build_live_url(base: &str, model: &str, diarize: bool, terms: &[String]) -> String {
     let sep = if base.contains('?') { '&' } else { '?' };
     let mut url = format!(
         "{base}{sep}model={}&encoding=linear16&sample_rate={STT_SAMPLE_RATE_HZ}&channels=1&interim_results=true&smart_format=true&endpointing=300",
@@ -114,14 +103,16 @@ fn build_live_url(base: &str, model: &str, diarize: bool) -> String {
     if diarize {
         url.push_str("&diarize_model=latest");
     }
+    url.push_str(&keyterm_query(model, terms));
     url
 }
 
-fn build_batch_url(base: &str, model: &str) -> String {
+fn build_batch_url(base: &str, model: &str, terms: &[String]) -> String {
     let sep = if base.contains('?') { '&' } else { '?' };
     format!(
-        "{base}{sep}model={}&smart_format=true&utterances=true&diarize_model=latest",
-        encode_query_value(model)
+        "{base}{sep}model={}&smart_format=true&utterances=true&diarize_model=latest{}",
+        encode_query_value(model),
+        keyterm_query(model, terms)
     )
 }
 
@@ -218,7 +209,12 @@ async fn run_stream(
     events: mpsc::Sender<SttEvent>,
 ) -> AppResult<()> {
     let auth = auth_header_value(request.api_key.as_ref())?;
-    let url = build_live_url(&config.ws_url, &request.model, request.diarize);
+    let url = build_live_url(
+        &config.ws_url,
+        &request.model,
+        request.diarize,
+        &request.hints.terms,
+    );
     let mut clock = StreamClock::default();
     let mut attempt: u32 = 0;
 
@@ -720,7 +716,7 @@ async fn run_batch(
             )),
         })?;
     let content_length = file.metadata().await.ok().map(|meta| meta.len());
-    let url = build_batch_url(http_url, &request.model);
+    let url = build_batch_url(http_url, &request.model, &request.hints.terms);
 
     let mut builder = http
         .post(&url)
@@ -829,7 +825,7 @@ mod tests {
 
     #[test]
     fn live_url_has_exact_params_and_forbids_keywords_and_diarize() {
-        let diarized = build_live_url("wss://api.deepgram.com/v1/listen", "nova-3", true);
+        let diarized = build_live_url("wss://api.deepgram.com/v1/listen", "nova-3", true, &[]);
         assert!(diarized.contains("model=nova-3"));
         assert!(diarized.contains("encoding=linear16"));
         assert!(diarized.contains("sample_rate=16000"));
@@ -842,7 +838,7 @@ mod tests {
         assert!(!diarized.contains("&diarize="));
         assert!(!diarized.contains("?diarize="));
 
-        let plain = build_live_url("wss://api.deepgram.com/v1/listen", "nova-3", false);
+        let plain = build_live_url("wss://api.deepgram.com/v1/listen", "nova-3", false, &[]);
         assert!(!plain.contains("diarize_model"));
         assert!(!plain.contains("diarize="));
         assert!(!plain.contains("keywords"));
@@ -850,13 +846,31 @@ mod tests {
 
     #[test]
     fn batch_url_params_are_exact() {
-        let url = build_batch_url("https://api.deepgram.com/v1/listen", "nova-3");
+        let url = build_batch_url("https://api.deepgram.com/v1/listen", "nova-3", &[]);
         assert!(url.contains("model=nova-3"));
         assert!(url.contains("smart_format=true"));
         assert!(url.contains("utterances=true"));
         assert!(url.contains("diarize_model=latest"));
         assert!(!url.contains("keywords"));
         assert!(!url.contains("&diarize="));
+    }
+
+    #[test]
+    fn glossary_terms_become_keyterms_on_both_urls_and_never_keywords() {
+        let terms = vec!["Acme Corp".to_owned(), "A&B #1".to_owned()];
+        for url in [
+            build_live_url("wss://api.deepgram.com/v1/listen", "nova-3", true, &terms),
+            build_batch_url("https://api.deepgram.com/v1/listen", "nova-3", &terms),
+        ] {
+            assert!(
+                url.ends_with("&keyterm=Acme%20Corp&keyterm=A%26B%20%231"),
+                "{url}"
+            );
+            assert!(!url.contains("keywords"), "{url}");
+            assert!(reqwest::Url::parse(&url).is_ok());
+        }
+        let old = build_batch_url("https://api.deepgram.com/v1/listen", "nova-2", &terms);
+        assert!(!old.contains("keyterm") && !old.contains("keywords"));
     }
 
     #[tokio::test]

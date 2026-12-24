@@ -2,6 +2,7 @@
 
 mod clock;
 mod deepgram;
+mod glossary;
 mod import;
 pub mod models;
 pub(crate) mod whisper;

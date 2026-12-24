@@ -17,11 +17,13 @@ use crate::{
     audio::reader::{Channel, RecordingReader},
     contracts::{
         AppError, AppResult, AudioFrame, BoxFuture, STT_SAMPLE_RATE_HZ, SegmentDraft,
-        SttBatchRequest, SttConnection, SttEvent, SttProvider, SttStatusEvent, SttStreamRequest,
-        Track,
+        SttBatchRequest, SttConnection, SttEvent, SttHints, SttProvider, SttStatusEvent,
+        SttStreamRequest, Track,
     },
     helper::{Handler, ModelHelper},
 };
+
+use super::glossary::{prompt_sentence, prompt_terms, repeats_prompt};
 
 const SAMPLES_PER_MS: usize = (STT_SAMPLE_RATE_HZ / 1_000) as usize;
 const PAUSE_CUT_MS: i64 = 500;
@@ -40,6 +42,9 @@ const DOUBTFUL_TEXT_THRESHOLD: f32 = 0.5;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct HelperRequest {
     model_path: String,
+    /// What the prompt is made of. The helper builds it, and drops text that only repeats it.
+    #[serde(default)]
+    terms: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,8 +59,27 @@ struct HelperResponse {
     segments: Vec<HelperSegment>,
 }
 
+/// What helps recognize a clip.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ClipHints {
+    terms: Vec<String>,
+}
+
+impl ClipHints {
+    fn new(hints: &SttHints) -> Self {
+        Self {
+            terms: prompt_terms(&hints.terms),
+        }
+    }
+}
+
 trait ClipTranscriber: Send + Sync {
-    fn transcribe(&self, model_path: &Path, samples: &[f32]) -> AppResult<Vec<HelperSegment>>;
+    fn transcribe(
+        &self,
+        model_path: &Path,
+        hints: &ClipHints,
+        samples: &[f32],
+    ) -> AppResult<Vec<HelperSegment>>;
 }
 
 struct ModelHelperTranscriber {
@@ -63,9 +87,15 @@ struct ModelHelperTranscriber {
 }
 
 impl ClipTranscriber for ModelHelperTranscriber {
-    fn transcribe(&self, model_path: &Path, samples: &[f32]) -> AppResult<Vec<HelperSegment>> {
+    fn transcribe(
+        &self,
+        model_path: &Path,
+        hints: &ClipHints,
+        samples: &[f32],
+    ) -> AppResult<Vec<HelperSegment>> {
         let request = HelperRequest {
             model_path: model_path.to_string_lossy().into_owned(),
+            terms: hints.terms.clone(),
         };
         let raw = self.helper.call(&request, samples)?;
         let parsed: HelperResponse = serde_json::from_slice(&raw).map_err(|_| {
@@ -143,12 +173,14 @@ impl SttProvider for WhisperLocalProvider {
     ) -> BoxFuture<'a, AppResult<()>> {
         // `api_key`, `model`, and `diarize` are ignored for local Whisper.
         let track = request.track;
+        let hints = ClipHints::new(&request.hints);
         let transcriber = Arc::clone(&self.transcriber);
         let model_path = self.model_path.clone();
         let config = self.stream_config;
         Box::pin(run_stream(
             transcriber,
             model_path,
+            hints,
             track,
             config,
             frames,
@@ -163,6 +195,7 @@ impl SttProvider for WhisperLocalProvider {
         let transcriber = Arc::clone(&self.transcriber);
         let model_path = self.model_path.clone();
         let audio_path = request.audio_path;
+        let hints = ClipHints::new(&request.hints);
         let min_clip_ms = self.stream_config.min_clip_ms;
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
@@ -178,6 +211,7 @@ impl SttProvider for WhisperLocalProvider {
                     |start_ms, len_ms| reader.read(start_ms, len_ms, Channel::Mix),
                     &*transcriber,
                     &model_path,
+                    &hints,
                     MAX_FILE_PIECE_MS,
                     QUIET_SEARCH_WINDOW_MS,
                     min_clip_ms,
@@ -289,6 +323,7 @@ impl UtteranceBuffer {
 async fn run_stream(
     transcriber: Arc<dyn ClipTranscriber>,
     model_path: PathBuf,
+    hints: ClipHints,
     track: Track,
     config: StreamConfig,
     mut frames: mpsc::Receiver<AudioFrame>,
@@ -315,13 +350,14 @@ async fn run_stream(
         tokio::task::JoinHandle<AppResult<Vec<HelperSegment>>>,
     )> = config.warm_up.then(|| {
         let (t, path) = (Arc::clone(&transcriber), model_path.clone());
+        let hints = hints.clone();
         (
             ClipMeta {
                 start_ms: 0,
                 end_ms: 0,
             },
             // The helper answers a clip without audio once its model is loaded.
-            tokio::task::spawn_blocking(move || t.transcribe(&path, &[])),
+            tokio::task::spawn_blocking(move || t.transcribe(&path, &hints, &[])),
         )
     });
 
@@ -336,8 +372,9 @@ async fn run_stream(
             };
             let t = Arc::clone(&transcriber);
             let path = model_path.clone();
+            let hints = hints.clone();
             let samples = clip.samples;
-            let handle = tokio::task::spawn_blocking(move || t.transcribe(&path, &samples));
+            let handle = tokio::task::spawn_blocking(move || t.transcribe(&path, &hints, &samples));
             in_flight = Some((meta, handle));
         }
 
@@ -537,6 +574,7 @@ fn transcribe_reader(
     mut read_piece: impl FnMut(i64, i64) -> AppResult<Vec<f32>>,
     transcriber: &dyn ClipTranscriber,
     model_path: &Path,
+    hints: &ClipHints,
     max_piece_ms: i64,
     search_window_ms: i64,
     min_clip_ms: i64,
@@ -571,7 +609,7 @@ fn transcribe_reader(
                 start_ms: cursor_ms,
                 end_ms: cursor_ms.saturating_add(slice_ms),
             };
-            let segments = transcriber.transcribe(model_path, slice)?;
+            let segments = transcriber.transcribe(model_path, hints, slice)?;
             out.extend(map_segments(segments, meta, Track::Others));
         }
 
@@ -650,12 +688,20 @@ fn map_segments(segments: Vec<HelperSegment>, meta: ClipMeta, track: Track) -> V
         .collect()
 }
 
-fn filter_segment_text(raw: &str, no_speech: f32, confidence: f32) -> Option<String> {
-    if no_speech >= NO_SPEECH_THRESHOLD && confidence < DOUBTFUL_TEXT_THRESHOLD {
+fn filter_segment_text(
+    raw: &str,
+    no_speech: f32,
+    confidence: f32,
+    prompt_terms: &[String],
+) -> Option<String> {
+    let silent = no_speech >= NO_SPEECH_THRESHOLD;
+    let unsure = confidence < DOUBTFUL_TEXT_THRESHOLD;
+    if silent && unsure {
         return None;
     }
     let cleaned = strip_bracketed_tags(raw);
-    if cleaned.is_empty() {
+    // Text that could be the prompt coming back needs only one doubtful score to go.
+    if cleaned.is_empty() || ((silent || unsure) && repeats_prompt(&cleaned, prompt_terms)) {
         None
     } else {
         Some(cleaned)
@@ -728,7 +774,18 @@ pub(crate) fn helper_handler() -> Handler {
             AppError::LocalModel(format!("Could not create transcription state: {error}"))
         })?;
 
+        let chosen = prompt_terms(&req.terms);
+        // As tokens, not `set_initial_prompt`: whisper-rs never frees the string that makes, so
+        // it would grow with every clip. whisper.cpp treats the two alike. No text has more
+        // tokens than bytes, and whisper-rs cannot be told that a buffer was too small.
+        let prompt = prompt_sentence(&chosen)
+            .and_then(|sentence| ctx.tokenize(&sentence, sentence.len() + 16).ok())
+            .unwrap_or_default();
+
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        if !prompt.is_empty() {
+            params.set_tokens(&prompt);
+        }
         params.set_no_context(true);
         params.set_language(None);
         params.set_print_special(false);
@@ -754,7 +811,7 @@ pub(crate) fn helper_handler() -> Handler {
             });
             let confidence = sum / count.max(1.0);
             let Some(text) =
-                filter_segment_text(&raw_text, seg.no_speech_probability(), confidence)
+                filter_segment_text(&raw_text, seg.no_speech_probability(), confidence, &chosen)
             else {
                 continue;
             };
@@ -818,6 +875,7 @@ mod tests {
     };
 
     struct RecordedCall {
+        hints: ClipHints,
         samples: Vec<f32>,
     }
 
@@ -853,11 +911,17 @@ mod tests {
     }
 
     impl ClipTranscriber for FakeTranscriber {
-        fn transcribe(&self, _model_path: &Path, samples: &[f32]) -> AppResult<Vec<HelperSegment>> {
+        fn transcribe(
+            &self,
+            _model_path: &Path,
+            hints: &ClipHints,
+            samples: &[f32],
+        ) -> AppResult<Vec<HelperSegment>> {
             let idx = {
                 let mut calls = self.calls.lock().unwrap();
                 let idx = calls.len();
                 calls.push(RecordedCall {
+                    hints: hints.clone(),
                     samples: samples.to_vec(),
                 });
                 idx
@@ -883,7 +947,7 @@ mod tests {
 
     #[test]
     fn drops_sound_tags_and_text_that_is_probably_not_speech() {
-        let sure = |text: &str| filter_segment_text(text, 0.1, 0.9);
+        let sure = |text: &str| filter_segment_text(text, 0.1, 0.9, &[]);
         assert_eq!(sure("[BLANK_AUDIO]"), None);
         assert_eq!(
             sure("[MUSIC] hello [laughter] world"),
@@ -892,9 +956,24 @@ mod tests {
         assert_eq!(sure("   [  ]  "), None);
         assert_eq!(sure("a [unclosed"), Some("a [unclosed".into()));
         // One doubtful score is not enough to throw away someone's words.
-        assert_eq!(filter_segment_text("Thank you.", 0.9, 0.3), None);
-        assert!(filter_segment_text("Sounds good.", 0.9, 0.7).is_some());
-        assert!(filter_segment_text("Sounds good.", 0.1, 0.3).is_some());
+        assert_eq!(filter_segment_text("Thank you.", 0.9, 0.3, &[]), None);
+        assert!(filter_segment_text("Sounds good.", 0.9, 0.7, &[]).is_some());
+        assert!(filter_segment_text("Sounds good.", 0.1, 0.3, &[]).is_some());
+    }
+
+    #[test]
+    fn a_prompt_handed_back_is_dropped_when_either_score_is_doubtful() {
+        let terms = vec!["Acme".to_owned(), "Zed".to_owned()];
+        let kept = |text: &str, no_speech, confidence| {
+            filter_segment_text(text, no_speech, confidence, &terms).is_some()
+        };
+        assert!(!kept("Acme, Zed.", 0.9, 0.9));
+        assert!(!kept(" This conversation may mention Zed, Acme.", 0.1, 0.3));
+        assert!(!kept("[MUSIC] Acme", 0.7, 0.9));
+        // Said clearly, the same words are speech; a doubtful sentence of one's own stays.
+        assert!(kept("Acme, Zed.", 0.1, 0.9));
+        assert!(kept("Acme is late.", 0.9, 0.9));
+        assert!(kept("Acme is late.", 0.1, 0.3));
     }
 
     #[tokio::test]
@@ -909,6 +988,7 @@ mod tests {
         let task = tokio::spawn(run_stream(
             fake.clone(),
             PathBuf::from("unused.bin"),
+            ClipHints::default(),
             Track::Others,
             config,
             frame_rx,
@@ -952,7 +1032,10 @@ mod tests {
                         model: "ignored".into(),
                         track: Track::Me,
                         diarize: true,
-                        hints: Default::default(),
+                        hints: SttHints {
+                            language: None,
+                            terms: vec!["Acme".into(), "bad\0term".into()],
+                        },
                     },
                     frx,
                     etx,
@@ -974,6 +1057,14 @@ mod tests {
         let events = collect_events(erx).await;
 
         assert_eq!(fake.call_count(), 2);
+        // Every clip carries the glossary, without the term that no C string could hold.
+        assert!(
+            fake.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|call| call.hints.terms == ["Acme"])
+        );
         let segments: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -1347,6 +1438,7 @@ mod tests {
             },
             &*fake,
             Path::new("unused.bin"),
+            &ClipHints::default(),
             MAX_FILE_PIECE_MS,
             QUIET_SEARCH_WINDOW_MS,
             MIN_CLIP_MS,
@@ -1393,7 +1485,13 @@ mod tests {
             .collect();
 
         let mut handler = helper_handler();
-        let req = serde_json::to_vec(&HelperRequest { model_path }).unwrap();
+        let req = serde_json::to_vec(&HelperRequest {
+            model_path,
+            terms: std::env::var("NOTETAKER_TEST_WHISPER_TERMS")
+                .map(|terms| terms.split(',').map(str::to_owned).collect())
+                .unwrap_or_default(),
+        })
+        .unwrap();
         let raw = handler(&req, &samples).unwrap();
         let resp: HelperResponse = serde_json::from_slice(&raw).unwrap();
         assert!(!resp.segments.is_empty(), "expected non-empty transcript");
