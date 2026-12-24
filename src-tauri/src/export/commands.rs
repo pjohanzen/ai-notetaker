@@ -188,7 +188,13 @@ fn write_export_on(disk: &impl ExportDisk, dest: &Path, bytes: &[u8]) -> AppResu
         .filter(|meta| meta.is_file())
         .map(fs::Metadata::permissions);
 
-    match replace_through(disk, &dest.with_file_name(&temp), dest, bytes, mode.as_ref()) {
+    match replace_through(
+        disk,
+        &dest.with_file_name(&temp),
+        dest,
+        bytes,
+        mode.as_ref(),
+    ) {
         Ok(()) => return Ok(()),
         Err(err) if err.kind() != io::ErrorKind::PermissionDenied => return Err(failed(err)),
         Err(_) => {}
@@ -196,8 +202,7 @@ fn write_export_on(disk: &impl ExportDisk, dest: &Path, bytes: &[u8]) -> AppResu
 
     match disk.replacement_folder(dest) {
         Ok(folder) => {
-            let replaced =
-                replace_through(disk, &folder.join(&temp), dest, bytes, mode.as_ref());
+            let replaced = replace_through(disk, &folder.join(&temp), dest, bytes, mode.as_ref());
             // Empty by now. Nothing else in it would be ours to delete.
             let _ = fs::remove_dir(&folder);
             match replaced {

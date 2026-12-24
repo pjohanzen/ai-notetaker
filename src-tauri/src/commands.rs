@@ -398,7 +398,6 @@ pub enum OutsideRequest {
     },
     /// Start against a calendar event, then open its call. When the recording cannot start the
     /// call is not opened either: its window would hide the reason.
-    #[expect(dead_code)] // W1 adds the menu entry.
     JoinAndStart {
         event_id: String,
     },
