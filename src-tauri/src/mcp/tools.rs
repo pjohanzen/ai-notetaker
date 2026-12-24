@@ -5,8 +5,9 @@
 //! - Local-Only meetings (`m.local_only = 1`) are filtered out in SQL before any `LIMIT`.
 //! - Never calls `Store::meeting`, never reads vault files, audio, Keychain, or EventKit.
 //! - Never returns recording paths, vault paths, voiceprints, embeddings, scores, or secrets.
+//!   A meeting's `space` is relative to the vault. No join link is returned.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
@@ -16,8 +17,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::calendar;
-use crate::contracts::{AppError, AppResult, Attendee, MeetingBrief, SearchSource};
-use crate::storage::Store;
+use crate::contracts::{
+    AppError, AppResult, Attendee, CalendarEvent, Commitment, MeetingBrief, PastMeeting,
+    SearchSource,
+};
+use crate::storage::{
+    Store,
+    spaces::{SpacePath, scope_json},
+};
 
 pub(crate) const TOOL_SEARCH_MEETINGS: &str = "search_meetings";
 pub(crate) const TOOL_GET_MEETING: &str = "get_meeting";
@@ -50,6 +57,13 @@ const BRIEF_WINDOW_MAX_HOURS: i64 = 24;
 const CALENDAR_STALE_MINUTES: i64 = 30;
 
 const NO_CALENDAR_NOTE: &str = "No calendar data yet: open AI Notetaker and allow calendar access.";
+
+const SPACE_ARGUMENT: &str = "Only meetings in this Space: a folder inside the notes vault, such \
+    as \"Clients/Acme\", together with the folders below it. \"\" means only the meetings in the \
+    vault folder itself. Omit for all meetings. Use the `space` values these tools return.";
+/// Says nothing about the input or about any folder on this Mac.
+const BAD_SPACE: &str = "Argument 'space' must be a folder path relative to the vault, such as \
+    \"Clients/Acme\", or \"\" for the vault folder itself.";
 
 fn storage_err(err: impl std::fmt::Display) -> AppError {
     AppError::Storage(err.to_string())
@@ -93,7 +107,8 @@ pub(crate) fn tool_definitions() -> Vec<Tool> {
                         "maximum": SEARCH_LIMIT_MAX,
                         "default": SEARCH_LIMIT_DEFAULT,
                         "description": "Maximum number of hits to return (1 to 25, default 10)."
-                    }
+                    },
+                    "space": { "type": "string", "description": SPACE_ARGUMENT }
                 },
                 "required": ["query"],
                 "additionalProperties": false
@@ -144,7 +159,8 @@ pub(crate) fn tool_definitions() -> Vec<Tool> {
                         "maximum": COMMITMENTS_LIMIT_MAX,
                         "default": COMMITMENTS_LIMIT_DEFAULT,
                         "description": "Maximum number of commitments to return (1 to 100, default 25)."
-                    }
+                    },
+                    "space": { "type": "string", "description": SPACE_ARGUMENT }
                 },
                 "required": [],
                 "additionalProperties": false
@@ -156,7 +172,9 @@ pub(crate) fn tool_definitions() -> Vec<Tool> {
             "List named speakers seen in visible meetings, with meeting counts and latest meeting date.",
             schema_object(json!({
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "space": { "type": "string", "description": SPACE_ARGUMENT }
+                },
                 "required": [],
                 "additionalProperties": false
             })),
@@ -227,6 +245,36 @@ fn parse_limit(args: &JsonObject, key: &str, default: u32, max: u32) -> Result<u
     Ok(u32::try_from(n).unwrap_or(max).min(max))
 }
 
+fn parse_space(args: &JsonObject) -> Result<Option<SpacePath>, String> {
+    let Some(value) = args.get("space") else {
+        return Ok(None);
+    };
+    value
+        .as_str()
+        .and_then(|raw| SpacePath::parse(raw).ok())
+        .map(Some)
+        .ok_or_else(|| BAD_SPACE.to_owned())
+}
+
+/// The Space of each of these meetings that still exists.
+fn spaces_of<'a>(
+    store: &Store,
+    meeting_ids: impl Iterator<Item = &'a str>,
+) -> AppResult<HashMap<String, String>> {
+    let ids = serde_json::to_string(&meeting_ids.collect::<Vec<_>>()).map_err(storage_err)?;
+    store.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT id, space FROM meetings WHERE id IN (SELECT value FROM json_each(?1))",
+            )
+            .map_err(storage_err)?;
+        let rows = stmt
+            .query_map([&ids], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(storage_err)?;
+        rows.collect::<Result<_, _>>().map_err(storage_err)
+    })
+}
+
 fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
     match text.char_indices().nth(max_chars) {
         Some((byte_idx, _)) => (text[..byte_idx].to_owned(), true),
@@ -289,6 +337,7 @@ struct SearchHitOutput {
     meeting_id: String,
     title: String,
     created_at: String,
+    space: String,
     source: SearchSource,
     snippet: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -298,7 +347,7 @@ struct SearchHitOutput {
 }
 
 fn run_search_meetings(store: &Store, args: &JsonObject, allow_local: bool) -> CallToolResult {
-    if let Err(msg) = reject_unknown_keys(args, &["query", "limit"]) {
+    if let Err(msg) = reject_unknown_keys(args, &["query", "limit", "space"]) {
         return tool_error(msg);
     }
     let Some(raw_query) = args.get("query").and_then(Value::as_str) else {
@@ -317,9 +366,20 @@ fn run_search_meetings(store: &Store, args: &JsonObject, allow_local: bool) -> C
         Ok(limit) => limit,
         Err(msg) => return tool_error(msg),
     };
+    let space = match parse_space(args) {
+        Ok(space) => space,
+        Err(msg) => return tool_error(msg),
+    };
 
-    let hits = match store.search_scoped(query, limit, allow_local, None) {
-        Ok(hits) => hits,
+    let space = space.as_ref().map(SpacePath::as_str);
+    let found = store
+        .search_scoped(query, limit, allow_local, space)
+        .and_then(|hits| {
+            let spaces = spaces_of(store, hits.iter().map(|hit| hit.meeting_id.as_str()))?;
+            Ok((hits, spaces))
+        });
+    let (hits, spaces) = match found {
+        Ok(found) => found,
         Err(err) => return tool_error(err.to_string()),
     };
 
@@ -327,18 +387,20 @@ fn run_search_meetings(store: &Store, args: &JsonObject, allow_local: bool) -> C
         query: query.to_owned(),
         hits: hits
             .into_iter()
-            .map(|hit| {
+            .filter_map(|hit| {
+                let space = spaces.get(&hit.meeting_id)?.clone();
                 let snippet = hit.snippet.replace(['\u{E000}', '\u{E001}'], "**");
                 let at = hit.start_ms.map(format_timestamp_ms);
-                SearchHitOutput {
+                Some(SearchHitOutput {
                     meeting_id: hit.meeting_id,
                     title: hit.meeting_title,
                     created_at: hit.created_at,
+                    space,
                     source: hit.source,
                     snippet,
                     start_ms: hit.start_ms,
                     at,
-                }
+                })
             })
             .collect(),
     };
@@ -352,6 +414,7 @@ struct GetMeetingOutput {
     id: String,
     title: String,
     created_at: String,
+    space: String,
     duration_sec: u32,
     status: String,
     local_only: bool,
@@ -414,10 +477,11 @@ fn run_get_meeting(store: &Store, args: &JsonObject, allow_local: bool) -> CallT
 
     let result: AppResult<Option<GetMeetingOutput>> = store.with_conn(|conn| {
         // Enforce local_only in SQL and never select audio_path or vault_path.
-        let meeting_row: Option<(String, String, String, i64, String, bool, bool)> = conn
+        type MeetingRow = (String, String, String, i64, String, bool, bool, String);
+        let meeting_row: Option<MeetingRow> = conn
             .prepare_cached(
                 "SELECT id, title, created_at, duration_sec, status, local_only,
-                        (audio_path IS NOT NULL) AS has_audio
+                        (audio_path IS NOT NULL) AS has_audio, space
                  FROM meetings
                  WHERE id = ?1 AND (?2 OR local_only = 0)",
             )
@@ -431,12 +495,13 @@ fn run_get_meeting(store: &Store, args: &JsonObject, allow_local: bool) -> CallT
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
+                    row.get(7)?,
                 ))
             })
             .optional()
             .map_err(storage_err)?;
 
-        let Some((id, title, created_at, duration_i64, status, local_only, has_audio)) =
+        let Some((id, title, created_at, duration_i64, status, local_only, has_audio, space)) =
             meeting_row
         else {
             return Ok(None);
@@ -605,6 +670,7 @@ fn run_get_meeting(store: &Store, args: &JsonObject, allow_local: bool) -> CallT
             id,
             title,
             created_at,
+            space,
             duration_sec: u32::try_from(duration_i64.max(0)).unwrap_or(0),
             status,
             local_only,
@@ -641,6 +707,7 @@ struct CommitmentItemOutput {
     id: String,
     meeting_id: String,
     meeting_title: String,
+    space: String,
     owner: Option<String>,
     text: String,
     status: String,
@@ -653,9 +720,13 @@ struct CommitmentItemOutput {
 }
 
 fn run_list_commitments(store: &Store, args: &JsonObject, allow_local: bool) -> CallToolResult {
-    if let Err(msg) = reject_unknown_keys(args, &["status", "owner", "limit"]) {
+    if let Err(msg) = reject_unknown_keys(args, &["status", "owner", "limit", "space"]) {
         return tool_error(msg);
     }
+    let space = match parse_space(args) {
+        Ok(space) => space,
+        Err(msg) => return tool_error(msg),
+    };
 
     let status_filter: Option<&str> = match args.get("status") {
         None => Some("open"),
@@ -699,7 +770,7 @@ fn run_list_commitments(store: &Store, args: &JsonObject, allow_local: bool) -> 
     let result: AppResult<Vec<CommitmentItemOutput>> = store.with_conn(|conn| {
         let mut sql = String::from(
             "SELECT c.id, c.meeting_id, m.title, c.owner, c.text, c.status,
-                    c.due_hint, c.timestamp_ms, c.created_at
+                    c.due_hint, c.timestamp_ms, c.created_at, m.space
              FROM commitments c
              JOIN meetings m ON m.id = c.meeting_id
              WHERE (? OR m.local_only = 0)",
@@ -713,6 +784,10 @@ fn run_list_commitments(store: &Store, args: &JsonObject, allow_local: bool) -> 
         if let Some(pattern) = owner_pattern {
             sql.push_str(" AND c.owner IS NOT NULL AND LOWER(c.owner) LIKE ? ESCAPE '\\'");
             bind.push(SqlValue::Text(pattern));
+        }
+        if let Some(spaces) = scope_json(conn, space.as_ref())? {
+            sql.push_str(" AND m.space IN (SELECT value FROM json_each(?))");
+            bind.push(SqlValue::Text(spaces));
         }
 
         sql.push_str(" ORDER BY c.created_at DESC, c.id DESC LIMIT ?");
@@ -733,6 +808,7 @@ fn run_list_commitments(store: &Store, args: &JsonObject, allow_local: bool) -> 
                     timestamp_ms,
                     at: timestamp_ms.map(format_timestamp_ms),
                     created_at: row.get(8)?,
+                    space: row.get(9)?,
                 })
             })
             .map_err(storage_err)?;
@@ -762,11 +838,16 @@ struct SpeakerItemOutput {
 }
 
 fn run_list_speakers(store: &Store, args: &JsonObject, allow_local: bool) -> CallToolResult {
-    if let Err(msg) = reject_unknown_keys(args, &[]) {
+    if let Err(msg) = reject_unknown_keys(args, &["space"]) {
         return tool_error(msg);
     }
+    let space = match parse_space(args) {
+        Ok(space) => space,
+        Err(msg) => return tool_error(msg),
+    };
 
     let result: AppResult<Vec<SpeakerItemOutput>> = store.with_conn(|conn| {
+        let spaces = scope_json(conn, space.as_ref())?;
         let mut stmt = conn
             .prepare_cached(
                 "SELECT s.id, s.name, COUNT(DISTINCT m.id) AS meeting_count,
@@ -776,12 +857,13 @@ fn run_list_speakers(store: &Store, args: &JsonObject, allow_local: bool) -> Cal
                  JOIN meetings m ON m.id = ms.meeting_id
                  WHERE ms.match_state IN ('auto', 'confirmed')
                    AND (?1 OR m.local_only = 0)
+                   AND (?2 IS NULL OR m.space IN (SELECT value FROM json_each(?2)))
                  GROUP BY s.id, s.name
                  ORDER BY latest_meeting_at DESC, s.name ASC",
             )
             .map_err(storage_err)?;
         let rows = stmt
-            .query_map(params![allow_local], |row| {
+            .query_map(params![allow_local, spaces], |row| {
                 let count_i64: i64 = row.get(2)?;
                 Ok(SpeakerItemOutput {
                     id: row.get(0)?,
@@ -807,9 +889,41 @@ struct UpcomingBriefOutput {
     fetched_at: Option<String>,
     stale: bool,
     window_hours: i64,
-    events: Vec<MeetingBrief>,
+    events: Vec<BriefOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
+}
+
+/// A [`MeetingBrief`] whose past meetings name their Space.
+#[derive(Serialize)]
+struct BriefOutput {
+    event: CalendarEvent,
+    past_meetings: Vec<PastMeetingOutput>,
+    open_commitments: Vec<Commitment>,
+}
+
+#[derive(Serialize)]
+struct PastMeetingOutput {
+    #[serde(flatten)]
+    meeting: PastMeeting,
+    space: String,
+}
+
+fn with_spaces(store: &Store, brief: MeetingBrief) -> AppResult<BriefOutput> {
+    let ids = brief.past_meetings.iter().map(|m| m.meeting_id.as_str());
+    let mut spaces = spaces_of(store, ids)?;
+    Ok(BriefOutput {
+        event: brief.event,
+        past_meetings: brief
+            .past_meetings
+            .into_iter()
+            .filter_map(|meeting| {
+                let space = spaces.remove(&meeting.meeting_id)?;
+                Some(PastMeetingOutput { meeting, space })
+            })
+            .collect(),
+        open_commitments: brief.open_commitments,
+    })
 }
 
 fn run_get_upcoming_brief(
@@ -871,7 +985,9 @@ fn run_get_upcoming_brief(
         let starts_utc = starts_at.with_timezone(&Utc);
         let ends_utc = ends_at.with_timezone(&Utc);
         if ends_utc > now && starts_utc <= window_end {
-            match calendar::build_index_brief(store, event, allow_local) {
+            match calendar::build_index_brief(store, event, allow_local)
+                .and_then(|brief| with_spaces(store, brief))
+            {
                 Ok(brief) => briefs.push(brief),
                 Err(err) => return tool_error(err.to_string()),
             }

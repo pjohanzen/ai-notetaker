@@ -11,13 +11,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader, Dup
 
 use crate::contracts::{
     AppError, Attendee, CalendarEvent, CommitmentDraft, CommitmentStatus, MCP_SERVER_NAME,
-    MCP_STDIO_FLAG, MeetingStatus, PrivacyMode, SegmentDraft, Settings, Track,
+    MCP_STDIO_FLAG, MeetingStatus, NewMeeting, PrivacyMode, SegmentDraft, Settings, Track,
 };
 use crate::storage::Store;
+use crate::watcher::VaultWatch;
 
 use super::commands::{build_mcp_config, run_self_test_command, run_self_test_io};
 use super::server::McpServer;
-use super::tools::{REQUIRED_TOOLS, format_timestamp_ms};
+use super::tools::{REQUIRED_TOOLS, dispatch_tool, format_timestamp_ms};
 
 struct TestFixture {
     _tmp: TempDir,
@@ -351,6 +352,23 @@ impl TestFixture {
             !text.contains("SECRET DIAL-IN"),
             "calendar notes leaked in response: {text}"
         );
+        // Any path on this Mac, with symlinks resolved or not, and any way into a call.
+        let root = self._tmp.path();
+        let resolved = std::fs::canonicalize(root).expect("temp root");
+        for secret in [
+            root.to_string_lossy().as_ref(),
+            resolved.to_string_lossy().as_ref(),
+            "vault_path",
+            "join_url",
+            "zoom.us",
+            "joinsecret",
+            "Room 4 / dial",
+        ] {
+            assert!(
+                !text.contains(secret),
+                "{secret} leaked in response: {text}"
+            );
+        }
     }
 }
 
@@ -1215,4 +1233,252 @@ fn self_test_client_handles_immediate_exit_and_timeout() {
         "child was not killed promptly: {:?}",
         started.elapsed()
     );
+}
+
+impl TestFixture {
+    /// A meeting in a Space, with something to find in every tool.
+    fn meeting_in(&self, space: &str, title: &str, local_only: bool) -> String {
+        std::fs::create_dir_all(self.vault_dir.join(space)).expect("space");
+        let meeting = self
+            .store
+            .create_meeting_in(
+                Some(title),
+                MeetingStatus::Ready,
+                &NewMeeting {
+                    space: Some(space.into()),
+                    local_only,
+                    ..NewMeeting::default()
+                },
+            )
+            .expect("create meeting");
+        assert_eq!(meeting.space, space);
+        self.store
+            .save_raw_notes(&meeting.id, "quasar notes", &[])
+            .expect("notes");
+        self.store
+            .create_commitment(
+                &meeting.id,
+                &CommitmentDraft {
+                    owner: Some(format!("Owner of {title}")),
+                    text: format!("Follow up {title}"),
+                    due_hint: None,
+                    timestamp_ms: None,
+                },
+            )
+            .expect("commitment");
+        self.store
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT OR IGNORE INTO speakers (id, name, created_at)
+                     VALUES (?1, ?1, '2026-12-01T00:00:00Z')",
+                    [format!("Voice of {title}")],
+                )
+                .and_then(|_| {
+                    conn.execute(
+                        "INSERT INTO meeting_speakers
+                            (meeting_id, label, speaker_id, match_state, score, speech_ms)
+                         VALUES (?1, 'Speaker 1', ?2, 'confirmed', 0.9, 1000)",
+                        [&meeting.id, &format!("Voice of {title}")],
+                    )
+                })
+                .map_err(|e| AppError::Storage(e.to_string()))
+            })
+            .expect("speaker");
+        meeting.id
+    }
+
+    fn call(&self, tool: &str, arguments: Value) -> rmcp::model::CallToolResult {
+        let store = Store::open_read_only(&self.db_path).expect("read-only store");
+        dispatch_tool(&store, tool, arguments.as_object(), self.now).expect("known tool")
+    }
+
+    /// The structured result of a call that succeeds, after the leak scan.
+    fn data(&self, tool: &str, arguments: Value) -> Value {
+        let result = self.call(tool, arguments);
+        assert_ne!(result.is_error, Some(true), "{tool}: {result:?}");
+        let data = result.structured_content.expect("structured content");
+        self.assert_no_leaked_paths(&data);
+        data
+    }
+}
+
+/// `field` of every entry of `list`, sorted.
+fn values(data: &Value, list: &str, field: &str) -> Vec<String> {
+    let mut values: Vec<String> = data[list]
+        .as_array()
+        .expect("list")
+        .iter()
+        .map(|item| item[field].as_str().expect("text").to_owned())
+        .collect();
+    values.sort();
+    values.dedup();
+    values
+}
+
+#[test]
+fn every_meeting_names_its_space_and_the_tools_filter_by_it() {
+    let fx = TestFixture::new();
+    fx.meeting_in("Clients", "top", false);
+    let nested = fx.meeting_in("Clients/Acme", "nested", false);
+    fx.meeting_in("Clients 2", "neighbour", false);
+
+    let search = |arguments: Value| fx.data("search_meetings", arguments);
+    let all = search(json!({"query": "quasar"}));
+    assert_eq!(
+        values(&all, "hits", "space"),
+        ["Clients", "Clients 2", "Clients/Acme"]
+    );
+    let scoped = search(json!({"query": "quasar", "space": "clients"}));
+    assert_eq!(
+        values(&scoped, "hits", "space"),
+        ["Clients", "Clients/Acme"]
+    );
+    let root = search(json!({"query": "roadmap", "space": ""}));
+    assert_eq!(values(&root, "hits", "space"), [""]);
+    assert_eq!(
+        values(&root, "hits", "meeting_id"),
+        [fx.visible_meeting_id.clone()]
+    );
+
+    let meeting = fx.data("get_meeting", json!({"meeting_id": nested}));
+    assert_eq!(meeting["space"], "Clients/Acme");
+    let top = fx.data("get_meeting", json!({"meeting_id": fx.visible_meeting_id}));
+    assert_eq!(top["space"], "");
+
+    let commitments = fx.data("list_commitments", json!({"space": "Clients"}));
+    assert_eq!(
+        values(&commitments, "commitments", "space"),
+        ["Clients", "Clients/Acme"]
+    );
+    let in_vault = fx.data("list_commitments", json!({"space": "", "status": "all"}));
+    assert_eq!(values(&in_vault, "commitments", "space"), [""]);
+
+    let speakers = fx.data("list_speakers", json!({"space": "Clients/Acme"}));
+    assert_eq!(values(&speakers, "speakers", "name"), ["Voice of nested"]);
+    assert_eq!(speakers["speakers"][0]["meeting_count"], 1);
+
+    let brief = fx.data("get_upcoming_brief", json!({}));
+    let past = &brief["events"][0]["past_meetings"];
+    assert_eq!(past[0]["meeting_id"], fx.visible_meeting_id.as_str());
+    assert_eq!(past[0]["space"], "");
+}
+
+#[test]
+fn a_space_of_hidden_meetings_looks_like_one_that_does_not_exist() {
+    let fx = TestFixture::new();
+    fx.meeting_in("Clients", "open", false);
+    let hidden = fx.meeting_in("Secret Space/Deep", "locked", true);
+
+    for (tool, mut arguments) in [
+        ("search_meetings", json!({"query": "quasar"})),
+        ("list_commitments", json!({"status": "all"})),
+        ("list_speakers", json!({})),
+    ] {
+        let everything = fx.data(tool, arguments.clone()).to_string();
+        for trace in ["Secret Space", "locked", &hidden] {
+            assert!(!everything.contains(trace), "{tool}: {everything}");
+        }
+        let mut answer = |space: &str| {
+            arguments["space"] = json!(space);
+            fx.data(tool, arguments.clone())
+        };
+        let nothing = answer("Never Was");
+        for space in ["Secret Space", "Secret Space/Deep"] {
+            assert_eq!(answer(space), nothing, "{tool}");
+        }
+    }
+
+    // Allowed by the setting, it is there.
+    fx.set_mcp_allow_local_only(true);
+    let found = fx.data(
+        "search_meetings",
+        json!({"query": "quasar", "space": "Secret Space"}),
+    );
+    assert_eq!(values(&found, "hits", "space"), ["Secret Space/Deep"]);
+}
+
+#[test]
+fn a_bad_space_is_a_tool_error_that_says_nothing_about_this_mac() {
+    let fx = TestFixture::new();
+    let host = fx.vault_dir.to_string_lossy().into_owned();
+    for (tool, arguments) in [
+        ("search_meetings", json!({"query": "quasar"})),
+        ("list_commitments", json!({})),
+        ("list_speakers", json!({})),
+    ] {
+        for bad in [
+            json!(host),
+            json!("/etc"),
+            json!("../.."),
+            json!("a//b"),
+            json!(".hidden"),
+            json!(7),
+            json!(null),
+        ] {
+            let mut arguments = arguments.clone();
+            arguments["space"] = bad.clone();
+            let result = fx.call(tool, arguments);
+            assert_eq!(result.is_error, Some(true), "{tool} {bad}");
+            let text = serde_json::to_string(&result).expect("json");
+            fx.assert_no_leaked_paths(&json!(text));
+            assert!(!text.contains("/etc") && text.contains("relative to the vault"));
+        }
+    }
+}
+
+#[test]
+fn nothing_about_joining_a_call_is_served() {
+    let fx = TestFixture::new();
+    // As if a writer had put into the cache what must never leave it.
+    fx.store
+        .with_conn(|conn| {
+            let json = json!([{
+                "id": "ev-join",
+                "series_id": "series-roadmap",
+                "title": "Join test",
+                "starts_at": "2026-12-24T11:00:00Z",
+                "ends_at": "2026-12-24T11:30:00Z",
+                "calendar_name": "Work",
+                "attendees": [{"name": "Alice Chen", "email": "alice@example.com"}],
+                "join_service": "zoom",
+                "join_url": "https://zoom.us/j/1?pwd=joinsecret",
+                "url": "https://zoom.us/j/1?pwd=joinsecret",
+                "location": "Room 4 / dial https://zoom.us/j/1?pwd=joinsecret",
+                "notes": "SECRET DIAL-IN",
+            }]);
+            conn.execute(
+                "UPDATE calendar_cache SET events_json = ?1",
+                [json.to_string()],
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))
+        })
+        .expect("seed cache");
+    let brief = fx.data("get_upcoming_brief", json!({}));
+    // The name of the service is all there is.
+    assert_eq!(brief["events"][0]["event"]["join_service"], "zoom");
+}
+
+#[test]
+#[ignore = "needs hardening"]
+fn an_outside_edit_in_a_nested_space_reaches_mcp() {
+    let fx = TestFixture::new();
+    let id = fx.meeting_in("Clients/Acme", "edited", false);
+    let store = Arc::new(Store::open(&fx.db_path, &fx.audio_dir).expect("second store"));
+    let path = std::path::PathBuf::from(store.meeting(&id).expect("meeting").meeting.vault_path);
+    let watch = VaultWatch::new(Arc::clone(&store), Arc::new(|_| {}), Arc::new(|_| {}));
+    watch.retarget(Some(&fx.vault_dir)).expect("watch");
+    std::thread::sleep(Duration::from_millis(500));
+
+    let text = std::fs::read_to_string(&path).expect("read");
+    std::fs::write(&path, text.replace("quasar notes", "pulsar notes")).expect("edit");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let meeting = fx.data("get_meeting", json!({"meeting_id": id}));
+        if meeting["raw_notes"] == "pulsar notes" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still {}", meeting["raw_notes"]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

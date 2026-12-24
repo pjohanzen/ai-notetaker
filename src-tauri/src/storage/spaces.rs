@@ -237,7 +237,7 @@ pub(crate) fn space_of_file(
 /// The stored spellings of the Spaces in `scope`, as a JSON array for SQLite's `json_each`, so
 /// that SQL compares whole names and nothing in a name is a wildcard. `None` means every meeting.
 /// The root is the vault folder itself only; any other Space includes the folders below it.
-pub(super) fn scope_json(
+pub(crate) fn scope_json(
     conn: &Connection,
     scope: Option<&SpacePath>,
 ) -> AppResult<Option<String>> {
