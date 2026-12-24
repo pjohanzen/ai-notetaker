@@ -160,13 +160,17 @@ pub async fn embed_pending(store: &Store, config: &EmbeddingConfig) -> AppResult
 
 /// Fuses keyword and vector rankings with Reciprocal Rank Fusion. Falls back to keywords
 /// when `config` is `None`, nothing is embedded yet, or the provider fails.
+///
+/// `scope` is `None` for every meeting, `""` for those in the vault folder itself, and a Space's
+/// path for that folder and the ones below it. `InvalidInput` for anything else.
 pub async fn retrieve(
     store: &Store,
     question: &str,
     config: Option<&EmbeddingConfig>,
     limit: usize,
+    scope: Option<&str>,
 ) -> AppResult<Retrieval> {
-    retrieve::retrieve(store, question, config, limit).await
+    retrieve::retrieve(store, question, config, limit, scope).await
 }
 
 /// `InvalidInput` for a blank question or no passages.

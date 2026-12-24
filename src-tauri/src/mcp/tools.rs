@@ -318,7 +318,7 @@ fn run_search_meetings(store: &Store, args: &JsonObject, allow_local: bool) -> C
         Err(msg) => return tool_error(msg),
     };
 
-    let hits = match store.search_scoped(query, limit, allow_local) {
+    let hits = match store.search_scoped(query, limit, allow_local, None) {
         Ok(hits) => hits,
         Err(err) => return tool_error(err.to_string()),
     };

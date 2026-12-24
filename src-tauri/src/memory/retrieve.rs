@@ -6,7 +6,7 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 
 use crate::contracts::{AppResult, EmbeddingRequest, MemoryCitation, RRF_K, RetrievalMode};
-use crate::storage::Store;
+use crate::storage::{Store, spaces::SpacePath};
 
 use super::embed::normalize_in_place;
 use super::{ChunkSource, EmbeddingConfig, Passage, Retrieval, StoredPassageRow, VectorHeapItem};
@@ -173,6 +173,7 @@ async fn try_vector_search(
     store: &Store,
     question: &str,
     config: Option<&EmbeddingConfig>,
+    scope: Option<&SpacePath>,
 ) -> Option<Vec<i64>> {
     let config = config?;
     let model = config.model.trim();
@@ -180,8 +181,8 @@ async fn try_vector_search(
         return None;
     }
 
-    // Avoid calling the provider when nothing is embedded for this model yet.
-    if !store.has_embeddings_for_model(model).ok()? {
+    // Avoid calling the provider when nothing in scope is embedded for this model yet.
+    if !store.has_embeddings_for_model(model, scope).ok()? {
         return None;
     }
 
@@ -214,7 +215,13 @@ async fn try_vector_search(
     }
 
     let (rowids, saw_matching_dim) = store
-        .rank_chunk_vectors(model, &query_vec, TOP_K_PER_SIGNAL, MIN_COSINE_SIMILARITY)
+        .rank_chunk_vectors(
+            model,
+            &query_vec,
+            TOP_K_PER_SIGNAL,
+            MIN_COSINE_SIMILARITY,
+            scope,
+        )
         .ok()?;
     if !saw_matching_dim {
         eprintln!("memory: embedding dimension mismatch; falling back to keyword search");
@@ -229,7 +236,10 @@ pub(super) async fn retrieve(
     question: &str,
     config: Option<&EmbeddingConfig>,
     limit: usize,
+    scope: Option<&str>,
 ) -> AppResult<Retrieval> {
+    let scope = scope.map(SpacePath::parse).transpose()?;
+    let scope = scope.as_ref();
     if limit == 0 || question.trim().is_empty() {
         return Ok(Retrieval {
             passages: Vec::new(),
@@ -238,11 +248,11 @@ pub(super) async fn retrieve(
     }
 
     let keyword_ids = match build_memory_fts_query(question) {
-        Some(fts_query) => store.search_chunk_keywords(&fts_query, TOP_K_PER_SIGNAL)?,
+        Some(fts_query) => store.search_chunk_keywords(&fts_query, TOP_K_PER_SIGNAL, scope)?,
         None => Vec::new(),
     };
 
-    let (vector_ids, mode) = match try_vector_search(store, question, config).await {
+    let (vector_ids, mode) = match try_vector_search(store, question, config, scope).await {
         Some(ids) => (ids, RetrievalMode::Hybrid),
         None => (Vec::new(), RetrievalMode::KeywordOnly),
     };

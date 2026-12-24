@@ -1117,14 +1117,14 @@ fn scoped_search_leaves_out_local_only_meetings() {
         ids
     };
     assert_eq!(
-        ids(env.store.search_scoped("zebra", 20, false).unwrap()),
+        ids(env.store.search_scoped("zebra", 20, false, None).unwrap()),
         vec![cloud.id.clone()]
     );
     let mut both = vec![cloud.id.clone(), local.id.clone()];
     both.sort();
     assert_eq!(ids(env.store.search("zebra", 20).unwrap()), both);
     assert_eq!(
-        ids(env.store.search_scoped("zebra", 20, true).unwrap()),
+        ids(env.store.search_scoped("zebra", 20, true, None).unwrap()),
         both
     );
 }
