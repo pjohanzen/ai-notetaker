@@ -25,6 +25,7 @@ import {
 import { useAgendaStore } from "./agendaStore";
 import { useCopilotStore } from "./copilotStore";
 import { useDetectStore } from "./detectStore";
+import { useInboxStore } from "./inboxStore";
 import { useMemoryStore } from "./memoryStore";
 import { useModelStore } from "./modelStore";
 import { usePlayerStore } from "./playerStore";
@@ -128,6 +129,8 @@ interface AppStoreState {
   importAudio: (path: string) => Promise<void>;
   handleImportProgress: (progress: ImportProgress) => Promise<void>;
   applyMovedMeeting: (meeting: Meeting) => void;
+  /** The Audio Inbox made a meeting: listed, never opened. */
+  addMeeting: (meeting: Meeting) => void;
   handleMeetingInsights: (payload: MeetingInsights) => Promise<void>;
 
   loadKnownSpeakers: () => Promise<void>;
@@ -184,6 +187,11 @@ let knownSpeakersSeq = 0;
 let outsideRawSeq = 0;
 let outsideEnhancedSeq = 0;
 let echoSeq = 0;
+/**
+ * Imports started in this window. Only their failures are this window's to report: the Audio
+ * Inbox reports its own, once, in its own line.
+ */
+const windowImports = new Set<string>();
 /** Rust asks once per token, and waits only a moment for the one answer. */
 const answeredQuitTokens = new Set<number>();
 
@@ -411,6 +419,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     // Load secondary Phase 2 data without blocking startup or vault setup.
     void useSpacesStore.getState().load();
+    void useInboxStore.getState().load();
     void useModelStore.getState().loadModels();
     void useMemoryStore.getState().loadStatus();
     void useMemoryStore.getState().loadOpenCommitments();
@@ -1043,6 +1052,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ noticeError: null });
     try {
       const meeting = await api.importAudio(path, useSpacesStore.getState().filter);
+      windowImports.add(meeting.id);
       set((state) => ({
         meetings: upsertMeeting(state.meetings, meeting),
         importProgress: {
@@ -1068,8 +1078,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       },
     }));
 
+    const fromWindow = windowImports.has(progress.meeting_id);
+    if (progress.stage === "done" || progress.stage === "failed") {
+      windowImports.delete(progress.meeting_id);
+    }
     if (progress.stage === "done") {
-      set({ liveAnnouncement: "Audio import finished" });
+      if (fromWindow) set({ liveAnnouncement: "Audio import finished" });
       await get().refreshMeetings();
       if (get().activeMeetingId === progress.meeting_id) {
         try {
@@ -1086,7 +1100,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           // Keep current state; refreshMeetings already reported any storage error.
         }
       }
-    } else if (progress.stage === "failed") {
+    } else if (progress.stage === "failed" && fromWindow) {
       set({
         noticeError: progress.message || "Audio import failed. Check the file format and try again.",
         liveAnnouncement: "Audio import failed",
@@ -1099,6 +1113,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       meetings: upsertMeeting(state.meetings, meeting),
       activeMeeting: state.activeMeetingId === meeting.id ? meeting : state.activeMeeting,
     }));
+  },
+
+  addMeeting: (meeting) => {
+    set((state) => ({ meetings: upsertMeeting(state.meetings, meeting) }));
   },
 
   handleMeetingInsights: async (payload) => {
@@ -1419,6 +1437,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     outsideRawSeq = 0;
     outsideEnhancedSeq = 0;
     echoSeq = 0;
+    windowImports.clear();
     answeredQuitTokens.clear();
     useRecordingStore.getState().reset();
     useTranscriptStore.getState().clear();
@@ -1430,6 +1449,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     useWorkflowStore.getState().resetForTests();
     useCopilotStore.getState().resetForTests();
     useSpacesStore.getState().resetForTests();
+    useInboxStore.getState().resetForTests();
     set({
       bootstrapped: false,
       loadingMeetings: false,

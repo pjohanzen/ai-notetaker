@@ -7,6 +7,7 @@ import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useCopilotStore } from "../stores/copilotStore";
 import { useDetectStore } from "../stores/detectStore";
+import { useInboxStore } from "../stores/inboxStore";
 import { useModelStore } from "../stores/modelStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import { useSpacesStore } from "../stores/spacesStore";
@@ -163,6 +164,20 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
     attach(
       on("recording-changed-outside", (payload) => {
         void useAppStore.getState().handleOutsideRecording(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("inbox-status", (payload) => {
+        useInboxStore.getState().applyStatus(payload);
+      }),
+      lifecycle,
+    );
+
+    attach(
+      on("meeting-added", (payload) => {
+        useAppStore.getState().addMeeting(payload);
       }),
       lifecycle,
     );
