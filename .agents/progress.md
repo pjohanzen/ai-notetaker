@@ -10,13 +10,30 @@
   - Vitest tests: `255`
 - **Outcome:** Baseline confirmed; follow-up findings prioritized in `.agents/roadmap.md`.
 
-## Cycle 1 — Hardening, UI Polish & Documentation (In Progress)
+## Cycle 1 — Hardening, UI Polish & Documentation (VERIFIED & COMPLETE at `1eddddb`)
 
 | Worker | Scope | Files | Status |
 |---|---|---|---|
-| Worker A (Backend Hardening & Governance Docs) | Harden `quit.rs` cancelled-logout durability (`JUST_FLUSHED` / `exit(0)`) with unit test; create roadmap/progress docs; ship-ready `README.md` | `.agents/roadmap.md`, `.agents/progress.md`, `README.md`, `src-tauri/src/quit.rs` | In progress |
-| Worker B (Frontend Fixes & Compact-Viewport Polish) | Remove `g2` duplicate-key warning; clean `text/plain` clipboard citations; pin `Dialog` header with scrollable body; WAI-ARIA `Home`/`End` navigation on `SettingsDialog` tablist | Frontend-owned files | In progress |
+| Worker A (Backend Hardening & Governance Docs) | Harden `quit.rs` cancelled-logout durability (`JUST_FLUSHED` / `exit(0)`) with unit test; create roadmap/progress docs; ship-ready `README.md` | `.agents/roadmap.md`, `.agents/progress.md`, `README.md`, `src-tauri/src/quit.rs` | Verified (merged in `1eddddb`) |
+| Worker B (Frontend Fixes & Compact-Viewport Polish) | Remove `g2` duplicate-key warning; clean `text/plain` clipboard citations; pin `Dialog` header with scrollable body; WAI-ARIA `Home`/`End` navigation on `SettingsDialog` tablist | Frontend-owned files | Verified (merged in `1eddddb`) |
+| Worker C (QA / Verification Gate) | Independent re-run of full gate on `1eddddb` | (verification only) | PASS |
 
-- **Next gates:** Lead review of Worker A and Worker B changes, then Worker C QA Gate.
-- **Pending:** P1 `export/` / `webhooks/` / `recipes/` audit, P2 sticky footers and `AppShell`
-  tablists, P3 further Dialog/quit edge-case tests (Cycle 2).
+### QA Gate Results — `1eddddb` (Cycle 1 Verified)
+
+- `cargo fmt --check`: pass (exit 0).
+- `cargo clippy --all-targets -- -D warnings`: pass (exit 0, no warnings).
+- `cargo test --lib`: **565 passed; 0 failed; 7 ignored** (exit 0).
+- `npm run typecheck`: pass (exit 0, `tsc --noEmit` 0 errors).
+- `npx vitest run --maxWorkers=2`: **30 files passed, 256 tests passed, 0 failed**; **0** React duplicate-key warnings in output.
+- `npm run build`: entry `dist/assets/index-BCB6yVdF.js` = `362.20 kB` raw / **`104.69 kB` gzip** (below 115 kB gate); entry chunk contains **no** `DOMPurify` and **no** `marked` lexer (`marked`/`lexer`/`DOMPurify` live in the lazy `citations-*.js` chunk; the single `marked` hit in the entry is the aria-live string `"… marked at …"`).
+- Security/bloat greps: `src-tauri/Cargo.toml` has zero `features = ["full"]` (only comment line 16) and zero `bundled` SQLite (only comment line 26); no real secrets in `src/` or `src-tauri/src/` (only test fixture strings `sk-ant-test-key` / `sk-ant-test` inside `llm/client.rs` `mod tests`); zero `shadow-`, `gradient`, `uppercase` in `Dialog.tsx`, `SettingsDialog.tsx`, `EnhancedNotes.tsx`.
+- Regression audit: `quit.rs` `JUST_FLUSHED = 1s` + `a_cancelled_logout_followed_by_later_exit_flushes_again` test present; `SettingsDialog` uses stable `useCallback` `handleClose` and `Home`/`End`/arrow tab handling; `Dialog` header pinned with scrollable body; `EnhancedNotes` `fragmentToPlainText` strips citations and emits clean `text/plain`.
+
+### Cycle 2 Next Items
+
+- P1: Audit and harden `export/`, `webhooks/`, and `recipes/` error paths and edge cases.
+- P2: Make `useFocusTrap.ts` hold `onClose` in a ref so inline closures (e.g. `SpacesDialog` `onClose={() => setSpacesDialogOpen(false)}`) do not re-fire the trap effect and restore/steal focus on every render; migrate remaining dialogs to stable callbacks.
+- P2: Preserve `<pre>` code-block whitespace/indentation in `EnhancedNotes` `fragmentToPlainText` (current `replace(/[ \t]+/g, " ").trim()` collapses runs of spaces/tabs and strips indentation).
+- P2: Add `Home`/`End` keyboard navigation to `AppShell` main and rail tablists (currently ArrowLeft/ArrowRight only).
+- P2: Sticky `Save settings`/`Cancel` footer in `SettingsDialog` and sticky action bar in `SpacesDialog` so actions stay reachable on compact `820×700` viewports with the scrollable `Dialog` body.
+- P3: Remaining `Dialog` scroll/focus behavior unit tests.
