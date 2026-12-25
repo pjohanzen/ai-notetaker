@@ -249,7 +249,68 @@ private func installSpeechAsset(for requested: Locale) async -> Result<Void, Spe
 }
 
 @available(macOS 26.0, *)
+private struct BackpressuredAnalyzerInputSequence: AsyncSequence, Sendable {
+    typealias Element = AnalyzerInput
+    let stream: AsyncStream<AnalyzerInput>
+    let onConsume: @Sendable () -> Void
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var iterator: AsyncStream<AnalyzerInput>.AsyncIterator
+        let onConsume: @Sendable () -> Void
+
+        mutating func next() async -> AnalyzerInput? {
+            guard let element = await iterator.next() else {
+                return nil
+            }
+            onConsume()
+            return element
+        }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(iterator: stream.makeAsyncIterator(), onConsume: onConsume)
+    }
+}
+
+@available(macOS 26.0, *)
+private enum SpeechStreamRegistry {
+    private static let lock = NSLock()
+    private static var sessions: [UInt: SpeechStreamSession] = [:]
+    private static var nextID: UInt = 1
+
+    static func insert(_ session: SpeechStreamSession) -> UInt {
+        lock.lock()
+        defer { lock.unlock() }
+        var id = nextID
+        while id == 0 || sessions[id] != nil {
+            id &+= 1
+        }
+        nextID = id &+ 1
+        sessions[id] = session
+        return id
+    }
+
+    static func session(for handle: UnsafeMutableRawPointer) -> SpeechStreamSession? {
+        let id = UInt(bitPattern: UnsafeRawPointer(handle))
+        lock.lock()
+        defer { lock.unlock() }
+        return sessions[id]
+    }
+
+    static func remove(_ handle: UnsafeMutableRawPointer) -> SpeechStreamSession? {
+        let id = UInt(bitPattern: UnsafeRawPointer(handle))
+        lock.lock()
+        defer { lock.unlock() }
+        return sessions.removeValue(forKey: id)
+    }
+}
+
+@available(macOS 26.0, *)
 private final class SpeechStreamSession: @unchecked Sendable {
+    /// Around ten seconds of 100 ms push buffers, enough to decouple disk reads from analysis
+    /// without letting the analyzer input stream grow with the recording.
+    private static let maximumPendingBuffers = 100
+
     private let analyzer: SpeechAnalyzer
     private let transcriber: SpeechTranscriber
     private let continuation: AsyncStream<AnalyzerInput>.Continuation
@@ -259,11 +320,12 @@ private final class SpeechStreamSession: @unchecked Sendable {
     private let callbackContext: UnsafeMutableRawPointer?
     private let onResult: SpeechResultCallback
 
-    private let lock = NSLock()
+    private let lock = NSCondition()
     private var resultsTask: Task<Void, Never>?
     private var stopped = false
     private var finishing = false
     private var finished = false
+    private var pendingBuffers = 0
     private var asyncError: String?
 
     init(
@@ -304,13 +366,41 @@ private final class SpeechStreamSession: @unchecked Sendable {
             task.cancel()
             throw SpeechBridgeError("Apple Speech stream was cancelled.")
         }
+        let inputSequence = BackpressuredAnalyzerInputSequence(
+            stream: inputStream,
+            onConsume: { [weak self] in
+                self?.releasePendingBuffer()
+            }
+        )
         do {
-            try await analyzer.start(inputSequence: inputStream)
+            try await analyzer.start(inputSequence: inputSequence)
         } catch {
             task.cancel()
             throw SpeechBridgeError(
                 "Could not start Apple Speech analysis: \(error.localizedDescription)"
             )
+        }
+    }
+
+    private func releasePendingBuffer() {
+        lock.lock()
+        pendingBuffers = max(0, pendingBuffers - 1)
+        lock.broadcast()
+        lock.unlock()
+    }
+
+    private func reservePendingBuffer() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        while true {
+            if stopped || finishing || finished {
+                throw SpeechBridgeError("Apple Speech is no longer accepting audio.")
+            }
+            if pendingBuffers < Self.maximumPendingBuffers {
+                pendingBuffers += 1
+                return
+            }
+            lock.wait()
         }
     }
 
@@ -376,8 +466,22 @@ private final class SpeechStreamSession: @unchecked Sendable {
             throw SpeechBridgeError("Could not convert audio for Apple Speech.")
         }
 
+        try reservePendingBuffer()
+        var queued = false
+        defer {
+            if !queued {
+                releasePendingBuffer()
+            }
+        }
         let yieldResult = continuation.yield(AnalyzerInput(buffer: outputBuffer))
-        if case .terminated = yieldResult {
+        switch yieldResult {
+        case .enqueued:
+            queued = true
+        case .dropped:
+            throw SpeechBridgeError("Apple Speech dropped an audio buffer.")
+        case .terminated:
+            throw SpeechBridgeError("Apple Speech input stream ended unexpectedly.")
+        @unknown default:
             throw SpeechBridgeError("Apple Speech input stream ended unexpectedly.")
         }
     }
@@ -388,6 +492,7 @@ private final class SpeechStreamSession: @unchecked Sendable {
                 return (true, nil)
             }
             finishing = true
+            lock.broadcast()
             return (false, resultsTask)
         }
         guard !state.alreadyEnded else {
@@ -424,14 +529,17 @@ private final class SpeechStreamSession: @unchecked Sendable {
     }
 
     func cancel() {
-        let state: (wasStopped: Bool, task: Task<Void, Never>?, wasFinished: Bool) = locked {
+        let state: (wasStopped: Bool, task: Task<Void, Never>?, wasFinished: Bool, wasFinishing: Bool)
+            = locked {
             if stopped {
-                return (true, nil, finished)
+                lock.broadcast()
+                return (true, nil, finished, finishing)
             }
             stopped = true
+            lock.broadcast()
             let task = resultsTask
             resultsTask = nil
-            return (false, task, finished)
+            return (false, task, finished, finishing)
         }
         if state.wasStopped {
             return
@@ -439,7 +547,7 @@ private final class SpeechStreamSession: @unchecked Sendable {
 
         continuation.finish()
         state.task?.cancel()
-        if state.wasFinished {
+        if state.wasFinished || state.wasFinishing {
             return
         }
         Task { [self] in
@@ -735,7 +843,8 @@ public func aiNotetakerSpeechAnalyzerStreamStart(
         }
         switch outcome {
         case .success(let session):
-            return Unmanaged.passRetained(session).toOpaque()
+            let id = SpeechStreamRegistry.insert(session)
+            return UnsafeMutableRawPointer(bitPattern: id)
         case .failure(let error):
             writeCString(error.message, to: errorBuffer, capacity: errorBufferLength)
             return nil
@@ -779,7 +888,14 @@ public func aiNotetakerSpeechAnalyzerStreamPush(
         guard let samples, sampleCount > 0 else {
             return 0
         }
-        let session = Unmanaged<SpeechStreamSession>.fromOpaque(handle).takeUnretainedValue()
+        guard let session = SpeechStreamRegistry.session(for: handle) else {
+            writeCString(
+                "Apple Speech session is no longer available.",
+                to: errorBuffer,
+                capacity: errorBufferLength
+            )
+            return 1
+        }
         do {
             try session.push(samples: samples, count: Int(sampleCount))
             return 0
@@ -821,7 +937,14 @@ public func aiNotetakerSpeechAnalyzerStreamFinish(
             )
             return 1
         }
-        let session = Unmanaged<SpeechStreamSession>.fromOpaque(handle).takeUnretainedValue()
+        guard let session = SpeechStreamRegistry.session(for: handle) else {
+            writeCString(
+                "Apple Speech session is no longer available.",
+                to: errorBuffer,
+                capacity: errorBufferLength
+            )
+            return 1
+        }
         guard let outcome = runBlockingAsync({ () -> Result<Void, SpeechBridgeError> in
             do {
                 try await session.finish()
@@ -871,8 +994,9 @@ public func aiNotetakerSpeechAnalyzerStreamCancel(_ handle: UnsafeMutableRawPoin
     }
     #if canImport(Speech)
     if #available(macOS 26.0, *) {
-        let session = Unmanaged<SpeechStreamSession>.fromOpaque(handle).takeRetainedValue()
-        session.cancel()
+        if let session = SpeechStreamRegistry.remove(handle) {
+            session.cancel()
+        }
     }
     #endif
 }

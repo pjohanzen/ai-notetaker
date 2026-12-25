@@ -307,13 +307,45 @@ extern "C" fn collect_speech_result(
     });
 }
 
+/// Owns one opaque Swift session token so cancellation may be requested from another thread.
+/// Swift keeps the session alive for calls already in progress while removing the token.
+struct SessionHandle {
+    raw: Mutex<usize>,
+}
+
+impl SessionHandle {
+    fn new(handle: *mut c_void) -> Self {
+        Self {
+            raw: Mutex::new(handle as usize),
+        }
+    }
+
+    fn current(&self) -> Option<*mut c_void> {
+        let raw = *self.raw.lock().unwrap_or_else(|error| error.into_inner());
+        (raw != 0).then_some(raw as *mut c_void)
+    }
+
+    fn cancel(&self) {
+        let raw = {
+            let mut slot = self.raw.lock().unwrap_or_else(|error| error.into_inner());
+            std::mem::replace(&mut *slot, 0)
+        };
+        if raw != 0 {
+            // SAFETY: The token came from `stream_start` and is cancelled exactly once here.
+            unsafe {
+                ai_notetaker_speech_analyzer_stream_cancel(raw as *mut c_void);
+            }
+        }
+    }
+}
+
 struct SwiftSpeechSession {
-    handle: *mut c_void,
+    handle: Arc<SessionHandle>,
     context: Arc<SpeechCallbackContext>,
 }
 
-// SAFETY: The Swift session locks its shared state; Rust calls push/finish serially from the
-// owning task and `Drop` cancels the handle before the callback context can go away.
+// SAFETY: Swift serializes calls on the session and keeps an in-flight call alive if another
+// thread cancels its token; the callback context is shared through `Arc`.
 unsafe impl Send for SwiftSpeechSession {}
 
 impl SwiftSpeechSession {
@@ -355,21 +387,30 @@ impl SwiftSpeechSession {
             let message = error_message(&error_buffer, "Could not start Apple Speech on this Mac.");
             return Err(AppError::LocalModel(message));
         }
-        Ok(Self { handle, context })
+        Ok(Self {
+            handle: Arc::new(SessionHandle::new(handle)),
+            context,
+        })
     }
 
     fn push(&mut self, samples: &[i16]) -> AppResult<()> {
         if samples.is_empty() {
             return Ok(());
         }
+        let Some(handle) = self.handle.current() else {
+            return Err(AppError::LocalModel(
+                "Apple Speech session was cancelled.".into(),
+            ));
+        };
         let count = i32::try_from(samples.len()).map_err(|_| {
             AppError::LocalModel("The audio chunk is too large for Apple Speech.".into())
         })?;
         let mut error_buffer = [0 as c_char; ERROR_BUFFER_LEN];
-        // SAFETY: `handle` is owned and live until `Drop`, and `samples` is valid for the call.
+        // SAFETY: The token was produced by `stream_start`; Swift keeps the session alive for
+        // this call even if cancellation removes the token concurrently.
         let status = unsafe {
             ai_notetaker_speech_analyzer_stream_push(
-                self.handle,
+                handle,
                 samples.as_ptr(),
                 count,
                 error_buffer.as_mut_ptr(),
@@ -387,11 +428,16 @@ impl SwiftSpeechSession {
     }
 
     fn finish(self) -> AppResult<()> {
+        let Some(handle) = self.handle.current() else {
+            return Err(AppError::LocalModel(
+                "Apple Speech session was cancelled.".into(),
+            ));
+        };
         let mut error_buffer = [0 as c_char; ERROR_BUFFER_LEN];
-        // SAFETY: `handle` is owned and live until this function returns; `Drop` cancels it.
+        // SAFETY: The token is live; Swift keeps the session alive during the call.
         let status = unsafe {
             ai_notetaker_speech_analyzer_stream_finish(
-                self.handle,
+                handle,
                 error_buffer.as_mut_ptr(),
                 error_buffer.len() as i32,
             )
@@ -409,16 +455,33 @@ impl SwiftSpeechSession {
 
 impl Drop for SwiftSpeechSession {
     fn drop(&mut self) {
-        if !self.handle.is_null() {
-            // SAFETY: The handle came from `stream_start` and is cancelled exactly once here.
-            // `self.context` is still alive during `Drop`, and Swift's cancel synchronizes
-            // with in-flight callbacks before returning.
-            unsafe {
-                ai_notetaker_speech_analyzer_stream_cancel(self.handle);
-            }
-            self.handle = std::ptr::null_mut();
-        }
+        self.handle.cancel();
         let _ = &self.context;
+    }
+}
+
+/// Cancels the shared session if the awaiting future is dropped before its blocking task ends.
+struct CancelOnDrop {
+    handle: Option<Arc<SessionHandle>>,
+}
+
+impl CancelOnDrop {
+    fn new(handle: Arc<SessionHandle>) -> Self {
+        Self {
+            handle: Some(handle),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.handle = None;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.cancel();
+        }
     }
 }
 
@@ -753,16 +816,22 @@ async fn transcribe_file(request: SttBatchRequest) -> AppResult<Vec<SegmentDraft
     }
 }
 
+type SharedClock = Arc<Mutex<StreamClock>>;
+
+fn lock_clock(clock: &SharedClock) -> std::sync::MutexGuard<'_, StreamClock> {
+    clock.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 fn push_window(
     session: &mut SwiftSpeechSession,
-    clock: &mut StreamClock,
+    clock: &SharedClock,
     start_ms: i64,
     samples: &[i16],
 ) -> AppResult<()> {
     for (index, chunk) in samples.chunks(PUSH_FRAME_SAMPLES).enumerate() {
         let offset_ms = i64::try_from(index.saturating_mul(PUSH_FRAME_SAMPLES) / SAMPLES_PER_MS)
             .unwrap_or(i64::MAX);
-        clock.record_frame(start_ms.saturating_add(offset_ms), chunk.len());
+        lock_clock(clock).record_frame(start_ms.saturating_add(offset_ms), chunk.len());
         session.push(chunk)?;
     }
     Ok(())
@@ -771,15 +840,21 @@ fn push_window(
 fn collect_final_segments(
     bridge_rx: &mut mpsc::Receiver<RawSpeechResult>,
     context: &SpeechCallbackContext,
-    clock: &StreamClock,
+    clock: &SharedClock,
     track: Track,
     segments: &mut Vec<SegmentDraft>,
 ) {
+    let mut results = Vec::new();
     while let Ok(raw) = bridge_rx.try_recv() {
-        push_final_segment(raw, clock, track, segments);
+        results.push(raw);
     }
-    for raw in context.take_overflow() {
-        push_final_segment(raw, clock, track, segments);
+    results.extend(context.take_overflow());
+    if results.is_empty() {
+        return;
+    }
+    let clock = lock_clock(clock);
+    for raw in results {
+        push_final_segment(raw, &clock, track, segments);
     }
 }
 
@@ -797,38 +872,127 @@ fn push_final_segment(
     }
 }
 
+struct BatchState {
+    session: SwiftSpeechSession,
+    clock: SharedClock,
+}
+
+fn push_batch_window(state: &mut BatchState, start_ms: i64, samples: &[i16]) -> AppResult<()> {
+    push_window(&mut state.session, &state.clock, start_ms, samples)
+}
+
+async fn read_first_window<F>(
+    mut windows: WindowReader<F>,
+) -> AppResult<(WindowReader<F>, Option<(i64, Vec<i16>)>)>
+where
+    F: FnMut(i64, i64) -> AppResult<Vec<i16>> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let first = windows.next_window()?;
+        Ok((windows, first))
+    })
+    .await
+    .map_err(|error| AppError::LocalModel(format!("Apple Speech audio task stopped: {error}")))?
+}
+
+/// Reads and pushes one window per blocking task so a backpressured Swift push never blocks a
+/// tokio worker. Dropping the future cancels the shared session, which wakes a blocked push.
+async fn pump_windows_blocking<F, S, P, D>(
+    mut windows: WindowReader<F>,
+    mut state: S,
+    mut initial: Option<(i64, Vec<i16>)>,
+    push: P,
+    cancel_handle: Option<Arc<SessionHandle>>,
+    mut after_step: D,
+) -> AppResult<(WindowReader<F>, S)>
+where
+    F: FnMut(i64, i64) -> AppResult<Vec<i16>> + Send + 'static,
+    S: Send + 'static,
+    P: Fn(&mut S, i64, &[i16]) -> AppResult<()> + Send + Sync + 'static,
+    D: FnMut(&S),
+{
+    let push = Arc::new(push);
+    loop {
+        let step_windows = windows;
+        let step_state = state;
+        let step_push = Arc::clone(&push);
+        let step_initial = initial.take();
+        let mut guard = cancel_handle
+            .as_ref()
+            .map(|handle| CancelOnDrop::new(Arc::clone(handle)));
+        let joined = {
+            let task =
+                tokio::task::spawn_blocking(move || -> AppResult<(WindowReader<F>, S, bool)> {
+                    let mut windows = step_windows;
+                    let mut state = step_state;
+                    let window = match step_initial {
+                        Some(window) => Some(window),
+                        None => windows.next_window()?,
+                    };
+                    let Some((start_ms, samples)) = window else {
+                        return Ok((windows, state, false));
+                    };
+                    step_push(&mut state, start_ms, &samples)?;
+                    Ok((windows, state, true))
+                });
+            task.await
+        };
+        if let Some(guard) = guard.as_mut() {
+            guard.disarm();
+        }
+        let joined = joined.map_err(|error| {
+            AppError::LocalModel(format!("Apple Speech audio task stopped: {error}"))
+        })?;
+        let (next_windows, next_state, pushed) = joined?;
+        windows = next_windows;
+        state = next_state;
+        after_step(&state);
+        if !pushed {
+            return Ok((windows, state));
+        }
+    }
+}
+
 /// Streams bounded windows of PCM into one Apple Speech session and returns the final segments.
-/// Dropping this future drops the session, which cancels it, and stops reading the recording.
+/// Dropping this future cancels the shared session and wakes any blocked push.
 async fn transcribe_windows<F>(
     track: Track,
     hints: SttHints,
-    mut windows: WindowReader<F>,
+    windows: WindowReader<F>,
 ) -> AppResult<Vec<SegmentDraft>>
 where
-    F: FnMut(i64, i64) -> AppResult<Vec<i16>>,
+    F: FnMut(i64, i64) -> AppResult<Vec<i16>> + Send + 'static,
 {
-    let mut next_window = windows.next_window()?;
-    if next_window.is_none() {
+    let (windows, first) = read_first_window(windows).await?;
+    let Some(first) = first else {
         return Ok(Vec::new());
-    }
+    };
 
     let terms = prepare_context_terms(&hints.terms);
     let (bridge_tx, mut bridge_rx) = mpsc::channel::<RawSpeechResult>(STT_EVENT_CHANNEL_CAPACITY);
     let context = Arc::new(SpeechCallbackContext::new(bridge_tx));
-    let mut session =
+    let session =
         SwiftSpeechSession::start(hints.language.as_deref(), &terms, Arc::clone(&context))?;
-    let mut clock = StreamClock::default();
+    let cancel_handle = Arc::clone(&session.handle);
+    let state = BatchState {
+        session,
+        clock: Arc::new(Mutex::new(StreamClock::default())),
+    };
     let mut segments = Vec::new();
+    let (_, state) = pump_windows_blocking(
+        windows,
+        state,
+        Some(first),
+        push_batch_window,
+        Some(cancel_handle),
+        |state| {
+            collect_final_segments(&mut bridge_rx, &context, &state.clock, track, &mut segments);
+        },
+    )
+    .await?;
 
-    while let Some((start_ms, samples)) = next_window {
-        // Keep cancellation responsive between windows and before pushing a window just read.
-        tokio::task::yield_now().await;
-        push_window(&mut session, &mut clock, start_ms, &samples)?;
-        collect_final_segments(&mut bridge_rx, &context, &clock, track, &mut segments);
-        tokio::task::yield_now().await;
-        next_window = windows.next_window()?;
-    }
-
+    let BatchState { session, clock } = state;
+    let mut finish_guard = CancelOnDrop::new(Arc::clone(&session.handle));
     let mut finish_task = tokio::task::spawn_blocking(move || session.finish());
     let mut bridge_open = true;
     let finish_result = loop {
@@ -836,13 +1000,17 @@ where
         tokio::select! {
             maybe_result = bridge_rx.recv(), if bridge_open => {
                 match maybe_result {
-                    Some(raw) => push_final_segment(raw, &clock, track, &mut segments),
+                    Some(raw) => {
+                        let clock = lock_clock(&clock);
+                        push_final_segment(raw, &clock, track, &mut segments);
+                    }
                     None => bridge_open = false,
                 }
             }
             joined = &mut finish_task => break joined,
         }
     };
+    finish_guard.disarm();
     collect_final_segments(&mut bridge_rx, &context, &clock, track, &mut segments);
 
     match finish_result {
@@ -1362,7 +1530,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let context = Arc::new(SpeechCallbackContext::new(tx));
         let mut session = SwiftSpeechSession {
-            handle: std::ptr::null_mut(),
+            handle: Arc::new(SessionHandle::new(std::ptr::null_mut())),
             context,
         };
         let push_error = session.push(&[0, 1, 2]);
@@ -1521,6 +1689,69 @@ mod tests {
             requests.last().copied(),
             Some((FILE_WINDOW_MS * 4, total_ms - FILE_WINDOW_MS * 4))
         );
+    }
+
+    #[tokio::test]
+    async fn blocking_push_holds_the_read_loop_in_step() {
+        use std::sync::{
+            Condvar,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        use tokio::sync::oneshot;
+
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read_counter = Arc::clone(&reads);
+        let windows = WindowReader::new(5_000, 1_000, move |_start_ms, len_ms| {
+            read_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![7_i16; ms_to_samples(len_ms)])
+        });
+        let pushes = Arc::new(AtomicUsize::new(0));
+        let push_counter = Arc::clone(&pushes);
+        let (started_tx, started_rx) = oneshot::channel();
+        let started = Arc::new(Mutex::new(Some(started_tx)));
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let push_gate = Arc::clone(&gate);
+        let push = move |_state: &mut (), _start_ms: i64, _samples: &[i16]| -> AppResult<()> {
+            let call = push_counter.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                if let Some(tx) = started.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let (lock, ready) = &*push_gate;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = ready.wait(released).unwrap();
+                }
+            }
+            Ok(())
+        };
+
+        let pump = tokio::spawn(pump_windows_blocking(
+            windows,
+            (),
+            None,
+            push,
+            None,
+            |_state: &()| {},
+        ));
+        started_rx.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            1,
+            "the loop must not read another window while push is blocked"
+        );
+        assert_eq!(pushes.load(Ordering::SeqCst), 1);
+
+        {
+            let (lock, ready) = &*gate;
+            *lock.lock().unwrap() = true;
+            ready.notify_all();
+        }
+        let (_, ()) = pump.await.unwrap().unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 5);
+        assert_eq!(pushes.load(Ordering::SeqCst), 5);
     }
 
     #[test]
