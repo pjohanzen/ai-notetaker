@@ -553,6 +553,36 @@ describe("Settings → Health", () => {
     expect(calls("export_redacted_diagnostics")).toHaveLength(3);
   });
 
+  it("scrolls the export confirmation into view when it appears", async () => {
+    const original = Element.prototype.scrollIntoView;
+    const scrolled: Element[] = [];
+    const scrollIntoView = vi.fn(function (this: Element) {
+      scrolled.push(this);
+    });
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      use({
+        get_health_report: () => makeHealthReport(),
+        export_redacted_diagnostics: () => Promise.resolve("diagnostics-2026-12-25.json"),
+      });
+      await openHealthTab();
+      await screen.findByText("App version: 0.1.0");
+      fireEvent.click(screen.getByRole("button", { name: "Export redacted diagnostics" }));
+      const status = await screen.findByText("Saved diagnostics-2026-12-25.json");
+      expect(status.getAttribute("role")).toBe("status");
+      await waitFor(() =>
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" }),
+      );
+      expect(scrolled[scrolled.length - 1]).toBe(status);
+    } finally {
+      if (original === undefined) {
+        delete (Element.prototype as Partial<Element>).scrollIntoView;
+      } else {
+        Element.prototype.scrollIntoView = original;
+      }
+    }
+  });
+
   it("is reachable from the tablist with End and Home", async () => {
     render(<SettingsDialog />);
     const general = screen.getByRole("tab", { name: "General" });
