@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { appleSpeechStatusLabel, localSttEngineLabel } from "../lib/appleSpeech";
 import { formatAppError } from "../lib/errors";
+import { formatMeetingDate } from "../lib/time";
 import { useAppStore } from "../stores/appStore";
 import {
   api,
@@ -137,6 +138,32 @@ function inboxTone(report: HealthReport): Tone {
   }
   if (report.inbox.state === "off") return "unknown";
   return "ok";
+}
+
+function vaultWatcherLabel(state: HealthReport["vault"]["watcher_state"]): string {
+  switch (state) {
+    case "watching":
+      return "Watching for changes";
+    case "missing":
+      return "Folder not found";
+    case "unset":
+      return "Not set";
+  }
+}
+
+function inboxStateLabel(state: HealthReport["inbox"]["state"]): string {
+  switch (state) {
+    case "off":
+      return "Off";
+    case "watching":
+      return "Watching";
+    case "importing":
+      return "Importing";
+    case "waiting":
+      return "Waiting";
+    case "folder_missing":
+      return "Folder not found";
+  }
 }
 
 function mcpTone(report: HealthReport): Tone {
@@ -316,14 +343,18 @@ export function SettingsHealthTab() {
         <legend className="pr-2 text-sm font-medium text-ink">Storage</legend>
         <ul className="space-y-2">
           <HealthRow title="Vault" tone={vaultTone(report)}>
-            <p>Configured: {vault.configured ? "yes" : "no"}</p>
-            <p>Accessible: {vault.accessible ? "yes" : "no"}</p>
-            <p>Watcher: {vault.watcher_state}</p>
+            <p>{vault.configured ? "Vault folder is set." : "Vault folder is not set."}</p>
+            <p>
+              {vault.accessible
+                ? "Vault folder is accessible."
+                : "Vault folder is not accessible."}
+            </p>
+            <p>{vaultWatcherLabel(vault.watcher_state)}</p>
             <p>Path: {vault.redacted_path ?? "Not set"}</p>
           </HealthRow>
           <HealthRow title="Audio Inbox" tone={inboxTone(report)}>
-            <p>Enabled: {inbox.enabled ? "yes" : "no"}</p>
-            <p>State: {inbox.state}</p>
+            <p>{inbox.enabled ? "Audio Inbox is on." : "Audio Inbox is off."}</p>
+            <p>{inboxStateLabel(inbox.state)}</p>
             <p>
               Waiting: {inbox.waiting} · Existing: {inbox.existing}
             </p>
@@ -371,9 +402,8 @@ export function SettingsHealthTab() {
             ) : (
               <ul className="space-y-0.5">
                 {report.installed_models.map((id) => (
-                  <li key={id}>
-                    <span className="text-ink">{MODEL_NAMES[id] ?? id}</span>{" "}
-                    <span>{id}</span>
+                  <li key={id} className="text-ink">
+                    {MODEL_NAMES[id] ?? id}
                   </li>
                 ))}
               </ul>
@@ -395,7 +425,7 @@ export function SettingsHealthTab() {
           <HealthRow title="App and macOS" tone="ok">
             <p>App version: {report.app_version}</p>
             <p>macOS: {report.macos_version}</p>
-            <p>Generated: {report.generated_at}</p>
+            <p>Generated: {formatMeetingDate(report.generated_at)}</p>
           </HealthRow>
         </ul>
       </fieldset>

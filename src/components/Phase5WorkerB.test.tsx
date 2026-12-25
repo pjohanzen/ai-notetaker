@@ -19,6 +19,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: (...args: unknown[]) => openMock(...args) }));
 
+import { formatMeetingDate } from "../lib/time";
 import { useAppStore } from "../stores/appStore";
 import { useModelStore } from "../stores/modelStore";
 import type { AppleSpeechStatus, HealthReport, ModelInfo, Settings } from "../types/ipc";
@@ -415,10 +416,15 @@ describe("Settings → Health", () => {
 
     expect(screen.getByText("Default input: MacBook Microphone")).toBeTruthy();
     expect(screen.getByText("Default output: MacBook Speakers")).toBeTruthy();
-    expect(screen.getByText("Watcher: watching")).toBeTruthy();
+    expect(screen.getByText("Vault folder is set.")).toBeTruthy();
+    expect(screen.getByText("Vault folder is accessible.")).toBeTruthy();
+    expect(screen.getByText("Watching for changes")).toBeTruthy();
     expect(screen.getByText("Path: ~/Notes")).toBeTruthy();
-    expect(screen.getByText("State: waiting")).toBeTruthy();
+    expect(screen.getByText("Audio Inbox is on.")).toBeTruthy();
+    expect(screen.getByText("Waiting")).toBeTruthy();
     expect(screen.getByText("Path: ~/Inbox")).toBeTruthy();
+    expect(screen.queryByText(/Watcher: watching/)).toBeNull();
+    expect(screen.queryByText(/State: waiting/)).toBeNull();
     expect(screen.getByText("Run the app from Applications.")).toBeTruthy();
     expect(screen.getByText("Running from a translocated copy.")).toBeTruthy();
     expect(screen.getByText("Schema version: 5")).toBeTruthy();
@@ -428,19 +434,79 @@ describe("Settings → Health", () => {
     expect(screen.getByText("Language model not installed.")).toBeTruthy();
     expect(screen.getByText("Installed locales: 1")).toBeTruthy();
     expect(screen.getByText("Whisper Small")).toBeTruthy();
-    expect(screen.getByText("whisper_small")).toBeTruthy();
+    expect(screen.queryByText("whisper_small")).toBeNull();
     expect(screen.getByText("Deepgram: set")).toBeTruthy();
     expect(screen.getByText("Anthropic: not set")).toBeTruthy();
     expect(screen.getByText("OpenAI-compatible: set")).toBeTruthy();
     expect(screen.getByText("Embeddings: not set")).toBeTruthy();
     expect(screen.getByText("App version: 0.1.0")).toBeTruthy();
     expect(screen.getByText("macOS: 26.0")).toBeTruthy();
-    expect(screen.getByText("Generated: 2026-12-25T14:30:00Z")).toBeTruthy();
+    expect(
+      screen.getByText(`Generated: ${formatMeetingDate("2026-12-25T14:30:00Z")}`),
+    ).toBeTruthy();
+    expect(screen.queryByText("Generated: 2026-12-25T14:30:00Z")).toBeNull();
     expect(
       screen.getByText(
         "The export leaves out transcripts, notes, titles, names, API keys and home folder paths.",
       ),
     ).toBeTruthy();
+  });
+
+  it("shows vault and inbox states as plain words and falls back for an unparseable date", async () => {
+    use({
+      get_health_report: () =>
+        makeHealthReport({
+          vault: {
+            configured: false,
+            accessible: false,
+            watcher_state: "missing",
+            redacted_path: null,
+          },
+          inbox: {
+            enabled: true,
+            state: "folder_missing",
+            waiting: 0,
+            existing: 0,
+            redacted_path: null,
+          },
+          generated_at: "not-a-date",
+        }),
+    });
+    await openHealthTab();
+    expect(await screen.findByText("Vault folder is not set.")).toBeTruthy();
+    expect(screen.getByText("Vault folder is not accessible.")).toBeTruthy();
+    expect(screen.getAllByText("Folder not found")).toHaveLength(2);
+    expect(screen.getByText("Audio Inbox is on.")).toBeTruthy();
+    expect(screen.queryByText(/folder_missing/)).toBeNull();
+    expect(screen.queryByText(/watcher_state|watching/)).toBeNull();
+    expect(screen.getByText("Generated: not-a-date")).toBeTruthy();
+
+    cleanup();
+    use({
+      get_health_report: () =>
+        makeHealthReport({
+          vault: {
+            configured: true,
+            accessible: true,
+            watcher_state: "unset",
+            redacted_path: "~/Vault",
+          },
+          inbox: {
+            enabled: false,
+            state: "off",
+            waiting: 0,
+            existing: 0,
+            redacted_path: null,
+          },
+        }),
+    });
+    await openHealthTab();
+    expect(await screen.findByText("Vault folder is set.")).toBeTruthy();
+    const vaultRow = screen.getByText("Vault").closest("li")!;
+    expect(within(vaultRow).getByText("Not set")).toBeTruthy();
+    const inboxRow = screen.getByText("Audio Inbox").closest("li")!;
+    expect(within(inboxRow).getByText("Audio Inbox is off.")).toBeTruthy();
+    expect(within(inboxRow).getByText("Off")).toBeTruthy();
   });
 
   it("exports redacted diagnostics: progress, success with announce, cancel, and error", async () => {
