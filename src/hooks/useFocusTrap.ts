@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -26,6 +26,9 @@ export function useFocusTrap(
   active: boolean,
   onClose?: () => void,
 ): void {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!active) return;
     const container = containerRef.current;
@@ -46,10 +49,10 @@ export function useFocusTrap(
       // Only the topmost open dialog handles Escape and Tab.
       if (trapStack[trapStack.length - 1] !== container) return;
 
-      if (event.key === "Escape" && onClose) {
+      if (event.key === "Escape" && onCloseRef.current) {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
 
@@ -90,5 +93,5 @@ export function useFocusTrap(
         previouslyFocused.focus();
       }
     };
-  }, [containerRef, active, onClose]);
+  }, [containerRef, active]);
 }

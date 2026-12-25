@@ -232,8 +232,34 @@ export function SettingsDialog() {
       description="Keys are stored in macOS Keychain and never shown again after saving."
       onClose={handleClose}
       wide
+      footer={
+        <div className="space-y-3">
+          {localError ? (
+            <p className="text-xs text-record" role="alert">
+              {localError}
+            </p>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleClose}
+              className="rounded-control border border-line bg-paper px-3 py-1.5 text-sm text-ink hover:bg-rail"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="settings-form"
+              disabled={saving}
+              className="rounded-control bg-ink px-3.5 py-1.5 text-sm font-medium text-paper hover:opacity-90 disabled:opacity-50"
+            >
+              {saving ? "Saving…" : "Save settings"}
+            </button>
+          </div>
+        </div>
+      }
     >
-      <form onSubmit={(e) => void handleSaveSettings(e)} className="space-y-4">
+      <form id="settings-form" onSubmit={(e) => void handleSaveSettings(e)} className="space-y-4">
         <div
           role="tablist"
           aria-label="Settings sections"
@@ -345,29 +371,6 @@ export function SettingsDialog() {
               />
             )}
           </Suspense>
-        </div>
-
-        {localError ? (
-          <p className="text-xs text-record" role="alert">
-            {localError}
-          </p>
-        ) : null}
-
-        <div className="flex justify-end gap-2 border-t border-line pt-4">
-          <button
-            type="button"
-            onClick={handleClose}
-            className="rounded-control border border-line bg-paper px-3 py-1.5 text-sm text-ink hover:bg-rail"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="rounded-control bg-ink px-3.5 py-1.5 text-sm font-medium text-paper hover:opacity-90 disabled:opacity-50"
-          >
-            {saving ? "Saving…" : "Save settings"}
-          </button>
         </div>
       </form>
     </Dialog>

@@ -7,9 +7,17 @@ interface DialogProps {
   onClose: () => void;
   wide?: boolean;
   children: ReactNode;
+  footer?: ReactNode;
 }
 
-export function Dialog({ title, description, onClose, wide = false, children }: DialogProps) {
+export function Dialog({
+  title,
+  description,
+  onClose,
+  wide = false,
+  children,
+  footer,
+}: DialogProps) {
   const titleId = useId();
   const descId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -55,6 +63,9 @@ export function Dialog({ title, description, onClose, wide = false, children }: 
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        {footer ? (
+          <div className="shrink-0 border-t border-line px-5 py-3">{footer}</div>
+        ) : null}
       </div>
     </div>
   );

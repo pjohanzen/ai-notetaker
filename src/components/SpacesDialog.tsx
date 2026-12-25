@@ -169,6 +169,38 @@ export function SpacesDialog() {
       title="Spaces"
       description="Each Space is a folder in your vault."
       onClose={() => setSpacesDialogOpen(false)}
+      footer={
+        <div className="space-y-2">
+          <form onSubmit={(e) => void handleCreate(e)} className="space-y-1">
+            <label htmlFor="new-space-path" className="block text-xs font-medium text-ink">
+              New Space
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="new-space-path"
+                type="text"
+                value={newPath}
+                onChange={(e) => setNewPath(e.target.value)}
+                placeholder="Clients/Acme"
+                className="min-w-0 flex-1 rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
+              />
+              <button
+                type="submit"
+                disabled={creating || !newPath.trim()}
+                className="shrink-0 rounded-control border border-line bg-paper px-3 py-1 text-xs text-ink hover:bg-rail disabled:opacity-40"
+              >
+                {creating ? "Creating…" : "Create"}
+              </button>
+            </div>
+            <p className="text-xs text-muted">Changes here are saved at once.</p>
+          </form>
+          {error ? (
+            <p className="text-xs text-record" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </div>
+      }
     >
       <div className="space-y-4">
         {spaces.length === 0 ? (
@@ -186,36 +218,6 @@ export function SpacesDialog() {
             ))}
           </ul>
         )}
-
-        <form onSubmit={(e) => void handleCreate(e)} className="space-y-1 border-t border-line pt-4">
-          <label htmlFor="new-space-path" className="block text-xs font-medium text-ink">
-            New Space
-          </label>
-          <div className="flex items-center gap-2">
-            <input
-              id="new-space-path"
-              type="text"
-              value={newPath}
-              onChange={(e) => setNewPath(e.target.value)}
-              placeholder="Clients/Acme"
-              className="min-w-0 flex-1 rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
-            />
-            <button
-              type="submit"
-              disabled={creating || !newPath.trim()}
-              className="shrink-0 rounded-control border border-line bg-paper px-3 py-1 text-xs text-ink hover:bg-rail disabled:opacity-40"
-            >
-              {creating ? "Creating…" : "Create"}
-            </button>
-          </div>
-          <p className="text-xs text-muted">Changes here are saved at once.</p>
-        </form>
-
-        {error ? (
-          <p className="text-xs text-record" role="alert">
-            {error}
-          </p>
-        ) : null}
       </div>
     </Dialog>
   );
