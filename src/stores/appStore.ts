@@ -39,7 +39,13 @@ import { useWorkflowStore } from "./workflowStore";
 
 export type NotesTab = "notes" | "enhanced" | "commitments" | "recipes";
 export type RightRail = "transcript" | "memory" | "copilot" | null;
-export type SettingsTab = "general" | "transcription" | "ai" | "people" | "integrations";
+export type SettingsTab =
+  | "general"
+  | "transcription"
+  | "ai"
+  | "people"
+  | "integrations"
+  | "health";
 export type SaveStatus = "idle" | "saving" | "saved" | "error";
 
 export interface PermissionDialogState {

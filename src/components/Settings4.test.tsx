@@ -207,7 +207,7 @@ describe("Settings → keyboard tabs", () => {
     render(<SettingsDialog />);
     const general = screen.getByRole("tab", { name: "General" });
     const transcription = screen.getByRole("tab", { name: "Transcription" });
-    const integrations = screen.getByRole("tab", { name: "Integrations" });
+    const health = screen.getByRole("tab", { name: "Health" });
 
     expect(general.getAttribute("aria-selected")).toBe("true");
     general.focus();
@@ -217,16 +217,16 @@ describe("Settings → keyboard tabs", () => {
     expect(document.activeElement).toBe(transcription);
 
     fireEvent.keyDown(transcription, { key: "End" });
-    expect(integrations.getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(integrations);
+    expect(health.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(health);
 
-    fireEvent.keyDown(integrations, { key: "Home" });
+    fireEvent.keyDown(health, { key: "Home" });
     expect(general.getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(general);
 
     fireEvent.keyDown(general, { key: "ArrowLeft" });
-    expect(integrations.getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(integrations);
+    expect(health.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(health);
   });
 });
 
