@@ -17,6 +17,8 @@ import type {
   Settings,
   SttLanguage,
   VoiceStrictness,
+  VoiceTypingHotkey,
+  VoiceTypingMode,
 } from "../types/ipc";
 import type { InboxAfterImport } from "./SettingsGeneralTab";
 import { Dialog } from "./Dialog";
@@ -58,6 +60,11 @@ const DEFAULT_SETTINGS: Settings = {
   inbox_local_only: false,
   inbox_after_import: "leave",
   local_stt_engine: "whisper",
+  voice_memo_space: "",
+  voice_typing_enabled: false,
+  voice_typing_hotkey: null,
+  voice_typing_mode: "toggle",
+  voice_typing_engine: null,
 };
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
@@ -120,6 +127,19 @@ export function SettingsDialog() {
   const [localSttEngine, setLocalSttEngine] = useState<LocalSttEngine>(
     initial.local_stt_engine ?? "whisper",
   );
+  const [voiceMemoSpace, setVoiceMemoSpace] = useState(initial.voice_memo_space ?? "");
+  const [voiceTypingEnabled, setVoiceTypingEnabled] = useState(
+    initial.voice_typing_enabled ?? false,
+  );
+  const [voiceTypingHotkey, setVoiceTypingHotkey] = useState<VoiceTypingHotkey | null>(
+    initial.voice_typing_hotkey ?? null,
+  );
+  const [voiceTypingMode, setVoiceTypingMode] = useState<VoiceTypingMode>(
+    initial.voice_typing_mode ?? "toggle",
+  );
+  const [voiceTypingEngine, setVoiceTypingEngine] = useState<LocalSttEngine | null>(
+    initial.voice_typing_engine ?? null,
+  );
   const [appleSpeechAvailability, setAppleSpeechAvailability] =
     useState<AppleSpeechAvailability | null>(null);
   const [saving, setSaving] = useState(false);
@@ -179,6 +199,20 @@ export function SettingsDialog() {
         localSttEngine === "apple_speech" && appleSpeechAvailability === "requires_macos26"
           ? "whisper"
           : localSttEngine;
+      // Older fixtures omit the Phase 6 fields; keep their saved shape only while untouched.
+      const voiceFieldsPresent =
+        initial.voice_memo_space !== undefined ||
+        initial.voice_typing_enabled !== undefined ||
+        initial.voice_typing_hotkey !== undefined ||
+        initial.voice_typing_mode !== undefined ||
+        initial.voice_typing_engine !== undefined;
+      const voiceFieldsChanged =
+        voiceMemoSpace !== "" ||
+        voiceTypingEnabled !== false ||
+        voiceTypingHotkey !== null ||
+        voiceTypingMode !== "toggle" ||
+        voiceTypingEngine !== null;
+      const includeVoiceFields = voiceFieldsPresent || voiceFieldsChanged;
       const ok = await saveSettings({
         ...initial,
         vault_path: vaultPath,
@@ -207,6 +241,15 @@ export function SettingsDialog() {
         inbox_space: inboxSpace,
         inbox_local_only: inboxLocalOnly,
         inbox_after_import: inboxAfterImport,
+        ...(includeVoiceFields
+          ? {
+              voice_memo_space: voiceMemoSpace,
+              voice_typing_enabled: voiceTypingEnabled,
+              voice_typing_hotkey: voiceTypingHotkey,
+              voice_typing_mode: voiceTypingMode,
+              voice_typing_engine: voiceTypingEngine,
+            }
+          : {}),
         ...(engineToSave === "apple_speech" || initial.local_stt_engine !== undefined
           ? { local_stt_engine: engineToSave }
           : {}),
@@ -325,6 +368,11 @@ export function SettingsDialog() {
                 inboxSpace={inboxSpace}
                 inboxLocalOnly={inboxLocalOnly}
                 inboxAfterImport={inboxAfterImport}
+                voiceMemoSpace={voiceMemoSpace}
+                voiceTypingEnabled={voiceTypingEnabled}
+                voiceTypingHotkey={voiceTypingHotkey}
+                voiceTypingMode={voiceTypingMode}
+                voiceTypingEngine={voiceTypingEngine}
                 onPickVault={() => void handlePickVault()}
                 onPickInbox={() => void handlePickInbox()}
                 onDisclosureNoticeChange={setDisclosureNotice}
@@ -332,6 +380,11 @@ export function SettingsDialog() {
                 onInboxSpaceChange={setInboxSpace}
                 onInboxLocalOnlyChange={setInboxLocalOnly}
                 onInboxAfterImportChange={setInboxAfterImport}
+                onVoiceMemoSpaceChange={setVoiceMemoSpace}
+                onVoiceTypingEnabledChange={setVoiceTypingEnabled}
+                onVoiceTypingHotkeyChange={setVoiceTypingHotkey}
+                onVoiceTypingModeChange={setVoiceTypingMode}
+                onVoiceTypingEngineChange={setVoiceTypingEngine}
                 onAudioRetentionChange={setAudioRetention}
                 onCopilotEnabledChange={setCopilotEnabled}
                 onTrayEnabledChange={setTrayEnabled}

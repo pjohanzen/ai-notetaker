@@ -1,16 +1,23 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { formatAppError } from "../lib/errors";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore } from "../stores/appStore";
 import { useInboxStore } from "../stores/inboxStore";
 import { useSpacesStore } from "../stores/spacesStore";
 import {
+  api,
   DISCLOSURE_NOTICE_MAX_CHARS,
   HOTKEY_PRESET_LABELS,
+  VOICE_TYPING_HOTKEY_LABELS,
   type AudioRetention,
   type HotkeyPreset,
   type InboxImport,
   type InboxStatus,
+  type LocalSttEngine,
   type Settings,
+  type VoiceTypingHealth,
+  type VoiceTypingHotkey,
+  type VoiceTypingMode,
 } from "../types/ipc";
 
 export type InboxAfterImport = Settings["inbox_after_import"];
@@ -103,6 +110,21 @@ function InboxLiveState() {
 
 const HOTKEY_OPTIONS = Object.entries(HOTKEY_PRESET_LABELS) as Array<[HotkeyPreset, string]>;
 
+const VOICE_TYPING_HOTKEY_OPTIONS = Object.entries(VOICE_TYPING_HOTKEY_LABELS) as Array<
+  [VoiceTypingHotkey, string]
+>;
+
+const VOICE_TYPING_MODES: Array<{ value: VoiceTypingMode; label: string }> = [
+  { value: "toggle", label: "Toggle" },
+  { value: "hold", label: "Hold to dictate" },
+];
+
+const VOICE_TYPING_ENGINES: Array<{ value: "" | LocalSttEngine; label: string }> = [
+  { value: "", label: "Follow Local-Only engine" },
+  { value: "whisper", label: "Whisper (whisper.cpp)" },
+  { value: "apple_speech", label: "Apple Speech (macOS 26+)" },
+];
+
 const RETENTION_OPTIONS: Array<{ value: AudioRetention; label: string }> = [
   { value: "days_7", label: "7 days" },
   { value: "days_14", label: "14 days" },
@@ -124,6 +146,11 @@ interface SettingsGeneralTabProps {
   inboxSpace: string;
   inboxLocalOnly: boolean;
   inboxAfterImport: InboxAfterImport;
+  voiceMemoSpace: string;
+  voiceTypingEnabled: boolean;
+  voiceTypingHotkey: VoiceTypingHotkey | null;
+  voiceTypingMode: VoiceTypingMode;
+  voiceTypingEngine: LocalSttEngine | null;
   onPickVault: () => void;
   onPickInbox: () => void;
   onDisclosureNoticeChange: (value: string) => void;
@@ -131,6 +158,11 @@ interface SettingsGeneralTabProps {
   onInboxSpaceChange: (value: string) => void;
   onInboxLocalOnlyChange: (value: boolean) => void;
   onInboxAfterImportChange: (value: InboxAfterImport) => void;
+  onVoiceMemoSpaceChange: (value: string) => void;
+  onVoiceTypingEnabledChange: (value: boolean) => void;
+  onVoiceTypingHotkeyChange: (value: VoiceTypingHotkey | null) => void;
+  onVoiceTypingModeChange: (value: VoiceTypingMode) => void;
+  onVoiceTypingEngineChange: (value: LocalSttEngine | null) => void;
   onAudioRetentionChange: (value: AudioRetention) => void;
   onCopilotEnabledChange: (value: boolean) => void;
   onTrayEnabledChange: (value: boolean) => void;
@@ -153,6 +185,11 @@ export function SettingsGeneralTab({
   inboxSpace,
   inboxLocalOnly,
   inboxAfterImport,
+  voiceMemoSpace,
+  voiceTypingEnabled,
+  voiceTypingHotkey,
+  voiceTypingMode,
+  voiceTypingEngine,
   onPickVault,
   onPickInbox,
   onDisclosureNoticeChange,
@@ -160,6 +197,11 @@ export function SettingsGeneralTab({
   onInboxSpaceChange,
   onInboxLocalOnlyChange,
   onInboxAfterImportChange,
+  onVoiceMemoSpaceChange,
+  onVoiceTypingEnabledChange,
+  onVoiceTypingHotkeyChange,
+  onVoiceTypingModeChange,
+  onVoiceTypingEngineChange,
   onAudioRetentionChange,
   onCopilotEnabledChange,
   onTrayEnabledChange,
@@ -170,10 +212,68 @@ export function SettingsGeneralTab({
   const calendarPermission = useAgendaStore((s) => s.permission);
   const requestCalendarAccess = useAgendaStore((s) => s.requestAccess);
   const openPrivacySettings = useAppStore((s) => s.openPrivacySettings);
+  const announce = useAppStore((s) => s.announce);
   const inboxSaved = useAppStore((s) => s.settings?.inbox_enabled === true);
   const spaces = useSpacesStore((s) => s.spaces);
   // A Space that is gone stays on offer, so the saved choice is never changed by looking.
   const spaceKnown = inboxSpace === "" || spaces.some((s) => s.path === inboxSpace);
+  const voiceMemoSpaceKnown =
+    voiceMemoSpace === "" || spaces.some((s) => s.path === voiceMemoSpace);
+
+  const [voiceStatus, setVoiceStatus] = useState<VoiceTypingHealth | null>(null);
+  const [voiceStatusLoading, setVoiceStatusLoading] = useState(false);
+  const [voiceStatusError, setVoiceStatusError] = useState<string | null>(null);
+  const [grantingAccessibility, setGrantingAccessibility] = useState(false);
+
+  // Read-only status check, only after the person opts in. Never prompts.
+  useEffect(() => {
+    if (!voiceTypingEnabled) {
+      setVoiceStatus(null);
+      setVoiceStatusError(null);
+      setVoiceStatusLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setVoiceStatusLoading(true);
+    setVoiceStatusError(null);
+    void Promise.resolve()
+      .then(() => api.voiceTypingStatus())
+      .then((status) => {
+        if (cancelled) return;
+        setVoiceStatus(status ?? null);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setVoiceStatusError(
+          formatAppError(error, "Could not check Accessibility access").message,
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setVoiceStatusLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [voiceTypingEnabled]);
+
+  const handleGrantAccessibility = async () => {
+    if (grantingAccessibility) return;
+    setGrantingAccessibility(true);
+    setVoiceStatusError(null);
+    try {
+      const requested = await api.requestAccessibilityPermission();
+      const refreshed = await api.voiceTypingStatus();
+      if (refreshed) setVoiceStatus(refreshed);
+      const granted = refreshed?.accessibility_granted ?? Boolean(requested);
+      announce(granted ? "Accessibility granted" : "Accessibility not granted yet");
+    } catch (error) {
+      setVoiceStatusError(
+        formatAppError(error, "Could not request Accessibility access").message,
+      );
+    } finally {
+      setGrantingAccessibility(false);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -422,6 +522,168 @@ export function SettingsGeneralTab({
         </div>
         <p className="text-xs text-muted">For Voice Memos and other recordings. Files are never deleted.</p>
         {inboxSaved ? <InboxLiveState /> : null}
+      </fieldset>
+
+      <fieldset className="space-y-2 border-t border-line pt-4">
+        <legend className="pr-2 text-sm font-medium text-ink">Quick Voice Memo</legend>
+        <div className="space-y-1">
+          <label htmlFor="voice-memo-space" className="block text-xs font-medium text-ink">
+            Quick Voice Memo Space
+          </label>
+          <select
+            id="voice-memo-space"
+            value={voiceMemoSpace === "" ? "general" : `space:${voiceMemoSpace}`}
+            onChange={(e) =>
+              onVoiceMemoSpaceChange(
+                e.target.value === "general" ? "" : e.target.value.slice("space:".length),
+              )
+            }
+            className="w-full rounded-control border border-line bg-paper px-2 py-1 text-sm text-ink"
+          >
+            <option value="general">Vault folder</option>
+            {!voiceMemoSpaceKnown ? (
+              <option value={`space:${voiceMemoSpace}`}>{voiceMemoSpace}</option>
+            ) : null}
+            {spaces.map((space) => (
+              <option key={space.path} value={`space:${space.path}`}>
+                {space.path}
+              </option>
+            ))}
+          </select>
+        </div>
+        <p className="text-xs text-muted">
+          Quick Voice Memos capture the microphone only — no System Audio permission needed — and
+          are filed into this Space.
+        </p>
+      </fieldset>
+
+      <fieldset className="space-y-3 border-t border-line pt-4">
+        <legend className="pr-2 text-sm font-medium text-ink">Voice Typing (Local Dictation)</legend>
+        <label className="flex items-center gap-2 text-sm text-ink">
+          <input
+            type="checkbox"
+            checked={voiceTypingEnabled}
+            onChange={(e) => onVoiceTypingEnabledChange(e.target.checked)}
+          />
+          <span>Enable local Voice Typing</span>
+        </label>
+        <p className="text-xs text-muted">
+          Off by default: no background overhead and no Accessibility prompt until you turn it on.
+          Dictation always runs on-device, never in the cloud.
+        </p>
+        {voiceTypingEnabled ? (
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <label
+                htmlFor="voice-typing-hotkey"
+                className="block text-xs font-medium text-ink"
+              >
+                Dictation shortcut
+              </label>
+              <select
+                id="voice-typing-hotkey"
+                value={voiceTypingHotkey ?? ""}
+                onChange={(e) =>
+                  onVoiceTypingHotkeyChange(
+                    e.target.value ? (e.target.value as VoiceTypingHotkey) : null,
+                  )
+                }
+                className="w-full rounded-control border border-line bg-paper px-2 py-1 text-sm text-ink"
+              >
+                <option value="">None</option>
+                {VOICE_TYPING_HOTKEY_OPTIONS.map(([preset, label]) => (
+                  <option key={preset} value={preset}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5" role="radiogroup" aria-label="Trigger mode">
+              <p className="text-xs font-medium text-ink">Trigger mode</p>
+              {VOICE_TYPING_MODES.map((option) => (
+                <label key={option.value} className="flex items-center gap-2 text-sm text-ink">
+                  <input
+                    type="radio"
+                    name="voice_typing_mode"
+                    value={option.value}
+                    checked={voiceTypingMode === option.value}
+                    onChange={() => onVoiceTypingModeChange(option.value)}
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+            </div>
+            <div className="space-y-1">
+              <label
+                htmlFor="voice-typing-engine"
+                className="block text-xs font-medium text-ink"
+              >
+                Local dictation engine
+              </label>
+              <select
+                id="voice-typing-engine"
+                value={voiceTypingEngine ?? ""}
+                onChange={(e) =>
+                  onVoiceTypingEngineChange(
+                    e.target.value ? (e.target.value as LocalSttEngine) : null,
+                  )
+                }
+                className="w-full rounded-control border border-line bg-paper px-2 py-1 text-sm text-ink"
+              >
+                {VOICE_TYPING_ENGINES.map((option) => (
+                  <option key={option.value || "follow"} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div
+              className="space-y-2 rounded-control border border-line bg-paper p-3"
+              role="status"
+            >
+              <p className="text-xs font-medium text-ink">Accessibility</p>
+              {voiceStatusLoading && voiceStatus === null ? (
+                <p className="text-xs text-muted">Checking Accessibility access…</p>
+              ) : voiceStatus ? (
+                voiceStatus.accessibility_granted ? (
+                  <p className="text-xs text-ink">
+                    Accessibility granted — dictated text pastes directly and restores your
+                    clipboard.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-xs text-ink">
+                      Accessibility not granted — dictated text copies to your clipboard (press
+                      Cmd+V).
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={grantingAccessibility}
+                        onClick={() => void handleGrantAccessibility()}
+                        className="rounded-control border border-line bg-paper px-3 py-1 text-xs text-ink hover:bg-rail disabled:opacity-40"
+                      >
+                        {grantingAccessibility ? "Requesting…" : "Grant Accessibility"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void openPrivacySettings("accessibility")}
+                        className="rounded-control border border-line bg-paper px-3 py-1 text-xs text-ink hover:bg-rail"
+                      >
+                        Open Accessibility Settings
+                      </button>
+                    </div>
+                  </div>
+                )
+              ) : null}
+              {voiceStatusError ? (
+                <p className="text-xs text-record" role="alert">
+                  {voiceStatusError}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </fieldset>
     </div>
   );

@@ -197,6 +197,18 @@ export function useBackendEvents(onDragStateChange: (dragging: boolean) => void)
     );
 
     attach(
+      on("voice-typing-status", (payload) => {
+        const message = payload.message?.trim();
+        if (message) {
+          useAppStore.getState().announce(message);
+        } else if (payload.clipboard_fallback) {
+          useAppStore.getState().announce("Dictation copied — press Cmd+V");
+        }
+      }),
+      lifecycle,
+    );
+
+    attach(
       on("flush-before-quit", ({ token }) => {
         void useAppStore.getState().flushBeforeQuit(token);
       }),
