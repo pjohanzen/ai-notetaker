@@ -21,7 +21,7 @@ use crate::{
         OutsideRecording, PermissionReport, PermissionState, PrivacyPane, RecordingState,
         SearchHit, SecretId, SecretsStatus, Settings, Space, WebhookEvent, event,
     },
-    copilot, detect,
+    copilot, detect, dictation,
     helper::ModelHelper,
     importer, inbox, insights, llm, secrets,
     session::{Session, SttEngine},
@@ -105,14 +105,8 @@ pub async fn save_settings(
     if hotkey_changed {
         tray::set_hotkey(&app, settings.global_hotkey)?;
     }
-    let previous_voice_typing = previous
-        .voice_typing_enabled
-        .then_some(previous.voice_typing_hotkey)
-        .flatten();
-    let next_voice_typing = settings
-        .voice_typing_enabled
-        .then_some(settings.voice_typing_hotkey)
-        .flatten();
+    let previous_voice_typing = dictation::registered_hotkey(&previous);
+    let next_voice_typing = dictation::registered_hotkey(&settings);
     let voice_typing_changed = previous_voice_typing != next_voice_typing;
     if voice_typing_changed
         && let Err(error) = tray::set_voice_typing_hotkey(&app, next_voice_typing)
@@ -440,6 +434,16 @@ pub(crate) fn resolve_voice_memo_space(
         .map(str::to_owned)
 }
 
+/// Voice memos need microphone access only: never `SystemAudioDenied`.
+fn ensure_voice_memo_microphone(microphone: PermissionState) -> AppResult<()> {
+    if microphone != PermissionState::Granted {
+        return Err(AppError::MicrophoneDenied(
+            "Allow microphone access in System Settings, then start a voice memo again.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Starts a voice memo. Shared by the command and [`recording_from_outside`].
 pub(crate) async fn start_voice_memo_now(
     app: &AppHandle,
@@ -456,11 +460,7 @@ pub(crate) async fn start_voice_memo_now(
     if microphone == PermissionState::NotDetermined {
         microphone = audio::request_mic_permission().await?;
     }
-    if microphone != PermissionState::Granted {
-        return Err(AppError::MicrophoneDenied(
-            "Allow microphone access in System Settings, then start a voice memo again.".into(),
-        ));
-    }
+    ensure_voice_memo_microphone(microphone)?;
 
     let settings = state.store.settings()?;
     let hints = state.store.stt_hints(&settings)?;
@@ -896,5 +896,22 @@ mod tests {
         );
         assert_eq!(resolve_voice_memo_space(None, ""), None);
         assert_eq!(resolve_voice_memo_space(Some("".into()), "  "), None);
+    }
+
+    #[test]
+    fn voice_memo_permission_failures_are_never_system_audio_denied() {
+        assert!(ensure_voice_memo_microphone(PermissionState::Granted).is_ok());
+        for microphone in [
+            PermissionState::Denied,
+            PermissionState::NotDetermined,
+            PermissionState::Unknown,
+        ] {
+            let error = ensure_voice_memo_microphone(microphone).unwrap_err();
+            assert!(
+                matches!(error, AppError::MicrophoneDenied(_)),
+                "{microphone:?}: {error}"
+            );
+            assert!(!matches!(error, AppError::SystemAudioDenied(_)));
+        }
     }
 }

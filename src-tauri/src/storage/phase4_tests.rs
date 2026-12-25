@@ -396,3 +396,138 @@ fn notes_that_cannot_be_saved_go_to_a_new_file_beside_the_meeting() {
             .is_err()
     );
 }
+
+#[test]
+fn voice_memo_kind_frontmatter_local_only_and_sqlite_reopen_are_distinct() {
+    let env = Env::new();
+    let normal = env
+        .store
+        .create_meeting(Some("Full Meeting"), MeetingStatus::Ready)
+        .unwrap();
+    let normal_file = fs::read_to_string(&normal.vault_path).unwrap();
+    assert_eq!(normal.kind, MeetingKind::Meeting);
+    assert!(
+        !normal_file
+            .lines()
+            .any(|line| line.trim_start().starts_with("kind:")),
+        "normal meeting must omit kind from frontmatter: {normal_file}"
+    );
+
+    let mut settings = settings_for_vault(&env.vault);
+    settings.privacy_mode = PrivacyMode::LocalOnly;
+    settings.voice_memo_space = "Voice/Memos".into();
+    env.store.save_settings(&settings).unwrap();
+    fs::create_dir_all(env.vault.join("Voice/Memos")).unwrap();
+
+    let resolved = crate::commands::resolve_voice_memo_space(None, &settings.voice_memo_space);
+    assert_eq!(resolved.as_deref(), Some("Voice/Memos"));
+    let memo = env
+        .store
+        .create_meeting_in(
+            Some("Quick memo"),
+            MeetingStatus::Ready,
+            &NewMeeting {
+                space: resolved,
+                local_only: false,
+                kind: MeetingKind::VoiceMemo,
+                ..NewMeeting::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(memo.kind, MeetingKind::VoiceMemo);
+    assert!(
+        memo.local_only,
+        "a voice memo inherits Local-Only from the privacy mode"
+    );
+    assert_eq!(memo.space, "Voice/Memos");
+
+    let memo_file = fs::read_to_string(&memo.vault_path).unwrap();
+    assert!(
+        memo_file
+            .lines()
+            .any(|line| line.trim() == "kind: voice_memo"),
+        "voice memo frontmatter must carry kind: voice_memo: {memo_file}"
+    );
+
+    // Close and reopen SQLite writable: both kinds survive and remain distinct.
+    let Env {
+        root,
+        vault: _,
+        audio,
+        store,
+    } = env;
+    drop(store);
+    let reopened = Store::open(&root.path().join("db.sqlite3"), &audio).unwrap();
+    let reopened_normal = reopened.meeting(&normal.id).unwrap().meeting;
+    let reopened_memo = reopened.meeting(&memo.id).unwrap().meeting;
+    assert_eq!(reopened_normal.kind, MeetingKind::Meeting);
+    assert_eq!(reopened_memo.kind, MeetingKind::VoiceMemo);
+    assert!(reopened_memo.local_only);
+    assert_eq!(reopened.list_meetings().unwrap().len(), 2);
+    let read_only = Store::open_read_only(&root.path().join("db.sqlite3")).unwrap();
+    assert_eq!(
+        read_only.meeting(&memo.id).unwrap().meeting.kind,
+        MeetingKind::VoiceMemo
+    );
+}
+
+#[test]
+fn voice_memo_routes_to_explicit_or_configured_space_and_validates_setting() {
+    let env = Env::new();
+    fs::create_dir_all(env.vault.join("Voice/Memos")).unwrap();
+    fs::create_dir_all(env.vault.join("Clients/Acme")).unwrap();
+    let mut settings = settings_for_vault(&env.vault);
+    settings.voice_memo_space = "Voice/Memos".into();
+    let saved = env.store.save_settings(&settings).unwrap();
+    assert_eq!(saved.voice_memo_space, "Voice/Memos");
+
+    let configured = crate::commands::resolve_voice_memo_space(None, &saved.voice_memo_space);
+    let configured_memo = env
+        .store
+        .create_meeting_in(
+            Some("Configured memo"),
+            MeetingStatus::Ready,
+            &NewMeeting {
+                space: configured,
+                kind: MeetingKind::VoiceMemo,
+                ..NewMeeting::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(configured_memo.space, "Voice/Memos");
+    assert_eq!(
+        Path::new(&configured_memo.vault_path).parent(),
+        Some(env.vault.join("Voice/Memos").as_path())
+    );
+
+    let explicit = crate::commands::resolve_voice_memo_space(
+        Some("  Clients/Acme  ".into()),
+        &saved.voice_memo_space,
+    );
+    let explicit_memo = env
+        .store
+        .create_meeting_in(
+            Some("Explicit memo"),
+            MeetingStatus::Ready,
+            &NewMeeting {
+                space: explicit,
+                kind: MeetingKind::VoiceMemo,
+                ..NewMeeting::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(explicit_memo.space, "Clients/Acme");
+    assert_eq!(
+        Path::new(&explicit_memo.vault_path).parent(),
+        Some(env.vault.join("Clients/Acme").as_path())
+    );
+
+    let bad = Settings {
+        voice_memo_space: "../outside".into(),
+        ..settings
+    };
+    assert!(matches!(
+        env.store.save_settings(&bad),
+        Err(AppError::InvalidInput(_))
+    ));
+}

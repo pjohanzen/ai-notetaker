@@ -14,8 +14,8 @@ use tempfile::TempDir;
 
 use crate::{
     contracts::{
-        CalendarEvent, JoinService, MeetingStatus, NewMeeting, PrivacyMode, Settings,
-        VaultMeetingUpdated,
+        CalendarEvent, CommitmentDraft, CommitmentStatus, JoinService, MeetingKind, MeetingStatus,
+        NewMeeting, PrivacyMode, Settings, VaultMeetingUpdated,
     },
     storage::Store,
     watcher::VaultWatch,
@@ -268,4 +268,135 @@ fn qa4_mcp_rejects_backslash_space_filter() {
         res.is_error.unwrap_or(false),
         "MCP accepted backslash space filter: {res:?}"
     );
+}
+
+#[test]
+fn qa4_mcp_voice_memo_local_only_hidden_from_meeting_and_commitment_tools() {
+    let env = Env::new();
+    let visible = env
+        .store
+        .create_meeting_in(
+            Some("Visible Memo"),
+            MeetingStatus::Ready,
+            &NewMeeting {
+                kind: MeetingKind::VoiceMemo,
+                local_only: false,
+                ..NewMeeting::default()
+            },
+        )
+        .unwrap();
+    let hidden = env
+        .store
+        .create_meeting_in(
+            Some("Private Memo"),
+            MeetingStatus::Ready,
+            &NewMeeting {
+                kind: MeetingKind::VoiceMemo,
+                local_only: true,
+                ..NewMeeting::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(visible.kind, MeetingKind::VoiceMemo);
+    assert_eq!(hidden.kind, MeetingKind::VoiceMemo);
+    assert!(hidden.local_only);
+
+    env.store
+        .save_raw_notes(&visible.id, "quasar visible voice memo dictated text", &[])
+        .unwrap();
+    env.store
+        .save_raw_notes(&hidden.id, "quasar private voice memo dictated text", &[])
+        .unwrap();
+    for (meeting_id, text) in [
+        (visible.id.as_str(), "Visible follow-up"),
+        (hidden.id.as_str(), "Hidden follow-up"),
+    ] {
+        env.store
+            .create_commitment(
+                meeting_id,
+                &CommitmentDraft {
+                    owner: Some("Owner".into()),
+                    text: text.into(),
+                    due_hint: None,
+                    timestamp_ms: None,
+                },
+            )
+            .unwrap();
+    }
+    // A done commitment from the hidden memo must stay hidden with status=all too.
+    let hidden_done_text = "Hidden done follow-up";
+    let done = env
+        .store
+        .create_commitment(
+            &hidden.id,
+            &CommitmentDraft {
+                owner: Some("Owner".into()),
+                text: hidden_done_text.into(),
+                due_hint: None,
+                timestamp_ms: None,
+            },
+        )
+        .unwrap();
+    env.store
+        .set_commitment_status(&done.id, CommitmentStatus::Done)
+        .unwrap();
+
+    let ro = env.read_only();
+    let search = call(&ro, TOOL_SEARCH_MEETINGS, json!({ "query": "quasar" }));
+    assert!(!search.is_error.unwrap_or(false), "{search:?}");
+    let hits = search.structured_content.as_ref().unwrap()["hits"]
+        .as_array()
+        .unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["meeting_id"], visible.id);
+
+    let get_hidden = call(
+        &ro,
+        TOOL_GET_MEETING,
+        json!({ "meeting_id": &hidden.id, "include_transcript": true }),
+    );
+    assert!(get_hidden.is_error.unwrap_or(false), "{get_hidden:?}");
+    let get_visible = call(&ro, TOOL_GET_MEETING, json!({ "meeting_id": &visible.id }));
+    assert!(!get_visible.is_error.unwrap_or(false), "{get_visible:?}");
+
+    let commitments = call(&ro, TOOL_LIST_COMMITMENTS, json!({ "status": "all" }));
+    assert!(!commitments.is_error.unwrap_or(false), "{commitments:?}");
+    let items = commitments.structured_content.as_ref().unwrap()["commitments"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["meeting_id"], visible.id);
+
+    // Turning the opt-in on exposes the same Local-Only voice memo without reopening the store.
+    let mut settings = env.store.settings().unwrap();
+    settings.mcp_allow_local_only = true;
+    env.store.save_settings(&settings).unwrap();
+
+    let search_all = call(&ro, TOOL_SEARCH_MEETINGS, json!({ "query": "quasar" }));
+    assert!(!search_all.is_error.unwrap_or(false), "{search_all:?}");
+    let ids: Vec<&str> = search_all.structured_content.as_ref().unwrap()["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["meeting_id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&visible.id.as_str()));
+    assert!(ids.contains(&hidden.id.as_str()));
+
+    let get_hidden_allowed = call(
+        &ro,
+        TOOL_GET_MEETING,
+        json!({ "meeting_id": &hidden.id, "include_transcript": true }),
+    );
+    assert!(
+        !get_hidden_allowed.is_error.unwrap_or(false),
+        "{get_hidden_allowed:?}"
+    );
+
+    let commitments_all = call(&ro, TOOL_LIST_COMMITMENTS, json!({ "status": "all" }));
+    let all_items = commitments_all.structured_content.as_ref().unwrap()["commitments"]
+        .as_array()
+        .unwrap();
+    assert_eq!(all_items.len(), 3, "{all_items:?}");
+    assert!(all_items.iter().any(|item| item["meeting_id"] == hidden.id));
 }

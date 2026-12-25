@@ -158,10 +158,9 @@ pub fn install(app: &AppHandle) -> AppResult<()> {
     };
     // Voice Typing registers its shortcut only when the user has explicitly enabled it; while
     // off (or without a chosen key) nothing is registered at all.
-    let voice_shortcut = if settings.voice_typing_enabled {
-        set_voice_typing_hotkey_on_main(app, settings.voice_typing_hotkey)
-    } else {
-        Ok(())
+    let voice_shortcut = match crate::dictation::registered_hotkey(&settings) {
+        Some(preset) => set_voice_typing_hotkey_on_main(app, Some(preset)),
+        None => Ok(()),
     };
     refresh(app);
     item.and(shortcut).and(voice_shortcut)
