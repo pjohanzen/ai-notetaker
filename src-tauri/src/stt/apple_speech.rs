@@ -19,9 +19,8 @@ use crate::{
     },
     contracts::{
         AppError, AppResult, AppleSpeechAvailability, AppleSpeechStatus, AudioFrame, AudioLayout,
-        BoxFuture, FRAME_CHANNEL_CAPACITY, STT_EVENT_CHANNEL_CAPACITY, STT_SAMPLE_RATE_HZ,
-        SegmentDraft, SttBatchRequest, SttConnection, SttEvent, SttHints, SttProvider,
-        SttStatusEvent, SttStreamRequest, Track,
+        BoxFuture, STT_EVENT_CHANNEL_CAPACITY, STT_SAMPLE_RATE_HZ, SegmentDraft, SttBatchRequest,
+        SttConnection, SttEvent, SttHints, SttProvider, SttStatusEvent, SttStreamRequest, Track,
     },
 };
 
@@ -33,6 +32,11 @@ const STATUS_REQUIRES_MACOS_26: i32 = 2;
 const STATUS_UNAVAILABLE: i32 = 3;
 
 const SAMPLES_PER_MS: usize = (STT_SAMPLE_RATE_HZ / 1_000) as usize;
+/// Batch recordings are read in fixed windows like the Whisper path's 30 s pieces, so memory
+/// stays bounded by one window regardless of meeting length.
+const FILE_WINDOW_MS: i64 = 30_000;
+/// Audio is pushed to the session in 100 ms chunks, matching the live streaming path.
+const PUSH_FRAME_SAMPLES: usize = (STT_SAMPLE_RATE_HZ as usize) / 10;
 const ERROR_BUFFER_LEN: usize = 512;
 /// Safe bound on glossary terms passed to `AnalysisContext.contextualStrings[.general]`.
 const MAX_CONTEXT_TERMS: usize = 100;
@@ -303,13 +307,45 @@ extern "C" fn collect_speech_result(
     });
 }
 
+/// Owns one opaque Swift session token so cancellation may be requested from another thread.
+/// Swift keeps the session alive for calls already in progress while removing the token.
+struct SessionHandle {
+    raw: Mutex<usize>,
+}
+
+impl SessionHandle {
+    fn new(handle: *mut c_void) -> Self {
+        Self {
+            raw: Mutex::new(handle as usize),
+        }
+    }
+
+    fn current(&self) -> Option<*mut c_void> {
+        let raw = *self.raw.lock().unwrap_or_else(|error| error.into_inner());
+        (raw != 0).then_some(raw as *mut c_void)
+    }
+
+    fn cancel(&self) {
+        let raw = {
+            let mut slot = self.raw.lock().unwrap_or_else(|error| error.into_inner());
+            std::mem::replace(&mut *slot, 0)
+        };
+        if raw != 0 {
+            // SAFETY: The token came from `stream_start` and is cancelled exactly once here.
+            unsafe {
+                ai_notetaker_speech_analyzer_stream_cancel(raw as *mut c_void);
+            }
+        }
+    }
+}
+
 struct SwiftSpeechSession {
-    handle: *mut c_void,
+    handle: Arc<SessionHandle>,
     context: Arc<SpeechCallbackContext>,
 }
 
-// SAFETY: The Swift session locks its shared state; Rust calls push/finish serially from the
-// owning task and `Drop` cancels the handle before the callback context can go away.
+// SAFETY: Swift serializes calls on the session and keeps an in-flight call alive if another
+// thread cancels its token; the callback context is shared through `Arc`.
 unsafe impl Send for SwiftSpeechSession {}
 
 impl SwiftSpeechSession {
@@ -351,21 +387,30 @@ impl SwiftSpeechSession {
             let message = error_message(&error_buffer, "Could not start Apple Speech on this Mac.");
             return Err(AppError::LocalModel(message));
         }
-        Ok(Self { handle, context })
+        Ok(Self {
+            handle: Arc::new(SessionHandle::new(handle)),
+            context,
+        })
     }
 
     fn push(&mut self, samples: &[i16]) -> AppResult<()> {
         if samples.is_empty() {
             return Ok(());
         }
+        let Some(handle) = self.handle.current() else {
+            return Err(AppError::LocalModel(
+                "Apple Speech session was cancelled.".into(),
+            ));
+        };
         let count = i32::try_from(samples.len()).map_err(|_| {
             AppError::LocalModel("The audio chunk is too large for Apple Speech.".into())
         })?;
         let mut error_buffer = [0 as c_char; ERROR_BUFFER_LEN];
-        // SAFETY: `handle` is owned and live until `Drop`, and `samples` is valid for the call.
+        // SAFETY: The token was produced by `stream_start`; Swift keeps the session alive for
+        // this call even if cancellation removes the token concurrently.
         let status = unsafe {
             ai_notetaker_speech_analyzer_stream_push(
-                self.handle,
+                handle,
                 samples.as_ptr(),
                 count,
                 error_buffer.as_mut_ptr(),
@@ -383,11 +428,16 @@ impl SwiftSpeechSession {
     }
 
     fn finish(self) -> AppResult<()> {
+        let Some(handle) = self.handle.current() else {
+            return Err(AppError::LocalModel(
+                "Apple Speech session was cancelled.".into(),
+            ));
+        };
         let mut error_buffer = [0 as c_char; ERROR_BUFFER_LEN];
-        // SAFETY: `handle` is owned and live until this function returns; `Drop` cancels it.
+        // SAFETY: The token is live; Swift keeps the session alive during the call.
         let status = unsafe {
             ai_notetaker_speech_analyzer_stream_finish(
-                self.handle,
+                handle,
                 error_buffer.as_mut_ptr(),
                 error_buffer.len() as i32,
             )
@@ -405,16 +455,33 @@ impl SwiftSpeechSession {
 
 impl Drop for SwiftSpeechSession {
     fn drop(&mut self) {
-        if !self.handle.is_null() {
-            // SAFETY: The handle came from `stream_start` and is cancelled exactly once here.
-            // `self.context` is still alive during `Drop`, and Swift's cancel synchronizes
-            // with in-flight callbacks before returning.
-            unsafe {
-                ai_notetaker_speech_analyzer_stream_cancel(self.handle);
-            }
-            self.handle = std::ptr::null_mut();
-        }
+        self.handle.cancel();
         let _ = &self.context;
+    }
+}
+
+/// Cancels the shared session if the awaiting future is dropped before its blocking task ends.
+struct CancelOnDrop {
+    handle: Option<Arc<SessionHandle>>,
+}
+
+impl CancelOnDrop {
+    fn new(handle: Arc<SessionHandle>) -> Self {
+        Self {
+            handle: Some(handle),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.handle = None;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.cancel();
+        }
     }
 }
 
@@ -629,6 +696,72 @@ async fn run_stream(
     Ok(())
 }
 
+/// Reads a fixed-length recording in consecutive windows, never requesting more than one window
+/// at a time. `read` returns converted 16 kHz mono PCM from a start offset and length in ms.
+struct WindowReader<F> {
+    duration_ms: i64,
+    window_ms: i64,
+    cursor_ms: i64,
+    read: F,
+    done: bool,
+}
+
+impl<F> WindowReader<F>
+where
+    F: FnMut(i64, i64) -> AppResult<Vec<i16>>,
+{
+    fn new(duration_ms: i64, window_ms: i64, read: F) -> Self {
+        Self {
+            duration_ms: duration_ms.max(0),
+            window_ms: window_ms.max(1),
+            cursor_ms: 0,
+            read,
+            done: false,
+        }
+    }
+
+    fn next_window(&mut self) -> AppResult<Option<(i64, Vec<i16>)>> {
+        if self.done || self.cursor_ms >= self.duration_ms {
+            return Ok(None);
+        }
+        let start_ms = self.cursor_ms;
+        let request_ms = (self.duration_ms - self.cursor_ms).min(self.window_ms);
+        let samples = (self.read)(start_ms, request_ms)?;
+        if samples.is_empty() {
+            self.done = true;
+            return Ok(None);
+        }
+        // A short read only happens at the end of the recording.
+        if samples.len() < ms_to_samples(request_ms) {
+            self.done = true;
+        } else {
+            self.cursor_ms = self.cursor_ms.saturating_add(request_ms);
+        }
+        Ok(Some((start_ms, samples)))
+    }
+}
+
+/// MeOthers with echo suppression, read window by window. The gate keeps its state across
+/// windows, so its decisions match the whole-file pass and memory stays bounded by one window.
+fn echo_gated_windows(
+    mut me: RecordingReader,
+    mut others: RecordingReader,
+    duration_ms: i64,
+    window_ms: i64,
+) -> WindowReader<impl FnMut(i64, i64) -> AppResult<Vec<i16>>> {
+    let mut gated = GatedRecording::new(move |from: usize, count: usize| {
+        let start_ms = samples_to_ms(from);
+        let len_ms = samples_to_ms(count);
+        Ok((
+            to_pcm(&me.read(start_ms, len_ms, Channel::Me)?),
+            to_pcm(&others.read(start_ms, len_ms, Channel::Others)?),
+        ))
+    });
+    WindowReader::new(duration_ms, window_ms, move |start_ms, len_ms| {
+        gated.samples(ms_to_samples(start_ms), ms_to_samples(len_ms))
+    })
+}
+
 async fn transcribe_file(request: SttBatchRequest) -> AppResult<Vec<SegmentDraft>> {
     ensure_apple_speech_ready(request.hints.language.as_deref())?;
     if !request.audio_path.exists() {
@@ -641,40 +774,38 @@ async fn transcribe_file(request: SttBatchRequest) -> AppResult<Vec<SegmentDraft
         AudioLayout::Mixed => {
             let mut reader = RecordingReader::open(&request.audio_path)?;
             let duration_ms = reader.duration_ms();
-            let samples = reader.read(0, duration_ms, Channel::Mix)?;
-            let pcm = to_pcm(&samples);
-            transcribe_pcm(Track::Others, request.hints, pcm).await
+            let windows =
+                WindowReader::new(duration_ms, FILE_WINDOW_MS, move |start_ms, len_ms| {
+                    Ok(to_pcm(&reader.read(start_ms, len_ms, Channel::Mix)?))
+                });
+            transcribe_windows(Track::Others, request.hints, windows).await
         }
         AudioLayout::MeOthers => {
             let mut me_reader = RecordingReader::open(&request.audio_path)?;
             let duration_ms = me_reader.duration_ms();
-            let mut others_reader = RecordingReader::open(&request.audio_path)?;
-            let others_samples = others_reader.read(0, duration_ms, Channel::Others)?;
-
-            let me_samples = if request.echo_suppression {
-                let mut me = RecordingReader::open(&request.audio_path)?;
-                let mut others = RecordingReader::open(&request.audio_path)?;
-                let mut gated = GatedRecording::new(|from: usize, count: usize| {
-                    let start_ms = samples_to_ms(from);
-                    let len_ms = samples_to_ms(count);
-                    Ok((
-                        to_pcm(&me.read(start_ms, len_ms, Channel::Me)?),
-                        to_pcm(&others.read(start_ms, len_ms, Channel::Others)?),
-                    ))
-                });
-                let gated_i16 = gated.samples(0, ms_to_samples(duration_ms))?;
-                gated_i16
-                    .into_iter()
-                    .map(|sample| f32::from(sample) / 32_768.0)
-                    .collect::<Vec<f32>>()
+            let me_segments = if request.echo_suppression {
+                let others_reader = RecordingReader::open(&request.audio_path)?;
+                let windows =
+                    echo_gated_windows(me_reader, others_reader, duration_ms, FILE_WINDOW_MS);
+                transcribe_windows(Track::Me, request.hints.clone(), windows).await?
             } else {
-                me_reader.read(0, duration_ms, Channel::Me)?
+                let windows =
+                    WindowReader::new(duration_ms, FILE_WINDOW_MS, move |start_ms, len_ms| {
+                        Ok(to_pcm(&me_reader.read(start_ms, len_ms, Channel::Me)?))
+                    });
+                transcribe_windows(Track::Me, request.hints.clone(), windows).await?
             };
-
-            let me_segments =
-                transcribe_pcm(Track::Me, request.hints.clone(), to_pcm(&me_samples)).await?;
+            let mut others_reader = RecordingReader::open(&request.audio_path)?;
+            let others_windows =
+                WindowReader::new(duration_ms, FILE_WINDOW_MS, move |start_ms, len_ms| {
+                    Ok(to_pcm(&others_reader.read(
+                        start_ms,
+                        len_ms,
+                        Channel::Others,
+                    )?))
+                });
             let others_segments =
-                transcribe_pcm(Track::Others, request.hints, to_pcm(&others_samples)).await?;
+                transcribe_windows(Track::Others, request.hints, others_windows).await?;
 
             let mut segments = me_segments;
             segments.extend(others_segments);
@@ -685,69 +816,211 @@ async fn transcribe_file(request: SttBatchRequest) -> AppResult<Vec<SegmentDraft
     }
 }
 
-/// Feeds decoded 16 kHz mono PCM through the live streaming path and returns only final segments.
-async fn transcribe_pcm(
+type SharedClock = Arc<Mutex<StreamClock>>;
+
+fn lock_clock(clock: &SharedClock) -> std::sync::MutexGuard<'_, StreamClock> {
+    clock.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn push_window(
+    session: &mut SwiftSpeechSession,
+    clock: &SharedClock,
+    start_ms: i64,
+    samples: &[i16],
+) -> AppResult<()> {
+    for (index, chunk) in samples.chunks(PUSH_FRAME_SAMPLES).enumerate() {
+        let offset_ms = i64::try_from(index.saturating_mul(PUSH_FRAME_SAMPLES) / SAMPLES_PER_MS)
+            .unwrap_or(i64::MAX);
+        lock_clock(clock).record_frame(start_ms.saturating_add(offset_ms), chunk.len());
+        session.push(chunk)?;
+    }
+    Ok(())
+}
+
+fn collect_final_segments(
+    bridge_rx: &mut mpsc::Receiver<RawSpeechResult>,
+    context: &SpeechCallbackContext,
+    clock: &SharedClock,
+    track: Track,
+    segments: &mut Vec<SegmentDraft>,
+) {
+    let mut results = Vec::new();
+    while let Ok(raw) = bridge_rx.try_recv() {
+        results.push(raw);
+    }
+    results.extend(context.take_overflow());
+    if results.is_empty() {
+        return;
+    }
+    let clock = lock_clock(clock);
+    for raw in results {
+        push_final_segment(raw, &clock, track, segments);
+    }
+}
+
+fn push_final_segment(
+    raw: RawSpeechResult,
+    clock: &StreamClock,
+    track: Track,
+    segments: &mut Vec<SegmentDraft>,
+) {
+    if !raw.is_final {
+        return;
+    }
+    if let Some(segment) = segment_from_result(raw, clock, track) {
+        segments.push(segment);
+    }
+}
+
+struct BatchState {
+    session: SwiftSpeechSession,
+    clock: SharedClock,
+}
+
+fn push_batch_window(state: &mut BatchState, start_ms: i64, samples: &[i16]) -> AppResult<()> {
+    push_window(&mut state.session, &state.clock, start_ms, samples)
+}
+
+async fn read_first_window<F>(
+    mut windows: WindowReader<F>,
+) -> AppResult<(WindowReader<F>, Option<(i64, Vec<i16>)>)>
+where
+    F: FnMut(i64, i64) -> AppResult<Vec<i16>> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let first = windows.next_window()?;
+        Ok((windows, first))
+    })
+    .await
+    .map_err(|error| AppError::LocalModel(format!("Apple Speech audio task stopped: {error}")))?
+}
+
+/// Reads and pushes one window per blocking task so a backpressured Swift push never blocks a
+/// tokio worker. Dropping the future cancels the shared session, which wakes a blocked push.
+async fn pump_windows_blocking<F, S, P, D>(
+    mut windows: WindowReader<F>,
+    mut state: S,
+    mut initial: Option<(i64, Vec<i16>)>,
+    push: P,
+    cancel_handle: Option<Arc<SessionHandle>>,
+    mut after_step: D,
+) -> AppResult<(WindowReader<F>, S)>
+where
+    F: FnMut(i64, i64) -> AppResult<Vec<i16>> + Send + 'static,
+    S: Send + 'static,
+    P: Fn(&mut S, i64, &[i16]) -> AppResult<()> + Send + Sync + 'static,
+    D: FnMut(&S),
+{
+    let push = Arc::new(push);
+    loop {
+        let step_windows = windows;
+        let step_state = state;
+        let step_push = Arc::clone(&push);
+        let step_initial = initial.take();
+        let mut guard = cancel_handle
+            .as_ref()
+            .map(|handle| CancelOnDrop::new(Arc::clone(handle)));
+        let joined = {
+            let task =
+                tokio::task::spawn_blocking(move || -> AppResult<(WindowReader<F>, S, bool)> {
+                    let mut windows = step_windows;
+                    let mut state = step_state;
+                    let window = match step_initial {
+                        Some(window) => Some(window),
+                        None => windows.next_window()?,
+                    };
+                    let Some((start_ms, samples)) = window else {
+                        return Ok((windows, state, false));
+                    };
+                    step_push(&mut state, start_ms, &samples)?;
+                    Ok((windows, state, true))
+                });
+            task.await
+        };
+        if let Some(guard) = guard.as_mut() {
+            guard.disarm();
+        }
+        let joined = joined.map_err(|error| {
+            AppError::LocalModel(format!("Apple Speech audio task stopped: {error}"))
+        })?;
+        let (next_windows, next_state, pushed) = joined?;
+        windows = next_windows;
+        state = next_state;
+        after_step(&state);
+        if !pushed {
+            return Ok((windows, state));
+        }
+    }
+}
+
+/// Streams bounded windows of PCM into one Apple Speech session and returns the final segments.
+/// Dropping this future cancels the shared session and wakes any blocked push.
+async fn transcribe_windows<F>(
     track: Track,
     hints: SttHints,
-    samples: Vec<i16>,
-) -> AppResult<Vec<SegmentDraft>> {
-    if samples.is_empty() {
+    windows: WindowReader<F>,
+) -> AppResult<Vec<SegmentDraft>>
+where
+    F: FnMut(i64, i64) -> AppResult<Vec<i16>> + Send + 'static,
+{
+    let (windows, first) = read_first_window(windows).await?;
+    let Some(first) = first else {
         return Ok(Vec::new());
-    }
+    };
 
-    let (frames_tx, frames_rx) = mpsc::channel::<AudioFrame>(FRAME_CHANNEL_CAPACITY);
-    let (events_tx, mut events_rx) = mpsc::channel::<SttEvent>(STT_EVENT_CHANNEL_CAPACITY);
-    let provider = AppleSpeechProvider;
-    let stream = provider.stream(
-        SttStreamRequest {
-            api_key: None,
-            model: String::new(),
-            track,
-            diarize: false,
-            hints,
+    let terms = prepare_context_terms(&hints.terms);
+    let (bridge_tx, mut bridge_rx) = mpsc::channel::<RawSpeechResult>(STT_EVENT_CHANNEL_CAPACITY);
+    let context = Arc::new(SpeechCallbackContext::new(bridge_tx));
+    let session =
+        SwiftSpeechSession::start(hints.language.as_deref(), &terms, Arc::clone(&context))?;
+    let cancel_handle = Arc::clone(&session.handle);
+    let state = BatchState {
+        session,
+        clock: Arc::new(Mutex::new(StreamClock::default())),
+    };
+    let mut segments = Vec::new();
+    let (_, state) = pump_windows_blocking(
+        windows,
+        state,
+        Some(first),
+        push_batch_window,
+        Some(cancel_handle),
+        |state| {
+            collect_final_segments(&mut bridge_rx, &context, &state.clock, track, &mut segments);
         },
-        frames_rx,
-        events_tx,
-    );
+    )
+    .await?;
 
-    let chunk_samples = (STT_SAMPLE_RATE_HZ as usize) / 10;
-    let chunk_ms = (chunk_samples as i64 * 1_000) / i64::from(STT_SAMPLE_RATE_HZ);
-    let producer = tokio::spawn(async move {
-        for (index, chunk) in samples.chunks(chunk_samples).enumerate() {
-            let start_ms = i64::try_from(index)
-                .unwrap_or(i64::MAX)
-                .saturating_mul(chunk_ms);
-            if frames_tx
-                .send(AudioFrame {
-                    start_ms,
-                    samples: chunk.to_vec(),
-                })
-                .await
-                .is_err()
-            {
-                break;
+    let BatchState { session, clock } = state;
+    let mut finish_guard = CancelOnDrop::new(Arc::clone(&session.handle));
+    let mut finish_task = tokio::task::spawn_blocking(move || session.finish());
+    let mut bridge_open = true;
+    let finish_result = loop {
+        collect_final_segments(&mut bridge_rx, &context, &clock, track, &mut segments);
+        tokio::select! {
+            maybe_result = bridge_rx.recv(), if bridge_open => {
+                match maybe_result {
+                    Some(raw) => {
+                        let clock = lock_clock(&clock);
+                        push_final_segment(raw, &clock, track, &mut segments);
+                    }
+                    None => bridge_open = false,
+                }
             }
+            joined = &mut finish_task => break joined,
         }
-    });
+    };
+    finish_guard.disarm();
+    collect_final_segments(&mut bridge_rx, &context, &clock, track, &mut segments);
 
-    let collector = tokio::spawn(async move {
-        let mut segments = Vec::new();
-        while let Some(event) = events_rx.recv().await {
-            if let SttEvent::Segment(segment) = event
-                && segment.is_final
-            {
-                segments.push(segment);
-            }
+    match finish_result {
+        Ok(result) => result?,
+        Err(error) => {
+            return Err(AppError::LocalModel(format!(
+                "Apple Speech finish task stopped: {error}"
+            )));
         }
-        segments
-    });
-
-    let stream_result = stream.await;
-    let _ = producer.await;
-    let mut segments = collector.await.map_err(|error| {
-        AppError::LocalModel(format!("Apple Speech result task stopped: {error}"))
-    })?;
-    stream_result?;
+    }
     segments.sort_by_key(|segment| segment.start_ms);
     Ok(segments)
 }
@@ -1257,7 +1530,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let context = Arc::new(SpeechCallbackContext::new(tx));
         let mut session = SwiftSpeechSession {
-            handle: std::ptr::null_mut(),
+            handle: Arc::new(SessionHandle::new(std::ptr::null_mut())),
             context,
         };
         let push_error = session.push(&[0, 1, 2]);
@@ -1381,11 +1654,202 @@ mod tests {
         );
     }
 
+    #[test]
+    fn window_reader_reads_bounded_windows_and_pushes_every_sample_in_order() {
+        let total_ms = FILE_WINDOW_MS * 4 + 7_321;
+        let mut requests = Vec::new();
+        let mut windows = WindowReader::new(total_ms, FILE_WINDOW_MS, |start_ms, len_ms| {
+            requests.push((start_ms, len_ms));
+            let first = usize::try_from(start_ms).unwrap() * SAMPLES_PER_MS;
+            let count = usize::try_from(len_ms).unwrap() * SAMPLES_PER_MS;
+            Ok((0..count)
+                .map(|offset| ((first + offset) % 32_768) as i16)
+                .collect())
+        });
+        let mut pushed = 0_usize;
+        let mut expected_start_ms = 0_i64;
+        let mut window_count = 0_usize;
+        // A fake push sink: every sample must arrive once, in order, through bounded windows.
+        while let Some((start_ms, samples)) = windows.next_window().unwrap() {
+            assert_eq!(start_ms, expected_start_ms);
+            assert!(samples.len() <= ms_to_samples(FILE_WINDOW_MS));
+            for (offset, &sample) in samples.iter().enumerate() {
+                assert_eq!(sample, ((pushed + offset) % 32_768) as i16);
+            }
+            pushed += samples.len();
+            expected_start_ms += samples_to_ms(samples.len());
+            window_count += 1;
+        }
+        assert_eq!(window_count, 5);
+        assert_eq!(pushed, ms_to_samples(total_ms));
+        assert_eq!(requests.len(), 5);
+        assert!(requests.iter().all(|&(_, len_ms)| len_ms <= FILE_WINDOW_MS));
+        assert_eq!(requests[0], (0, FILE_WINDOW_MS));
+        assert_eq!(
+            requests.last().copied(),
+            Some((FILE_WINDOW_MS * 4, total_ms - FILE_WINDOW_MS * 4))
+        );
+    }
+
     #[tokio::test]
-    async fn transcribe_pcm_empty_audio_has_no_fake_segments() {
-        let segments = transcribe_pcm(Track::Me, SttHints::default(), Vec::new())
+    async fn blocking_push_holds_the_read_loop_in_step() {
+        use std::sync::{
+            Condvar,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        use tokio::sync::oneshot;
+
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read_counter = Arc::clone(&reads);
+        let windows = WindowReader::new(5_000, 1_000, move |_start_ms, len_ms| {
+            read_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![7_i16; ms_to_samples(len_ms)])
+        });
+        let pushes = Arc::new(AtomicUsize::new(0));
+        let push_counter = Arc::clone(&pushes);
+        let (started_tx, started_rx) = oneshot::channel();
+        let started = Arc::new(Mutex::new(Some(started_tx)));
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let push_gate = Arc::clone(&gate);
+        let push = move |_state: &mut (), _start_ms: i64, _samples: &[i16]| -> AppResult<()> {
+            let call = push_counter.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                if let Some(tx) = started.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let (lock, ready) = &*push_gate;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = ready.wait(released).unwrap();
+                }
+            }
+            Ok(())
+        };
+
+        let pump = tokio::spawn(pump_windows_blocking(
+            windows,
+            (),
+            None,
+            push,
+            None,
+            |_state: &()| {},
+        ));
+        started_rx.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            1,
+            "the loop must not read another window while push is blocked"
+        );
+        assert_eq!(pushes.load(Ordering::SeqCst), 1);
+
+        {
+            let (lock, ready) = &*gate;
+            *lock.lock().unwrap() = true;
+            ready.notify_all();
+        }
+        let (_, ()) = pump.await.unwrap().unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 5);
+        assert_eq!(pushes.load(Ordering::SeqCst), 5);
+    }
+
+    #[test]
+    fn windowed_echo_suppression_matches_the_whole_file_gate() {
+        let rate = STT_SAMPLE_RATE_HZ as usize;
+        let len = rate * 32 / 10;
+        let bursts = |seed: u32, amplitude: f32| -> Vec<f32> {
+            let mut state = seed;
+            (0..len)
+                .map(|index| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    if index % 4_000 < 2_400 {
+                        (state as f32 / u32::MAX as f32 * 2.0 - 1.0) * amplitude
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        };
+        let others = bursts(7, 0.3);
+        let lag = rate * 40 / 1_000;
+        let mut me: Vec<f32> = (0..len)
+            .map(|index| {
+                index
+                    .checked_sub(lag)
+                    .map_or(0.0, |prior| others[prior] * 0.5)
+            })
+            .collect();
+        let voice = bursts(11, 0.6);
+        for index in 2 * rate..len {
+            me[index] += voice[index];
+        }
+        let pcm = |samples: &[f32]| -> Vec<i16> {
+            samples
+                .iter()
+                .map(|&sample| (sample * 32_767.0).round().clamp(-32_768.0, 32_767.0) as i16)
+                .collect()
+        };
+        let raw_me = pcm(&me);
+        let raw_others = pcm(&others);
+        let mut stereo = Vec::with_capacity(len * 2);
+        for (left, right) in raw_me.iter().zip(&raw_others) {
+            stereo.push(*left);
+            stereo.push(*right);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gated.wav");
+        write_test_wav(&path, STT_SAMPLE_RATE_HZ, 2, &stereo);
+
+        let duration_ms = RecordingReader::open(&path).unwrap().duration_ms();
+        let total_samples = ms_to_samples(duration_ms);
+        let mut old_me = RecordingReader::open(&path).unwrap();
+        let mut old_others = RecordingReader::open(&path).unwrap();
+        let mut old_gate = GatedRecording::new(|from: usize, count: usize| {
+            let start_ms = samples_to_ms(from);
+            let len_ms = samples_to_ms(count);
+            Ok((
+                to_pcm(&old_me.read(start_ms, len_ms, Channel::Me)?),
+                to_pcm(&old_others.read(start_ms, len_ms, Channel::Others)?),
+            ))
+        });
+        let whole_file = old_gate.samples(0, total_samples).unwrap();
+
+        let mut windows = echo_gated_windows(
+            RecordingReader::open(&path).unwrap(),
+            RecordingReader::open(&path).unwrap(),
+            duration_ms,
+            500,
+        );
+        let mut windowed = Vec::new();
+        let mut window_count = 0_usize;
+        while let Some((start_ms, samples)) = windows.next_window().unwrap() {
+            assert_eq!(start_ms, samples_to_ms(windowed.len()));
+            assert!(samples.len() <= ms_to_samples(500));
+            windowed.extend_from_slice(&samples);
+            window_count += 1;
+        }
+        assert!(window_count > 5, "the fixture must cross window edges");
+        assert_eq!(windowed, whole_file);
+        assert_eq!(windowed.len(), total_samples);
+        // The gate really ran; this would pass trivially if the bleed were untouched.
+        assert_ne!(windowed, raw_me);
+    }
+
+    #[tokio::test]
+    async fn transcribe_windows_empty_audio_has_no_fake_segments() {
+        let windows = WindowReader::new(0, FILE_WINDOW_MS, |_, _| Ok(Vec::new()));
+        let segments = transcribe_windows(Track::Me, SttHints::default(), windows)
             .await
             .expect("empty PCM has nothing to recognize");
+        assert!(segments.is_empty());
+
+        let empty_read = WindowReader::new(FILE_WINDOW_MS, FILE_WINDOW_MS, |_, _| Ok(Vec::new()));
+        let segments = transcribe_windows(Track::Me, SttHints::default(), empty_read)
+            .await
+            .expect("an empty read has nothing to recognize");
         assert!(segments.is_empty());
     }
 
