@@ -83,6 +83,35 @@ print_cmd() {
   printf '%s\n' "$out"
 }
 
+# Same lookup logic as scripts/sign-local.sh: classify an identity from the two
+# `security find-identity` outputs.
+# Args: identity_name, all_identities_output (no -v), valid_identities_output (-v).
+# Prints one tab-separated line:
+#   valid<TAB><match> | untrusted<TAB><match> | missing
+classify_signing_identity() {
+  local identity="$1"
+  local all_output="$2"
+  local valid_output="$3"
+  local quoted="\"$identity\""
+  local valid_line all_line
+
+  # -v lists only identities that are trusted/valid for code signing.
+  valid_line="$(printf '%s\n' "$valid_output" | grep -F "$quoted" | head -n 1 || true)"
+  if [ -n "$valid_line" ]; then
+    printf 'valid\t%s\n' "$valid_line"
+    return 0
+  fi
+
+  # Without -v, an untrusted self-signed certificate is still listed.
+  all_line="$(printf '%s\n' "$all_output" | grep -F "$quoted" | head -n 1 || true)"
+  if [ -n "$all_line" ]; then
+    printf 'untrusted\t%s\n' "$all_line"
+    return 0
+  fi
+
+  printf 'missing\n'
+}
+
 cd "$REPO_ROOT"
 
 # Put the workspace-local Rust toolchain on PATH and keep builds memory-friendly.
@@ -167,12 +196,22 @@ section "Signing and notarization readiness"
 if [ -n "$SIGN_IDENTITY" ]; then
   say "  Signing:      Developer ID via APPLE_SIGNING_IDENTITY=\"$SIGN_IDENTITY\""
   say "                (Tauri gets --config '{\"bundle\":{\"macOS\":{\"signingIdentity\":null}}}')"
-  KEYCHAIN_IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
-  if printf '%s\n' "$KEYCHAIN_IDENTITIES" | grep -Fq "\"$SIGN_IDENTITY\""; then
-    say "                identity found in Keychain"
-  else
-    say "  Warning:      identity \"$SIGN_IDENTITY\" was not found in Keychain; codesign will fail."
-  fi
+  KEYCHAIN_ALL="$(security find-identity -p codesigning 2>/dev/null || true)"
+  KEYCHAIN_VALID="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  IDENTITY_CLASSIFICATION="$(classify_signing_identity "$SIGN_IDENTITY" "$KEYCHAIN_ALL" "$KEYCHAIN_VALID")"
+  IDENTITY_STATE="$(printf '%s\n' "$IDENTITY_CLASSIFICATION" | cut -f1)"
+  case "$IDENTITY_STATE" in
+    valid)
+      say "                identity found in Keychain and trusted for code signing"
+      ;;
+    untrusted)
+      say "  Warning:      identity \"$SIGN_IDENTITY\" is listed in Keychain but is NOT trusted for code signing."
+      say "                Trust it in Keychain Access: double-click the certificate → Trust → Code Signing: Always Trust"
+      ;;
+    *)
+      say "  Warning:      identity \"$SIGN_IDENTITY\" was not found in Keychain; codesign will fail."
+      ;;
+  esac
 else
   say "  Signing:      local ad-hoc (signingIdentity \"-\" from tauri.conf.json)"
 fi

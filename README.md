@@ -85,18 +85,26 @@ permissions (TCC) to the app's code signature and location. Ad-hoc signatures ch
 rebuild, so macOS treats each rebuild as a new app and asks again. Create a local
 code-signing certificate once in **Keychain Access** (Certificate Assistant → Create a
 Certificate…; name `AI Notetaker Local Dev`, Identity Type Self Signed Root, Certificate
-Type Code Signing, keychain `login`), then sign local builds with:
+Type Code Signing, keychain `login`), then **trust it**: double-click the certificate in
+Keychain Access and set **Trust → Code Signing → Always Trust** (enter your admin password
+if prompted). A self-signed certificate is listed in the Keychain immediately but is not
+valid for signing until it is trusted. Then sign local builds with:
 
 ```sh
-./scripts/sign-local.sh --check        # verify the identity exists (read-only)
+./scripts/sign-local.sh --check        # verify the identity exists and is trusted (read-only)
 ./scripts/sign-local.sh                # codesign + verify the built .app
 ```
 
 `sign-local.sh` never creates, imports, or trusts certificates and never writes to the
-Keychain; it only reads `security find-identity -v -p codesigning`. If the identity is
-missing it prints the exact Keychain Access steps and exits with status `2` without changing
-anything. Set `SIGNING_IDENTITY="My Local Cert"` to use another identity, and pass an
+Keychain; it only reads the identity lists from `security find-identity -p codesigning` and
+`security find-identity -v -p codesigning`. If the identity is missing it prints the exact
+Keychain Access creation and trust steps and exits with status `2` without changing
+anything; if the certificate is listed but untrusted it prints the Trust step and exits `2`
+as well. Set `SIGNING_IDENTITY="My Local Cert"` to use another identity, and pass an
 optional `.app` path to sign a specific bundle.
+
+Signing enables the hardened runtime (`codesign --options runtime`); after installing, launch
+the signed app and start/stop one recording to confirm it launches and captures audio.
 
 Install the signed app to `/Applications`:
 
