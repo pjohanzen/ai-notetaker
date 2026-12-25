@@ -120,7 +120,7 @@ fn system_audio_permission() -> PermissionState {
     }
 }
 
-async fn request_mic_permission() -> AppResult<()> {
+async fn prompt_mic_permission() -> AppResult<()> {
     let rx = {
         // SAFETY: `AVMediaTypeAudio` is a standard static AVFoundation constant.
         let Some(media_type) = (unsafe { AVMediaTypeAudio }) else {
@@ -180,11 +180,21 @@ pub fn permissions() -> PermissionReport {
     }
 }
 
+/// Requests microphone access only. Never prompts for system audio or Screen Recording.
+pub fn request_mic_permission() -> BoxFuture<'static, AppResult<PermissionState>> {
+    Box::pin(async move {
+        if mic_permission() == PermissionState::NotDetermined {
+            prompt_mic_permission().await?;
+        }
+        Ok(mic_permission())
+    })
+}
+
 pub fn request_permissions() -> BoxFuture<'static, AppResult<PermissionReport>> {
     Box::pin(async move {
         let current = permissions();
         if current.microphone == PermissionState::NotDetermined {
-            request_mic_permission().await?;
+            prompt_mic_permission().await?;
         }
         if current.system_audio == PermissionState::NotDetermined {
             request_system_audio_permission().await?;

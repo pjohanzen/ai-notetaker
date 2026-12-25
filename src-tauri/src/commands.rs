@@ -16,10 +16,10 @@ use crate::{
     audio,
     contracts::{
         AnchorDraft, ApiKey, AppError, AppResult, AppleSpeechStatus, AudioLayout, AudioRetention,
-        GlossaryDraft, GlossaryTerm, ImportProgress, ImportStage, Meeting, MeetingDetail,
-        MeetingStatus, ModelId, ModelInfo, NewMeeting, OutsideRecording, PermissionReport,
-        PermissionState, PrivacyPane, RecordingState, SearchHit, SecretId, SecretsStatus, Settings,
-        Space, WebhookEvent, event,
+        CaptureMode, GlossaryDraft, GlossaryTerm, ImportProgress, ImportStage, Meeting,
+        MeetingDetail, MeetingKind, MeetingStatus, ModelId, ModelInfo, NewMeeting,
+        OutsideRecording, PermissionReport, PermissionState, PrivacyPane, RecordingState,
+        SearchHit, SecretId, SecretsStatus, Settings, Space, WebhookEvent, event,
     },
     copilot, detect,
     helper::ModelHelper,
@@ -395,11 +395,95 @@ pub async fn start_recording(
     start_recording_now(&app, title, event_id, space).await
 }
 
-/// Starts a quick microphone-only voice memo. Implemented in Phase 6 Cycle 1.
+/// Starts a quick microphone-only voice memo.
 #[tauri::command]
 pub async fn start_voice_memo(app: AppHandle, space: Option<String>) -> AppResult<Meeting> {
-    let _ = (app, space);
-    Err(AppError::NotImplemented("start_voice_memo".into()))
+    start_voice_memo_now(&app, space).await
+}
+
+/// Resolves where a voice memo goes: an explicit Space wins, then the configured default, then
+/// the vault folder itself (`None`).
+pub(crate) fn resolve_voice_memo_space(
+    explicit: Option<String>,
+    configured: &str,
+) -> Option<String> {
+    let explicit = explicit
+        .as_deref()
+        .map(str::trim)
+        .filter(|space| !space.is_empty());
+    let configured = configured.trim();
+    explicit
+        .or_else(|| (!configured.is_empty()).then_some(configured))
+        .map(str::to_owned)
+}
+
+/// Starts a voice memo. Shared by the command and [`recording_from_outside`].
+pub(crate) async fn start_voice_memo_now(
+    app: &AppHandle,
+    space: Option<String>,
+) -> AppResult<Meeting> {
+    let state = app.state::<AppState>();
+    let mut session = state.session.lock().await;
+    if session.is_some() {
+        return Err(AppError::Busy("A recording is already running.".into()));
+    }
+
+    // Microphone only: a voice memo never needs or asks for system audio permission.
+    let mut microphone = audio::permissions().microphone;
+    if microphone == PermissionState::NotDetermined {
+        microphone = audio::request_mic_permission().await?;
+    }
+    if microphone != PermissionState::Granted {
+        return Err(AppError::MicrophoneDenied(
+            "Allow microphone access in System Settings, then start a voice memo again.".into(),
+        ));
+    }
+
+    let settings = state.store.settings()?;
+    let hints = state.store.stt_hints(&settings)?;
+    let resolved_space = resolve_voice_memo_space(space, &settings.voice_memo_space);
+    let title = format!(
+        "Voice Memo {}",
+        chrono::Local::now().format("%Y-%m-%d %H:%M")
+    );
+    let meeting = state.store.create_meeting_in(
+        Some(&title),
+        MeetingStatus::Recording,
+        &NewMeeting {
+            space: resolved_space,
+            local_only: false,
+            audio_layout: AudioLayout::Mixed,
+            kind: MeetingKind::VoiceMemo,
+        },
+    )?;
+    // Before capture starts, so detection never takes our own microphone for a meeting.
+    detect::recording_started(app);
+    let started = Session::start(
+        app,
+        state.store.clone(),
+        &meeting,
+        state.recording_path(&meeting.id),
+        SttEngine::from_settings(&settings, &state),
+        hints,
+        Arc::clone(&state.echo_suppression),
+        CaptureMode::MicOnly,
+    );
+    match started {
+        Ok(running) => {
+            let _ = app.emit(event::RECORDING_STATE, running.state());
+            *session = Some(running);
+            drop(session);
+            tray::refresh(app);
+            inbox::recording_changed(app);
+            Ok(meeting)
+        }
+        Err(error) => {
+            detect::recording_stopped(app);
+            // Nothing was captured, so leave no empty meeting behind.
+            let _ = state.store.delete_meeting(&meeting.id);
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -422,6 +506,8 @@ pub enum OutsideRequest {
     Stop,
     /// Stop when recording, otherwise start.
     Toggle,
+    /// Start a microphone-only voice memo.
+    StartVoiceMemo,
 }
 
 /// Starts or stops a recording for the menu bar item or the global shortcut, the same way the
@@ -431,7 +517,7 @@ pub(crate) fn recording_from_outside(app: &AppHandle, request: OutsideRequest) {
     tauri::async_runtime::spawn(async move {
         let recording = app.state::<AppState>().session.lock().await.is_some();
         let mut join = None;
-        let start = match request {
+        let action = match request {
             OutsideRequest::Start { event_id } => Some(event_id),
             OutsideRequest::JoinAndStart { event_id } => {
                 join = Some(event_id.clone());
@@ -440,8 +526,30 @@ pub(crate) fn recording_from_outside(app: &AppHandle, request: OutsideRequest) {
             OutsideRequest::Stop => None,
             OutsideRequest::Toggle if recording => None,
             OutsideRequest::Toggle => Some(None),
+            OutsideRequest::StartVoiceMemo => {
+                let result = start_voice_memo_now(&app, None).await;
+                let report = match result {
+                    Ok(meeting) => OutsideRecording {
+                        meeting: Some(meeting),
+                        recording: true,
+                        error: None,
+                    },
+                    Err(error) => OutsideRecording {
+                        meeting: None,
+                        recording: app.state::<AppState>().session.lock().await.is_some(),
+                        error: Some(error),
+                    },
+                };
+                if report.error.is_some()
+                    && let Some(window) = app.get_webview_window(crate::MAIN_WINDOW)
+                {
+                    let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+                }
+                let _ = app.emit(event::RECORDING_CHANGED_OUTSIDE, report);
+                return;
+            }
         };
-        let (result, started) = match start {
+        let (result, started) = match action {
             Some(event_id) => (start_recording_now(&app, None, event_id, None).await, true),
             None => (stop_recording_now(&app).await, false),
         };
@@ -537,6 +645,7 @@ pub(crate) async fn start_recording_now(
         SttEngine::from_settings(&settings, &state),
         hints,
         Arc::clone(&state.echo_suppression),
+        CaptureMode::Meeting,
     );
     match started {
         Ok(running) => {
@@ -742,4 +851,27 @@ pub async fn enhance_notes(
     insights::follow_up_enhancement(&app, id.clone(), allow_cloud);
     webhooks::dispatch_automatic(&app, WebhookEvent::MeetingEnhanced, &id, None);
     state.store.meeting(&id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_memo_space_uses_explicit_then_configured_then_vault_root() {
+        assert_eq!(
+            resolve_voice_memo_space(Some("Clients/Acme".into()), "Voice Memos"),
+            Some("Clients/Acme".into())
+        );
+        assert_eq!(
+            resolve_voice_memo_space(None, "Voice Memos"),
+            Some("Voice Memos".into())
+        );
+        assert_eq!(
+            resolve_voice_memo_space(Some("  ".into()), "Voice Memos"),
+            Some("Voice Memos".into())
+        );
+        assert_eq!(resolve_voice_memo_space(None, ""), None);
+        assert_eq!(resolve_voice_memo_space(Some("".into()), "  "), None);
+    }
 }
