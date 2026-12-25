@@ -4,12 +4,12 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
 use crate::contracts::{
     AppError, AppResult, Commitment, CommitmentDraft, CommitmentFilter, CommitmentHubFilter,
-    CommitmentHubPage, CommitmentStatus,
+    CommitmentHubItem, CommitmentHubPage, CommitmentStatus,
 };
 use crate::memory::{
     ChunkDraft, ChunkEmbeddingWrite, ChunkSource, PendingChunk, StoredPassageRow, VectorHeapItem,
@@ -143,6 +143,53 @@ fn ensure_meeting_exists(conn: &Connection, meeting_id: &str) -> AppResult<Strin
         .optional()
         .map_err(storage_err)?
         .ok_or_else(|| AppError::NotFound(format!("Meeting not found: {meeting_id}")))
+}
+
+fn escape_like(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn meeting_has_audio(
+    audio_path: Option<&str>,
+    audio_expires_at: Option<&str>,
+    now: &DateTime<Utc>,
+) -> bool {
+    let Some(_path) = audio_path.map(str::trim).filter(|path| !path.is_empty()) else {
+        return false;
+    };
+    match audio_expires_at {
+        None => true,
+        Some(expires_at) => DateTime::parse_from_rfc3339(expires_at)
+            .is_ok_and(|expires| expires.with_timezone(&Utc) > *now),
+    }
+}
+
+fn push_hub_space_filter(
+    sql: &mut String,
+    args: &mut Vec<rusqlite::types::Value>,
+    space: Option<&SpacePath>,
+) {
+    let Some(space) = space else {
+        return;
+    };
+    if space.is_root() {
+        sql.push_str(" AND m.space = ''");
+        return;
+    }
+    let raw = space.as_str();
+    sql.push_str(" AND (m.space = ? OR m.space LIKE ? ESCAPE '\\')");
+    args.push(raw.to_owned().into());
+    args.push(format!("{}/%", escape_like(raw)).into());
 }
 
 fn now_rfc3339() -> String {
@@ -344,12 +391,160 @@ impl Store {
         rows.collect::<Result<Vec<_>, _>>().map_err(storage_err)
     }
 
-    /// Cross-meeting Commitments Hub. Implemented in Phase 6 Cycle 1.
+    /// Cross-meeting Commitments Hub: one page of items plus status counts and owner choices
+    /// over the filtered scope.
     pub fn list_commitments_hub(
         &self,
-        _filter: &CommitmentHubFilter,
+        filter: &CommitmentHubFilter,
     ) -> AppResult<CommitmentHubPage> {
-        Err(AppError::NotImplemented("list_commitments_hub".into()))
+        let conn = self.lock_conn();
+        let space_scope = match filter.space.as_deref() {
+            None => None,
+            Some(raw) if raw.trim().is_empty() => Some(SpacePath::default()),
+            Some(raw) => Some(SpacePath::parse(raw)?),
+        };
+
+        let mut base_sql = String::from(
+            " FROM commitments c
+              JOIN meetings m ON m.id = c.meeting_id
+              WHERE 1 = 1",
+        );
+        let mut base_args: Vec<rusqlite::types::Value> = Vec::new();
+        push_hub_space_filter(&mut base_sql, &mut base_args, space_scope.as_ref());
+
+        if let Some(owner) = filter
+            .owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|owner| !owner.is_empty())
+        {
+            base_sql.push_str(" AND LOWER(COALESCE(c.owner, '')) LIKE ? ESCAPE '\\'");
+            base_args.push(format!("%{}%", escape_like(&owner.to_lowercase())).into());
+        }
+        if let Some(query) = filter
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|query| !query.is_empty())
+        {
+            let pattern = format!("%{}%", escape_like(&query.to_lowercase()));
+            base_sql.push_str(
+                " AND (LOWER(c.text) LIKE ? ESCAPE '\\'
+                    OR LOWER(COALESCE(c.owner, '')) LIKE ? ESCAPE '\\'
+                    OR LOWER(COALESCE(c.due_hint, '')) LIKE ? ESCAPE '\\'
+                    OR LOWER(m.title) LIKE ? ESCAPE '\\')",
+            );
+            for _ in 0..4 {
+                base_args.push(pattern.clone().into());
+            }
+        }
+
+        let count_sql = format!(
+            "SELECT COALESCE(SUM(CASE WHEN c.status = 'open' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN c.status = 'done' THEN 1 ELSE 0 END), 0){base_sql}"
+        );
+        let (open_raw, done_raw): (i64, i64) = conn
+            .prepare(&count_sql)
+            .map_err(storage_err)?
+            .query_row(params_from_iter(base_args.iter()), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .map_err(storage_err)?;
+        let open_count = u32::try_from(open_raw).unwrap_or(u32::MAX);
+        let done_count = u32::try_from(done_raw).unwrap_or(u32::MAX);
+        let total = match filter.status {
+            Some(CommitmentStatus::Open) => open_count,
+            Some(CommitmentStatus::Done) => done_count,
+            None => open_count.saturating_add(done_count),
+        };
+
+        let mut owners_sql = String::from(
+            "SELECT c.owner
+             FROM commitments c
+             JOIN meetings m ON m.id = c.meeting_id
+             WHERE c.owner IS NOT NULL",
+        );
+        let mut owners_args = Vec::new();
+        push_hub_space_filter(&mut owners_sql, &mut owners_args, space_scope.as_ref());
+        let mut owners_stmt = conn.prepare(&owners_sql).map_err(storage_err)?;
+        let owner_rows = owners_stmt
+            .query_map(params_from_iter(owners_args), |row| row.get::<_, String>(0))
+            .map_err(storage_err)?;
+        let mut seen_owners = HashSet::new();
+        let mut owners = Vec::new();
+        for row in owner_rows {
+            let raw = row.map_err(storage_err)?;
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && seen_owners.insert(trimmed.to_owned()) {
+                owners.push(trimmed.to_owned());
+            }
+        }
+        owners.sort_by(|a, b| {
+            a.to_lowercase()
+                .cmp(&b.to_lowercase())
+                .then_with(|| a.cmp(b))
+        });
+
+        let mut item_sql = format!(
+            "SELECT c.id, c.meeting_id, m.title, m.created_at, m.space, m.local_only,
+                    m.audio_path, m.audio_expires_at, c.owner, c.text, c.status,
+                    c.due_hint, c.timestamp_ms, c.created_at{base_sql}"
+        );
+        let mut item_args = base_args;
+        if let Some(status) = filter.status {
+            item_sql.push_str(" AND c.status = ?");
+            item_args.push(status_to_str(status).to_owned().into());
+        }
+        item_sql.push_str(
+            " ORDER BY CASE c.status WHEN 'open' THEN 0 ELSE 1 END ASC,
+                       c.created_at DESC,
+                       c.rowid DESC
+               LIMIT ? OFFSET ?",
+        );
+        let limit = filter.limit.unwrap_or(100).clamp(1, 200);
+        let offset = filter.offset.unwrap_or(0);
+        item_args.push(i64::from(limit).into());
+        item_args.push(i64::from(offset).into());
+
+        let now = Utc::now();
+        let mut item_stmt = conn.prepare(&item_sql).map_err(storage_err)?;
+        let item_rows = item_stmt
+            .query_map(params_from_iter(item_args), |row| {
+                let status_str: String = row.get(10)?;
+                let audio_path: Option<String> = row.get(6)?;
+                let audio_expires_at: Option<String> = row.get(7)?;
+                Ok(CommitmentHubItem {
+                    id: row.get(0)?,
+                    meeting_id: row.get(1)?,
+                    meeting_title: row.get(2)?,
+                    meeting_created_at: row.get(3)?,
+                    meeting_space: row.get(4)?,
+                    meeting_local_only: row.get::<_, i64>(5)? != 0,
+                    meeting_has_audio: meeting_has_audio(
+                        audio_path.as_deref(),
+                        audio_expires_at.as_deref(),
+                        &now,
+                    ),
+                    owner: row.get(8)?,
+                    text: row.get(9)?,
+                    status: status_from_str(&status_str)?,
+                    due_hint: row.get(11)?,
+                    timestamp_ms: row.get(12)?,
+                    created_at: row.get(13)?,
+                })
+            })
+            .map_err(storage_err)?;
+        let items = item_rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage_err)?;
+
+        Ok(CommitmentHubPage {
+            items,
+            total,
+            open_count,
+            done_count,
+            owners,
+        })
     }
 
     /// One a person wrote. Blank text is `InvalidInput`.
@@ -861,5 +1056,659 @@ impl Store {
             map.insert(rowid, data);
         }
         Ok(map)
+    }
+}
+
+#[cfg(test)]
+mod hub_tests {
+    use std::collections::HashSet;
+    use std::fs;
+    use std::path::PathBuf;
+
+    use rusqlite::params;
+    use tempfile::TempDir;
+
+    use crate::contracts::{
+        AppError, Commitment, CommitmentDraft, CommitmentHubFilter, CommitmentHubPage,
+        CommitmentStatus, Meeting, MeetingStatus, NewMeeting, Settings,
+    };
+    use crate::storage::Store;
+    use crate::storage::db::storage_err;
+
+    struct HubEnv {
+        _root: TempDir,
+        vault: PathBuf,
+        store: Store,
+    }
+
+    impl HubEnv {
+        fn new() -> Self {
+            let root = TempDir::new().unwrap();
+            let vault = root.path().join("vault");
+            let audio = root.path().join("audio");
+            fs::create_dir_all(&vault).unwrap();
+            fs::create_dir_all(&audio).unwrap();
+            let store = Store::open_with_trasher(
+                &root.path().join("data").join("notetaker.sqlite3"),
+                &audio,
+                Box::new(|_| Ok(())),
+            )
+            .unwrap();
+            store
+                .save_settings(&Settings {
+                    vault_path: Some(vault.to_string_lossy().into_owned()),
+                    ..Settings::default()
+                })
+                .unwrap();
+            Self {
+                _root: root,
+                vault,
+                store,
+            }
+        }
+
+        fn meeting(&self, title: &str, space: &str, local_only: bool) -> Meeting {
+            if !space.is_empty() {
+                fs::create_dir_all(self.vault.join(space)).unwrap();
+            }
+            self.store
+                .create_meeting_in(
+                    Some(title),
+                    MeetingStatus::Ready,
+                    &NewMeeting {
+                        space: (!space.is_empty()).then(|| space.to_owned()),
+                        local_only,
+                        ..NewMeeting::default()
+                    },
+                )
+                .unwrap()
+        }
+
+        fn commitment(&self, meeting_id: &str, owner: Option<&str>, text: &str) -> Commitment {
+            self.store
+                .create_commitment(meeting_id, &draft(owner, text, None, None))
+                .unwrap()
+        }
+
+        fn hub(&self, filter: &CommitmentHubFilter) -> CommitmentHubPage {
+            self.store.list_commitments_hub(filter).unwrap()
+        }
+
+        fn set_created_at(&self, id: &str, created_at: &str) {
+            self.store
+                .with_conn(|conn| {
+                    conn.execute(
+                        "UPDATE commitments SET created_at = ?2 WHERE id = ?1",
+                        params![id, created_at],
+                    )
+                    .map(|_| ())
+                    .map_err(storage_err)
+                })
+                .unwrap();
+        }
+
+        fn set_audio_fields(
+            &self,
+            meeting_id: &str,
+            audio_path: Option<&str>,
+            audio_expires_at: Option<&str>,
+        ) {
+            self.store
+                .with_conn(|conn| {
+                    conn.execute(
+                        "UPDATE meetings SET audio_path = ?2, audio_expires_at = ?3 WHERE id = ?1",
+                        params![meeting_id, audio_path, audio_expires_at],
+                    )
+                    .map(|_| ())
+                    .map_err(storage_err)
+                })
+                .unwrap();
+        }
+    }
+
+    fn draft(
+        owner: Option<&str>,
+        text: &str,
+        due_hint: Option<&str>,
+        timestamp_ms: Option<i64>,
+    ) -> CommitmentDraft {
+        CommitmentDraft {
+            owner: owner.map(ToOwned::to_owned),
+            text: text.to_owned(),
+            due_hint: due_hint.map(ToOwned::to_owned),
+            timestamp_ms,
+        }
+    }
+
+    #[test]
+    fn hub_empty_database_returns_empty_page() {
+        let env = HubEnv::new();
+        let page = env.hub(&CommitmentHubFilter::default());
+        assert!(page.items.is_empty());
+        assert_eq!(page.total, 0);
+        assert_eq!(page.open_count, 0);
+        assert_eq!(page.done_count, 0);
+        assert!(page.owners.is_empty());
+    }
+
+    #[test]
+    fn hub_aggregates_across_meetings_spaces_statuses_and_metadata() {
+        let env = HubEnv::new();
+        let root = env.meeting("Root Sync", "", false);
+        let clients = env.meeting("Acme Kickoff", "Clients", false);
+        let acme = env.meeting("Acme Follow-up", "Clients/Acme", true);
+
+        let root_c = env
+            .store
+            .create_commitment(
+                &root.id,
+                &draft(Some("Zoe"), "Send proposal", Some("by Friday"), Some(4_000)),
+            )
+            .unwrap();
+        let clients_c = env.commitment(&clients.id, Some("alice"), "Review contract");
+        let acme_c = env.commitment(&acme.id, None, "Book room");
+
+        env.set_created_at(&root_c.id, "2026-01-01T00:00:00Z");
+        env.set_created_at(&clients_c.id, "2026-01-03T00:00:00Z");
+        env.set_created_at(&acme_c.id, "2026-01-02T00:00:00Z");
+        env.store
+            .set_commitment_status(&clients_c.id, CommitmentStatus::Done)
+            .unwrap();
+
+        let page = env.hub(&CommitmentHubFilter::default());
+        assert_eq!(page.total, 3);
+        assert_eq!(page.open_count, 2);
+        assert_eq!(page.done_count, 1);
+        assert_eq!(page.owners, vec!["alice".to_owned(), "Zoe".to_owned()]);
+        let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                acme_c.id.as_str(),
+                root_c.id.as_str(),
+                clients_c.id.as_str()
+            ]
+        );
+
+        let acme_item = page.items.iter().find(|item| item.id == acme_c.id).unwrap();
+        assert_eq!(acme_item.meeting_id, acme.id);
+        assert_eq!(acme_item.meeting_title, "Acme Follow-up");
+        assert_eq!(acme_item.meeting_created_at, acme.created_at);
+        assert_eq!(acme_item.meeting_space, "Clients/Acme");
+        assert!(acme_item.meeting_local_only);
+        assert!(!acme_item.meeting_has_audio);
+        assert!(acme_item.owner.is_none());
+        assert_eq!(acme_item.text, "Book room");
+        assert_eq!(acme_item.status, CommitmentStatus::Open);
+        assert!(acme_item.due_hint.is_none());
+        assert!(acme_item.timestamp_ms.is_none());
+        assert_eq!(acme_item.created_at, "2026-01-02T00:00:00Z");
+
+        let root_item = page.items.iter().find(|item| item.id == root_c.id).unwrap();
+        assert_eq!(root_item.meeting_id, root.id);
+        assert_eq!(root_item.meeting_title, "Root Sync");
+        assert_eq!(root_item.meeting_created_at, root.created_at);
+        assert_eq!(root_item.meeting_space, "");
+        assert!(!root_item.meeting_local_only);
+        assert!(!root_item.meeting_has_audio);
+        assert_eq!(root_item.owner.as_deref(), Some("Zoe"));
+        assert_eq!(root_item.due_hint.as_deref(), Some("by Friday"));
+        assert_eq!(root_item.timestamp_ms, Some(4_000));
+        assert_eq!(root_item.status, CommitmentStatus::Open);
+
+        let done_item = page
+            .items
+            .iter()
+            .find(|item| item.id == clients_c.id)
+            .unwrap();
+        assert_eq!(done_item.status, CommitmentStatus::Done);
+        assert_eq!(done_item.meeting_space, "Clients");
+    }
+
+    #[test]
+    fn hub_space_filter_covers_root_nested_and_rejects_unsafe_paths() {
+        let env = HubEnv::new();
+        let root_m = env.meeting("Root", "", false);
+        let clients_m = env.meeting("Clients", "Clients", false);
+        let acme_m = env.meeting("Acme", "Clients/Acme", false);
+        let extra_m = env.meeting("Extra", "ClientsExtra", false);
+        let root_c = env.commitment(&root_m.id, None, "root item");
+        let clients_c = env.commitment(&clients_m.id, None, "clients item");
+        let acme_c = env.commitment(&acme_m.id, None, "acme item");
+        let extra_c = env.commitment(&extra_m.id, None, "extra item");
+
+        let all = env.hub(&CommitmentHubFilter::default());
+        assert_eq!(all.total, 4);
+
+        let root_page = env.hub(&CommitmentHubFilter {
+            space: Some(String::new()),
+            ..Default::default()
+        });
+        assert_eq!(root_page.total, 1);
+        assert_eq!(root_page.items[0].id, root_c.id);
+
+        let trimmed_root = env.hub(&CommitmentHubFilter {
+            space: Some("   ".into()),
+            ..Default::default()
+        });
+        assert_eq!(trimmed_root.total, 1);
+        assert_eq!(trimmed_root.items[0].id, root_c.id);
+
+        let clients_page = env.hub(&CommitmentHubFilter {
+            space: Some("Clients".into()),
+            ..Default::default()
+        });
+        let mut ids: Vec<&str> = clients_page
+            .items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        let mut expected = vec![clients_c.id.as_str(), acme_c.id.as_str()];
+        expected.sort_unstable();
+        assert_eq!(ids, expected);
+        assert_eq!(clients_page.total, 2);
+        assert_eq!(clients_page.open_count, 2);
+        assert_eq!(clients_page.done_count, 0);
+        assert!(clients_page.items.iter().all(|item| item.id != extra_c.id));
+
+        let acme_page = env.hub(&CommitmentHubFilter {
+            space: Some("Clients/Acme".into()),
+            ..Default::default()
+        });
+        assert_eq!(acme_page.total, 1);
+        assert_eq!(acme_page.items[0].id, acme_c.id);
+
+        for bad in ["../escape", "a\\b"] {
+            let err = env
+                .store
+                .list_commitments_hub(&CommitmentHubFilter {
+                    space: Some(bad.into()),
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert!(matches!(err, AppError::InvalidInput(_)), "{bad}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn hub_owner_and_query_filters_are_case_insensitive_and_escape_like() {
+        let env = HubEnv::new();
+        let m1 = env.meeting("Roadmap Review", "Clients", false);
+        let m2 = env.meeting("Hiring Sync", "", false);
+        let c1 = env
+            .store
+            .create_commitment(
+                &m1.id,
+                &draft(
+                    Some("Alice Smith"),
+                    "Send 50% discount",
+                    Some("by Friday"),
+                    None,
+                ),
+            )
+            .unwrap();
+        let c2 = env
+            .store
+            .create_commitment(
+                &m1.id,
+                &draft(
+                    Some("Bob Jones"),
+                    "Send 50x discount",
+                    Some("next week"),
+                    None,
+                ),
+            )
+            .unwrap();
+        let c3 = env.commitment(&m1.id, Some("QA_Team"), "Fix a_b issue");
+        let c4 = env
+            .store
+            .create_commitment(
+                &m1.id,
+                &draft(Some("QAxTeam"), "Fix axb issue", Some("Friday"), None),
+            )
+            .unwrap();
+        let c5 = env
+            .store
+            .create_commitment(
+                &m2.id,
+                &draft(Some("Carol"), "Call candidates", Some("by Monday"), None),
+            )
+            .unwrap();
+        let c6 = env
+            .store
+            .create_commitment(&m2.id, &draft(Some("100% Team"), "Celebrate", None, None))
+            .unwrap();
+
+        let owner_page = env.hub(&CommitmentHubFilter {
+            owner: Some("  ALICE ".into()),
+            ..Default::default()
+        });
+        assert_eq!(owner_page.total, 1);
+        assert_eq!(owner_page.items[0].id, c1.id);
+
+        let trimmed_owner = env.hub(&CommitmentHubFilter {
+            owner: Some("   ".into()),
+            ..Default::default()
+        });
+        assert_eq!(trimmed_owner.total, 6);
+
+        let percent_owner = env.hub(&CommitmentHubFilter {
+            owner: Some("%".into()),
+            ..Default::default()
+        });
+        assert_eq!(percent_owner.total, 1);
+        assert_eq!(percent_owner.items[0].id, c6.id);
+
+        let underscore_owner = env.hub(&CommitmentHubFilter {
+            owner: Some("qa_".into()),
+            ..Default::default()
+        });
+        assert_eq!(underscore_owner.total, 1);
+        assert_eq!(underscore_owner.items[0].id, c3.id);
+
+        let text_query = env.hub(&CommitmentHubFilter {
+            query: Some("CANDIDATES".into()),
+            ..Default::default()
+        });
+        assert_eq!(text_query.total, 1);
+        assert_eq!(text_query.items[0].id, c5.id);
+
+        let owner_query = env.hub(&CommitmentHubFilter {
+            query: Some("  CAROL ".into()),
+            ..Default::default()
+        });
+        assert_eq!(owner_query.total, 1);
+        assert_eq!(owner_query.items[0].id, c5.id);
+
+        let due_query = env.hub(&CommitmentHubFilter {
+            query: Some("MONDAY".into()),
+            ..Default::default()
+        });
+        assert_eq!(due_query.total, 1);
+        assert_eq!(due_query.items[0].id, c5.id);
+
+        let title_query = env.hub(&CommitmentHubFilter {
+            query: Some("roadmap".into()),
+            ..Default::default()
+        });
+        assert_eq!(title_query.total, 4);
+        assert!(
+            title_query
+                .items
+                .iter()
+                .all(|item| item.meeting_id == m1.id)
+        );
+
+        let percent_query = env.hub(&CommitmentHubFilter {
+            query: Some("50%".into()),
+            ..Default::default()
+        });
+        assert_eq!(percent_query.total, 1);
+        assert_eq!(percent_query.items[0].id, c1.id);
+
+        let underscore_query = env.hub(&CommitmentHubFilter {
+            query: Some("a_b".into()),
+            ..Default::default()
+        });
+        assert_eq!(underscore_query.total, 1);
+        assert_eq!(underscore_query.items[0].id, c3.id);
+        assert!(underscore_query.items.iter().all(|item| item.id != c4.id));
+
+        let combined = env.hub(&CommitmentHubFilter {
+            owner: Some("bob".into()),
+            query: Some("50x".into()),
+            ..Default::default()
+        });
+        assert_eq!(combined.total, 1);
+        assert_eq!(combined.items[0].id, c2.id);
+    }
+
+    #[test]
+    fn hub_pagination_orders_counts_and_keeps_owner_choices() {
+        let env = HubEnv::new();
+        let m1 = env.meeting("Alpha", "", false);
+        let m2 = env.meeting("Beta", "Clients", false);
+        let a = env.commitment(&m1.id, Some("Alice"), "one");
+        let b = env.commitment(&m2.id, Some("Bob"), "two");
+        let c = env.commitment(&m1.id, Some("Alice"), "three");
+        let d = env.commitment(&m2.id, Some("Carol"), "four");
+        let e = env.commitment(&m1.id, Some("Bob"), "five");
+        env.set_created_at(&a.id, "2026-01-01T00:00:00Z");
+        env.set_created_at(&b.id, "2026-01-03T00:00:00Z");
+        env.set_created_at(&c.id, "2026-01-04T00:00:00Z");
+        env.set_created_at(&d.id, "2026-01-02T00:00:00Z");
+        env.set_created_at(&e.id, "2026-01-05T00:00:00Z");
+        env.store
+            .set_commitment_status(&c.id, CommitmentStatus::Done)
+            .unwrap();
+        env.store
+            .set_commitment_status(&e.id, CommitmentStatus::Done)
+            .unwrap();
+
+        let all_owners = vec!["Alice".to_owned(), "Bob".to_owned(), "Carol".to_owned()];
+        let ids = |page: &CommitmentHubPage| -> Vec<String> {
+            page.items.iter().map(|item| item.id.clone()).collect()
+        };
+
+        let first = env.hub(&CommitmentHubFilter {
+            limit: Some(2),
+            ..Default::default()
+        });
+        assert_eq!(ids(&first), vec![b.id.clone(), d.id.clone()]);
+        assert_eq!(first.total, 5);
+        assert_eq!(first.open_count, 3);
+        assert_eq!(first.done_count, 2);
+        assert_eq!(first.owners, all_owners);
+
+        let second = env.hub(&CommitmentHubFilter {
+            limit: Some(2),
+            offset: Some(2),
+            ..Default::default()
+        });
+        assert_eq!(ids(&second), vec![a.id.clone(), e.id.clone()]);
+        assert_eq!(second.total, 5);
+        assert_eq!(second.open_count, 3);
+        assert_eq!(second.done_count, 2);
+        assert_eq!(second.owners, all_owners);
+
+        let third = env.hub(&CommitmentHubFilter {
+            limit: Some(2),
+            offset: Some(4),
+            ..Default::default()
+        });
+        assert_eq!(ids(&third), vec![c.id.clone()]);
+        assert_eq!(third.total, 5);
+        assert_eq!(third.owners, all_owners);
+
+        let beyond = env.hub(&CommitmentHubFilter {
+            offset: Some(99),
+            ..Default::default()
+        });
+        assert!(beyond.items.is_empty());
+        assert_eq!(beyond.total, 5);
+        assert_eq!(beyond.open_count, 3);
+        assert_eq!(beyond.done_count, 2);
+        assert_eq!(beyond.owners, all_owners);
+
+        let zero_limit = env.hub(&CommitmentHubFilter {
+            limit: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(ids(&zero_limit), vec![b.id.clone()]);
+        assert_eq!(zero_limit.total, 5);
+
+        let open_page = env.hub(&CommitmentHubFilter {
+            status: Some(CommitmentStatus::Open),
+            limit: Some(1),
+            ..Default::default()
+        });
+        assert_eq!(ids(&open_page), vec![b.id.clone()]);
+        assert_eq!(open_page.total, 3);
+        assert_eq!(open_page.open_count, 3);
+        assert_eq!(open_page.done_count, 2);
+        assert_eq!(open_page.owners, all_owners);
+
+        let done_page = env.hub(&CommitmentHubFilter {
+            status: Some(CommitmentStatus::Done),
+            ..Default::default()
+        });
+        assert_eq!(ids(&done_page), vec![e.id.clone(), c.id.clone()]);
+        assert_eq!(done_page.total, 2);
+        assert_eq!(done_page.open_count, 3);
+        assert_eq!(done_page.done_count, 2);
+        assert_eq!(done_page.owners, all_owners);
+
+        let alice_page = env.hub(&CommitmentHubFilter {
+            owner: Some("alice".into()),
+            ..Default::default()
+        });
+        assert_eq!(ids(&alice_page), vec![a.id.clone(), c.id.clone()]);
+        assert_eq!(alice_page.total, 2);
+        assert_eq!(alice_page.open_count, 1);
+        assert_eq!(alice_page.done_count, 1);
+        assert_eq!(alice_page.owners, all_owners);
+
+        let alice_done = env.hub(&CommitmentHubFilter {
+            owner: Some("alice".into()),
+            status: Some(CommitmentStatus::Done),
+            ..Default::default()
+        });
+        assert_eq!(ids(&alice_done), vec![c.id.clone()]);
+        assert_eq!(alice_done.total, 1);
+        assert_eq!(alice_done.open_count, 1);
+        assert_eq!(alice_done.done_count, 1);
+        assert_eq!(alice_done.owners, all_owners);
+
+        let query_page = env.hub(&CommitmentHubFilter {
+            query: Some("three".into()),
+            ..Default::default()
+        });
+        assert_eq!(ids(&query_page), vec![c.id.clone()]);
+        assert_eq!(query_page.total, 1);
+        assert_eq!(query_page.open_count, 0);
+        assert_eq!(query_page.done_count, 1);
+        assert_eq!(query_page.owners, all_owners);
+    }
+
+    #[test]
+    fn hub_reports_meeting_has_audio_from_path_and_expiry() {
+        let env = HubEnv::new();
+        let active = env.meeting("Active Audio", "", false);
+        let no_path = env.meeting("No Path", "", false);
+        let expired = env.meeting("Expired Audio", "", false);
+        let no_expiry = env.meeting("No Expiry", "", false);
+        let blank = env.meeting("Blank Path", "", false);
+        let malformed = env.meeting("Malformed Expiry", "", false);
+        for meeting in [&active, &no_path, &expired, &no_expiry, &blank, &malformed] {
+            env.commitment(&meeting.id, None, &format!("item {}", meeting.title));
+        }
+
+        env.set_audio_fields(
+            &active.id,
+            Some("/tmp/active.m4a"),
+            Some("2999-01-01T00:00:00Z"),
+        );
+        env.set_audio_fields(
+            &expired.id,
+            Some("/tmp/expired.m4a"),
+            Some("2000-01-01T00:00:00Z"),
+        );
+        env.set_audio_fields(&no_expiry.id, Some("/tmp/no_expiry.m4a"), None);
+        env.set_audio_fields(&blank.id, Some("   "), Some("2999-01-01T00:00:00Z"));
+        env.set_audio_fields(
+            &malformed.id,
+            Some("/tmp/malformed.m4a"),
+            Some("not-a-timestamp"),
+        );
+
+        let page = env.hub(&CommitmentHubFilter::default());
+        let has_audio = |meeting_id: &str| {
+            page.items
+                .iter()
+                .find(|item| item.meeting_id == meeting_id)
+                .unwrap()
+                .meeting_has_audio
+        };
+        assert!(has_audio(&active.id));
+        assert!(!has_audio(&no_path.id));
+        assert!(!has_audio(&expired.id));
+        assert!(has_audio(&no_expiry.id));
+        assert!(!has_audio(&blank.id));
+        assert!(!has_audio(&malformed.id));
+    }
+
+    #[test]
+    fn hub_tombstones_keep_deleted_and_rewritten_commitments_from_returning() {
+        let env = HubEnv::new();
+        let meeting = env.meeting("Planning", "Clients", false);
+        env.store
+            .replace_extracted_commitments(
+                &meeting.id,
+                &[
+                    draft(Some("Alice"), "Send proposal.", None, None),
+                    draft(None, "Draft spec", None, None),
+                ],
+            )
+            .unwrap();
+
+        let initial = env.hub(&CommitmentHubFilter::default());
+        assert_eq!(initial.total, 2);
+        let deleted = initial
+            .items
+            .iter()
+            .find(|item| item.text == "Send proposal.")
+            .unwrap();
+        let rewritten = initial
+            .items
+            .iter()
+            .find(|item| item.text == "Draft spec")
+            .unwrap();
+
+        env.store.delete_commitment(&deleted.id).unwrap();
+        env.store
+            .update_commitment(
+                &rewritten.id,
+                &draft(
+                    Some("Bob"),
+                    "Draft final spec",
+                    Some("Tuesday"),
+                    Some(5_000),
+                ),
+            )
+            .unwrap();
+
+        let after_edit = env.hub(&CommitmentHubFilter::default());
+        assert_eq!(after_edit.total, 1);
+        assert!(after_edit.items.iter().all(|item| item.id != deleted.id));
+        assert_eq!(after_edit.items[0].id, rewritten.id);
+        assert_eq!(after_edit.items[0].text, "Draft final spec");
+
+        env.store
+            .replace_extracted_commitments(
+                &meeting.id,
+                &[
+                    draft(Some("Alice"), "  send   PROPOSAL! ", None, None),
+                    draft(None, "draft spec.", None, None),
+                    draft(Some("Carol"), "New extracted item", None, None),
+                ],
+            )
+            .unwrap();
+
+        let final_page = env.hub(&CommitmentHubFilter::default());
+        assert_eq!(final_page.total, 2);
+        let texts: HashSet<&str> = final_page
+            .items
+            .iter()
+            .map(|item| item.text.as_str())
+            .collect();
+        assert!(texts.contains("Draft final spec"));
+        assert!(texts.contains("New extracted item"));
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text.to_lowercase().contains("proposal"))
+        );
+        assert!(!texts.contains("Draft spec"));
     }
 }
