@@ -88,8 +88,9 @@ pub(crate) fn resolve_note(
 /// the label that tells one export of a meeting from another is not the part cut off.
 pub(crate) fn export_file_name(meeting_title: &str, source_label: &str) -> String {
     let mut title_stem = safe_file_stem(meeting_title);
-    let room = MAX_FILE_STEM_BYTES.saturating_sub(" - ".len() + source_label.len());
-    if title_stem.len() > room && room > 0 {
+    let label_stem = safe_file_stem(source_label);
+    let room = MAX_FILE_STEM_BYTES.saturating_sub(" - ".len() + label_stem.len());
+    if room > 0 && title_stem.len() > room {
         let cut = (0..=room)
             .rev()
             .find(|&at| title_stem.is_char_boundary(at))
@@ -97,7 +98,10 @@ pub(crate) fn export_file_name(meeting_title: &str, source_label: &str) -> Strin
         title_stem.truncate(cut);
         title_stem.truncate(title_stem.trim_end().len());
     }
-    let combined = format!("{title_stem} - {source_label}");
+    if title_stem.is_empty() {
+        return format!("{label_stem}.md");
+    }
+    let combined = format!("{title_stem} - {label_stem}");
     let stem = safe_file_stem(&combined);
     format!("{stem}.md")
 }
@@ -564,5 +568,46 @@ mod tests {
         let same = fs::metadata(&folder).unwrap().dev() == fs::metadata(dir.path()).unwrap().dev();
         fs::remove_dir(&folder).unwrap();
         assert!(same);
+    }
+
+    #[test]
+    fn export_names_combine_title_and_label() {
+        assert_eq!(
+            export_file_name("Weekly Sync", "Enhanced Notes"),
+            "Weekly Sync - Enhanced Notes.md"
+        );
+    }
+
+    #[test]
+    fn export_name_never_leads_with_a_dash_when_the_title_truncates_to_nothing() {
+        // 95 bytes of label plus " - " leaves 2 bytes of room for the title.
+        let label = "r".repeat(95);
+        let name = export_file_name("🎧", &label);
+        assert_eq!(name, format!("{label}.md"));
+        assert!(!name.starts_with("- "), "{name}");
+        assert!(name.starts_with("rr"), "{name}");
+        assert!(name.len() <= MAX_FILE_STEM_BYTES + 3, "{name}");
+    }
+
+    #[test]
+    fn export_name_sanitizes_a_recipe_label_before_measuring_room() {
+        let name = export_file_name("Sync", "To: a/b");
+        assert_eq!(name, "Sync - To- a-b.md");
+        assert!(!name.contains('/') && !name.contains(':'), "{name}");
+
+        let long_label = format!("{}: a/b", "x".repeat(90));
+        let name = export_file_name("🎧", &long_label);
+        assert_eq!(name, format!("{}- a-b.md", "x".repeat(90)), "{name}");
+        assert!(name.len() <= MAX_FILE_STEM_BYTES + 3, "{name}");
+        assert!(!name.starts_with('-'), "{name}");
+    }
+
+    #[test]
+    fn export_name_keeps_the_title_visible_with_a_huge_label() {
+        let name = export_file_name("Title", &"r".repeat(300));
+        assert!(
+            name.starts_with("Title - rr") && name.len() <= 103,
+            "{name}"
+        );
     }
 }
