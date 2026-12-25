@@ -9,9 +9,9 @@ use tokio::sync::Mutex;
 use crate::{
     commands::AppState,
     contracts::{
-        AppError, AppResult, BoxFuture, ImportProgress, ImportStage, MeetingDetail, ModelId,
-        PrivacyMode, RetranscribeEngine, RetranscribeOptions, SecretId, SttBatchRequest, SttHints,
-        event,
+        AppError, AppResult, AppleSpeechAvailability, BoxFuture, ImportProgress, ImportStage,
+        MeetingDetail, ModelId, PrivacyMode, RetranscribeEngine, RetranscribeOptions, SecretId,
+        SttBatchRequest, SttHints, event,
     },
     helper::ModelHelper,
     importer::OpenedStt,
@@ -249,7 +249,7 @@ fn validate_engine(engine: &RetranscribeEngine) -> AppResult<()> {
         } => Err(AppError::InvalidInput(
             "The voice model cannot transcribe. Choose a transcription model.".into(),
         )),
-        RetranscribeEngine::Local { .. } => Ok(()),
+        RetranscribeEngine::Local { .. } | RetranscribeEngine::AppleSpeech => Ok(()),
         RetranscribeEngine::Cloud { model } => validate_cloud_model(model),
     }
 }
@@ -304,6 +304,23 @@ fn open_engine(
                 model: String::new(),
                 hints,
             })
+        }
+        RetranscribeEngine::AppleSpeech => {
+            let status = stt::apple_speech::status(hints.language.as_deref());
+            match status.availability {
+                AppleSpeechAvailability::Ready => Ok(OpenedStt {
+                    provider: stt::apple_speech_provider(),
+                    api_key: None,
+                    model: String::new(),
+                    hints,
+                }),
+                AppleSpeechAvailability::AssetRequired => {
+                    Err(AppError::ModelMissing(status.message))
+                }
+                AppleSpeechAvailability::RequiresMacos26 | AppleSpeechAvailability::Unavailable => {
+                    Err(AppError::LocalModel(status.message))
+                }
+            }
         }
     }
 }
@@ -691,7 +708,9 @@ mod tests {
                 api_key: None,
                 model: match engine {
                     RetranscribeEngine::Cloud { model } => model.clone(),
-                    RetranscribeEngine::Local { .. } => String::new(),
+                    RetranscribeEngine::Local { .. } | RetranscribeEngine::AppleSpeech => {
+                        String::new()
+                    }
                 },
                 hints,
             })
@@ -828,5 +847,13 @@ mod tests {
         .await;
         assert!(caught.is_err());
         assert!(env.retranscribing.lock().await.is_none());
+    }
+
+    #[test]
+    fn apple_speech_is_a_valid_retranscribe_engine() {
+        assert!(validate_engine(&RetranscribeEngine::AppleSpeech).is_ok());
+        let options: RetranscribeOptions =
+            serde_json::from_str(r#"{"engine":{"kind":"apple_speech"},"language":"en"}"#).unwrap();
+        assert_eq!(options.engine, RetranscribeEngine::AppleSpeech);
     }
 }

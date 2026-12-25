@@ -1,5 +1,6 @@
 //! Speech-to-text and audio file import. Owned by `stt-import`.
 
+pub mod apple_speech;
 mod clock;
 mod deepgram;
 mod glossary;
@@ -42,6 +43,11 @@ pub fn cloud_provider(mode: PrivacyMode) -> AppResult<Box<dyn SttProvider>> {
 /// whisper.cpp on this Mac. Holds no network client.
 pub fn local_provider(helper: Arc<ModelHelper>, model_path: PathBuf) -> Box<dyn SttProvider> {
     Box::new(whisper::WhisperLocalProvider::new(helper, model_path))
+}
+
+/// Apple Speech on this Mac. Holds no network client.
+pub fn apple_speech_provider() -> Box<dyn SttProvider> {
+    Box::new(apple_speech::AppleSpeechProvider)
 }
 
 /// Converts the audio of an MP3, MP4, M4A or WAV file to AAC `.m4a` at `dest` using

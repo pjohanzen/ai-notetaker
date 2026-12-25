@@ -43,6 +43,11 @@ use hal::{
 };
 use writer::M4aWriter;
 
+/// The default input and output device names, when each device can be queried.
+pub fn default_device_names() -> (Option<String>, Option<String>) {
+    hal::default_device_names()
+}
+
 const WORKER_TICK: Duration = Duration::from_millis(20);
 const REBUILD_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 /// Gaps larger than this skip resampling zeros for STT and advance the gate clock directly.

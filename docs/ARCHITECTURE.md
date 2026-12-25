@@ -335,6 +335,47 @@ the SHA-256 of its bytes, and stays known after its meeting is deleted.
 **One import pipeline.** `importer.rs` serves the Import button and the inbox. It can run again for
 the same meeting and never converts or transcribes twice.
 
+## Phase 5 decisions
+
+**The SDK audit picked Path A: Apple `SpeechAnalyzer` / `SpeechTranscriber`.** Audited on a
+macOS `27.2.1` (`26B131`) host with the `MacOSX27.2` SDK
+(`/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk`) and Apple Swift `6.4.2`.
+`Speech.framework` exports `SpeechAnalyzer`, `SpeechTranscriber`, `AssetInventory`,
+`AnalysisContext` and `AnalyzerInput`. A live runtime probe reported
+`SpeechTranscriber.isAvailable = true`, 45 supported locales and 9 English locales already
+installed (`en_AU` through `en_ZA`). Path A adds zero bundled model weights, zero new Rust
+crates and zero new npm packages. Whisper stays the default local engine; Apple Speech is an
+opt-in Local-Only engine (`local_stt_engine = "apple_speech"`).
+
+**The Swift bridge is weak-linked and reports availability honestly.** `src-tauri/build.rs`
+compiles `swift/SpeechAnalyzerBridge.swift` with
+`swiftc -emit-object -parse-as-library -O -target <arch>-apple-macosx14.2 -sdk <sdk>`, archives
+it as `libspeech_analyzer_bridge.a`, and links it with `-Wl,-weak_framework,Speech`. The Swift
+file is guarded by `#if canImport(Speech)` and `if #available(macOS 26.0, *)`. On
+macOS 14.2–25.x the app launches cleanly and the C entry point
+`ai_notetaker_speech_analyzer_status` returns `2` (`requires_macos26`). Its return codes are
+`0` ready (available and locale installed, checked via `SpeechTranscriber.installedLocales`
+then `AssetInventory.status`), `1` asset required (`.supported` or `.downloading`), `2`
+requires macOS 26, and `3` unavailable (no Speech import, `isAvailable == false`, or an
+unsupported locale). A null or empty language uses `Locale.current`.
+
+**Diagnostics redact paths and never carry meeting content.** The health report exposes
+permission states, default audio device names, vault/inbox status with redacted paths, MCP
+install-location/translocation flags, privacy and local STT engine settings, installed model
+ids, boolean secret-configured flags, SQLite integrity and schema version, and the Apple
+Speech status. It never includes API keys, Keychain values, transcript or notes text, audio,
+calendar events, webhook payloads or full filesystem paths. `export_redacted_diagnostics`
+writes only that redacted report; nothing else leaves the app.
+
+**Signing and the DMG preserve TCC grants.** Release packaging signs the `.app` with a stable
+signing identity and the existing bundle identifier and entitlements
+(`com.apple.security.device.audio-input`,
+`com.apple.security.personal-information.calendars`), and builds the DMG from that already
+signed bundle without re-signing it. A stable designated requirement is what lets macOS keep
+microphone, system-audio and calendar permission grants across updates instead of treating
+each build as a new app. Gatekeeper translocation of a quarantined app is also avoided by
+running from the installed location; the health report surfaces translocation if it happens.
+
 ## Vault file format
 
 ```markdown

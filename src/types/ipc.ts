@@ -142,6 +142,8 @@ export interface Settings {
   inbox_local_only: boolean;
   /** Files are never deleted: they stay, or move to "Imported" inside the inbox folder. */
   inbox_after_import: "leave" | "move_to_imported";
+  /** Settings → Transcription. Which local engine Local-Only mode uses. Optional for older fixtures. */
+  local_stt_engine?: LocalSttEngine;
 }
 
 export const DISCLOSURE_NOTICE_MAX_CHARS = 500;
@@ -203,6 +205,22 @@ export const VOICE_STRICTNESS_SAME_VOICE: Record<VoiceStrictness, number> = {
 /** "local_only": nothing about a meeting leaves this Mac unless one request is overridden. */
 export type PrivacyMode = "cloud_fast" | "local_only";
 export type EmbeddingProviderKind = "none" | "openai_compatible" | "ollama";
+
+/** Which local speech-to-text engine Local-Only mode uses. */
+export type LocalSttEngine = "whisper" | "apple_speech";
+
+export type AppleSpeechAvailability =
+  | "ready"
+  | "asset_required"
+  | "requires_macos26"
+  | "unavailable";
+
+export interface AppleSpeechStatus {
+  availability: AppleSpeechAvailability;
+  message: string;
+  installed_locales: number;
+  locale_installed: boolean;
+}
 
 export type SecretId = "deepgram" | "anthropic" | "openai_compatible" | "embeddings";
 /** Whether each key is saved. The keys themselves never reach the UI. */
@@ -693,9 +711,63 @@ export interface GlossaryTerm extends GlossaryDraft {
 export interface RetranscribeOptions {
   engine:
     | { kind: "cloud"; model: string }
-    | { kind: "local"; model: Exclude<ModelId, "voice_embedding"> };
+    | { kind: "local"; model: Exclude<ModelId, "voice_embedding"> }
+    | { kind: "apple_speech" };
   /** `null` detects the language. */
   language: SttLanguage | null;
+}
+
+export interface HealthPermissions {
+  microphone: PermissionState;
+  system_audio: PermissionState;
+  calendars: PermissionState;
+}
+
+export interface AudioDeviceHealth {
+  default_input: string | null;
+  default_output: string | null;
+}
+
+export interface VaultHealth {
+  configured: boolean;
+  accessible: boolean;
+  watcher_state: "unset" | "watching" | "missing";
+  redacted_path: string | null;
+}
+
+export interface InboxHealth {
+  enabled: boolean;
+  state: InboxStatus["state"];
+  waiting: number;
+  existing: number;
+  redacted_path: string | null;
+}
+
+export interface McpHealth {
+  install_location_ok: boolean;
+  translocated: boolean;
+  warning: string | null;
+  redacted_binary_path: string | null;
+  allow_local_only: boolean;
+}
+
+export interface HealthReport {
+  app_version: string;
+  macos_version: string;
+  db_schema_version: number;
+  sqlite_integrity_ok: boolean;
+  sqlite_integrity_summary: string;
+  permissions: HealthPermissions;
+  audio_devices: AudioDeviceHealth;
+  vault: VaultHealth;
+  inbox: InboxHealth;
+  mcp: McpHealth;
+  privacy_mode: PrivacyMode;
+  local_stt_engine: LocalSttEngine;
+  apple_speech: AppleSpeechStatus;
+  installed_models: ModelId[];
+  secrets_configured: SecretsStatus;
+  generated_at: string;
 }
 
 export interface InboxStatus {
@@ -820,6 +892,14 @@ export const api = {
   /** Rejects with "cloud_blocked" in Local-Only mode unless the model is local. */
   enhanceNotes: (id: string, allowCloud = false) =>
     invoke<MeetingDetail>("enhance_notes", { id, allowCloud }),
+
+  appleSpeechStatus: (language: SttLanguage | null = null) =>
+    invoke<AppleSpeechStatus>("apple_speech_status", { language }),
+  installAppleSpeechAsset: (language: SttLanguage | null = null) =>
+    invoke<AppleSpeechStatus>("install_apple_speech_asset", { language }),
+
+  getHealthReport: () => invoke<HealthReport>("get_health_report"),
+  exportRedactedDiagnostics: () => invoke<string | null>("export_redacted_diagnostics"),
 
   listModels: () => invoke<ModelInfo[]>("list_models"),
   /** Resolves when installed; `model-progress` events report the rest. */

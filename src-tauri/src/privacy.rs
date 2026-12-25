@@ -41,7 +41,7 @@ pub fn check_retranscribe(
     engine: &RetranscribeEngine,
 ) -> AppResult<()> {
     match engine {
-        RetranscribeEngine::Local { .. } => Ok(()),
+        RetranscribeEngine::Local { .. } | RetranscribeEngine::AppleSpeech => Ok(()),
         RetranscribeEngine::Cloud { .. } if meeting_local_only => Err(AppError::PrivacyLocked(
             "This meeting was recorded in Local-Only mode, so its audio never leaves this Mac. Choose a local model.".into(),
         )),
@@ -242,6 +242,7 @@ mod tests {
         let local = RetranscribeEngine::Local {
             model: crate::contracts::ModelId::WhisperBase,
         };
+        let apple_speech = RetranscribeEngine::AppleSpeech;
         for mode in [PrivacyMode::CloudFast, PrivacyMode::LocalOnly] {
             assert!(matches!(
                 check_retranscribe(mode, true, &cloud),
@@ -249,6 +250,7 @@ mod tests {
             ));
             for local_only in [true, false] {
                 assert!(check_retranscribe(mode, local_only, &local).is_ok());
+                assert!(check_retranscribe(mode, local_only, &apple_speech).is_ok());
             }
         }
         assert!(check_retranscribe(PrivacyMode::CloudFast, false, &cloud).is_ok());

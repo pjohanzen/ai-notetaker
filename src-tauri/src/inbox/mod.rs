@@ -179,6 +179,12 @@ fn current(app: &AppHandle) -> InboxStatus {
     status
 }
 
+/// The inbox status for the health report, without an IPC call.
+#[allow(dead_code)] // Used by diagnostics::get_health_report in a later Phase 5 cycle.
+pub(crate) fn current_status(app: &AppHandle) -> InboxStatus {
+    current(app)
+}
+
 #[tauri::command(async)]
 pub fn inbox_status(app: AppHandle, _inbox: State<'_, Inbox>) -> AppResult<InboxStatus> {
     Ok(current(&app))

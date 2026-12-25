@@ -5,6 +5,7 @@ mod commands;
 pub mod contracts;
 mod copilot;
 mod detect;
+pub mod diagnostics;
 mod export;
 pub mod helper;
 mod importer;
@@ -188,6 +189,10 @@ pub fn run() {
             retranscribe::retranscribe_meeting,
             inbox::inbox_status,
             inbox::import_existing_inbox_files,
+            commands::apple_speech_status,
+            commands::install_apple_speech_asset,
+            diagnostics::get_health_report,
+            diagnostics::export_redacted_diagnostics,
             commands::list_models,
             commands::download_model,
             commands::cancel_model_download,

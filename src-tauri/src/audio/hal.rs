@@ -21,7 +21,7 @@ use objc2_core_audio::{
     kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioDevicePropertyDeviceUID,
     kAudioDevicePropertyStreams, kAudioHardwarePropertyDefaultInputDevice,
     kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyTranslatePIDToProcessObject,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
     kAudioObjectPropertyScopeInput, kAudioObjectSystemObject, kAudioObjectUnknown,
     kAudioStreamPropertyVirtualFormat, kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey,
     kAudioSubTapUIDKey, kAudioTapPropertyFormat,
@@ -67,6 +67,45 @@ pub fn default_output_device() -> AppResult<AudioObjectID> {
         kAudioHardwarePropertyDefaultOutputDevice,
         "default output device",
     )
+}
+
+/// The user-facing name of an audio device, for the health report.
+pub fn device_name(device_id: AudioObjectID) -> AppResult<String> {
+    let addr = AudioObjectPropertyAddress {
+        mSelector: kAudioObjectPropertyName,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain,
+    };
+    let mut name_ptr: *const CFString = null();
+    let mut size = size_of::<*const CFString>() as u32;
+    // SAFETY: Core Audio writes a +1 retained CFStringRef into `name_ptr` on success.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            device_id,
+            NonNull::from(&addr),
+            0,
+            null(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut name_ptr).cast::<c_void>(),
+        )
+    };
+    check_status("AudioObjectGetPropertyData(DeviceName)", status)?;
+    let nn = NonNull::new(name_ptr.cast_mut())
+        .ok_or_else(|| AppError::Audio("Device name was null.".into()))?;
+    // SAFETY: Core Audio follows the Create/Copy rule for `kAudioObjectPropertyName`.
+    let name = unsafe { CFRetained::from_raw(nn) };
+    Ok(name.to_string())
+}
+
+/// The default input and output device names, when each device can be queried.
+pub fn default_device_names() -> (Option<String>, Option<String>) {
+    let input = default_input_device()
+        .ok()
+        .and_then(|device_id| device_name(device_id).ok());
+    let output = default_output_device()
+        .ok()
+        .and_then(|device_id| device_name(device_id).ok());
+    (input, output)
 }
 
 fn default_device(selector: u32, label: &str) -> AppResult<AudioObjectID> {
