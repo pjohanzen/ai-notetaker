@@ -79,7 +79,7 @@ SDK audit confirmed macOS 27.2.1 / `MacOSX27.2` / Swift 6.4.2, `SpeechTranscribe
 
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
-| [ ] Unit and integration tests for Apple Speech status codes, `RetranscribeEngine::AppleSpeech`, and Diagnostics redaction | 2 | Worker A | Partly done: Apple Speech and diagnostics canary tests (`9e61be7`); adversarial QA in Cycle 3 |
+| [x] Unit and integration tests for Apple Speech status codes, `RetranscribeEngine::AppleSpeech`, and Diagnostics redaction | 2 | Worker A | Done: Apple Speech and diagnostics canary tests (`9e61be7`); adversarial QA done in Cycle 3 (`1ea0fd3`, merged in `07910e7`). Follow-ups: P5-C3A-D3 (P2, Apple Speech batch reads whole recording) being fixed by Worker A2; P5-C3A-D4 (P3, Swift `stream_cancel` is not idempotent, no reachable caller) noted |
 | [ ] TCC-preserving signing and DMG pipeline: stable signing identity, entitlements preserved, no re-sign after packaging, docs updated | 3 | Worker A | Partly done: icons, sign-local.sh, release-macos.sh, dmg target (`9e61be7`); the release build and launch check are in Cycle 3 |
 | [ ] Phase 5 QA gate: `cargo fmt --check`, `cargo clippy -D warnings`, Rust/Vitest/typecheck, bundle footprint and launch verification | 3 | Worker C | Pending |
-| [ ] Health tab: scroll the `Saved <file>` export confirmation into view so it is not clipped under the pinned footer (ticket P5-C2-D1, P3) | 3 | Worker B | Open |
+| [x] Health tab: scroll the `Saved <file>` export confirmation into view so it is not clipped under the pinned footer (ticket P5-C2-D1, P3) | 3 | Worker B | Done (`76a1ba5`, merged in `07910e7`, verified Worker C) |

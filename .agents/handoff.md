@@ -3,7 +3,7 @@ active_lead: Opus 5.5 High
 standby_lead: Gemini Neon High
 worker_model: "@deepseek-v4.1-flash:opencode"
 current_branch: main
-last_green_commit: 5a0e13b
+last_green_commit: 07910e7
 current_cycle: Phase 5 Cycle 3
 status: RUNNING
 locked_decisions:
@@ -14,8 +14,8 @@ locked_decisions:
   - 'Signing scripts never create or change Keychain items; notarization runs only when its environment variables are set.'
   - 'Footprint ceilings and dependency rules from .agents/orchestration-prompt.md; Phase 1–4 decisions in docs/ARCHITECTURE.md stand.'
 in_flight_or_open_defects:
-  - 'P5-C2-D1 (P3, open, UI polish): src/components/SettingsHealthTab.tsx — after clicking "Export redacted diagnostics", the "Saved <file>" status line is inserted below the fold at 820×700 and 1280×800 (light/dark), showing only its top sliver above the pinned footer until scrolled; export itself succeeds. Evidence: .toolchain.nosync/qa-tools/look/out5/x-health-bottom-export-*.png'
-next_exact_action: 'Cycle 3: adversarial QA (redaction canaries, Apple Speech gating, Local-Only privacy lock, scripts); npx tauri build --bundles app,dmg; .app/.dmg size, startup vs lazy JS, idle Rust and WebKit RAM, live --mcp-stdio in a throwaway HOME, tauri dev --no-watch clean boot/exit; then docs/STATUS.md and READY_TO_SHIP.'
+  - 'P5-C3A-D3 (P2, Apple Speech batch reads whole recording) being fixed by Worker A2; P5-C3A-D4 (P3, Swift stream_cancel is not idempotent, no reachable caller) noted'
+next_exact_action: 'Merge P5-C3A-D3 fix, then release audit: npx tauri build --bundles app,dmg; sizes, startup vs lazy JS, idle RAM, live --mcp-stdio in a throwaway HOME, tauri dev --no-watch boot/exit; docs/STATUS.md; READY_TO_SHIP.'
 handoff_log:
   - date: 2026-12-25
     from: Gemini Neon High

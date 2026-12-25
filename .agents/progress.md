@@ -160,3 +160,25 @@
   - Environment note: the first shot of a fresh `look` process raced cold app start twice (first full run: `FAILED ReferenceError: Can't find variable: tap`; single-shot rerun: `FAILED Error: not found: Settings`); adding a short `_warmup` first shot in the same process fixed it and all 14 real shots passed. Not a product defect.
 - Ticket **P5-C2-D1 (P3, minor UI polish)**: `src/components/SettingsHealthTab.tsx` Diagnostics fieldset. After clicking `Export redacted diagnostics`, the `Saved ai-notetaker-diagnostics-2026-12-25.json` status line renders below the button and is inserted at the current scroll position, so at 820×700 and 1280×800 (light and dark) only its top sliver is visible at the bottom edge of the scroll body above the pinned footer until the user scrolls. The export call itself succeeds (`exports=1`, `savedStatus=["Saved ai-notetaker-diagnostics-2026-12-25.json"]`) and the button/click path is reachable; fix is to scroll the confirmation into view (e.g. `scrollIntoView`/bottom padding). Evidence: `out5/x-health-bottom-export-*.png`.
 - Defect tickets P0/P1: **none**. Checkpoint proceeds.
+
+## Phase 5 Cycle 3 part 1 — Diagnostics redaction hardening and P5-C2-D1 (VERIFIED at `07910e7`)
+
+| Worker | Scope | Branch / Commits | Model | Status |
+|---|---|---|---|---|
+| Worker A (Diagnostics redaction hardening & adversarial tests) | Harden diagnostics redaction and add Phase 5 adversarial tests across diagnostics, privacy and Apple Speech gating | `t3/phase5-cycle3-backend-qa` at `1ea0fd3` (merged in `2622be4`) | DeepSeek V4.1 Flash 1214 High via opencode | P5-C3A-D1 (P0) fixed; P5-C3A-D2 (P1) fixed; P5-C3A-D3 (P2) being fixed by Worker A2; P5-C3A-D4 (P3) noted |
+| Worker B (Diagnostics scroll fix P5-C2-D1) | Scroll the diagnostics `Saved <file>` line into view after export in `SettingsHealthTab` | `t3/fix-diagnostics-status-scroll-into-view` at `76a1ba5` (merged in `07910e7`) | DeepSeek V4.1 Flash 1214 High via opencode | P5-C2-D1 fixed (`76a1ba5`, verified Worker C) |
+
+- Merge: `main` verified at `589632c` (clean except untracked prompt), then `--no-ff` merges of `1ea0fd3` (message "Merge Phase 5 C3 Worker A: diagnostics redaction hardening and adversarial tests", `2622be4`) and `76a1ba5` (message "Merge Phase 5 C3: scroll the diagnostics Saved line into view (P5-C2-D1)", `07910e7`); no conflicts. `git diff 589632c HEAD -- .agents` after the first merge was empty (main's `.agents/*.md` preserved).
+- `git diff --stat 589632c..HEAD -- package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock`: empty (0 new npm packages, 0 new crates).
+- `git diff --stat 589632c..HEAD`: exactly the 7 files — 5 Rust files from Worker A (`src-tauri/src/diagnostics/mod.rs`, `redact.rs`, `tests.rs`, `src-tauri/src/privacy.rs`, `src-tauri/src/stt/apple_speech.rs`) and 2 frontend files from the fix (`src/components/Phase5WorkerB.test.tsx`, `src/components/SettingsHealthTab.tsx`); 925 insertions, 36 deletions.
+- Context: P5-C3A-D1 is P0 fixed; P5-C3A-D2 is P1 fixed; P5-C3A-D3 (P2, Apple Speech batch reads whole recording) is being fixed by Worker A2; P5-C3A-D4 (P3, Swift `stream_cancel` is not idempotent, no reachable caller) noted.
+
+### QA Gate Results — `07910e7` (Phase 5 Cycle 3 part 1 Verified)
+
+- `cargo fmt --check`: pass (exit 0).
+- `cargo clippy --all-targets -- -D warnings`: pass (exit 0, no warnings; finished dev profile in 19.20s).
+- `cargo test --lib`: **603 passed; 0 failed; 9 ignored** (exit 0, finished in 20.81s).
+- `npm run typecheck`: pass (exit 0, `tsc --noEmit` 0 errors).
+- `npx vitest run --maxWorkers=2`: **33 files passed, 287 tests passed, 0 failed** (exit 0, 33.55s); **0** React duplicate-key, act, or focus warnings (only jsdom's benign `Not implemented: HTMLMediaElement's load() method`). No timeouts.
+- `npm run build`: exit 0; entry `dist/assets/index-CNHNHnJc.js` = `362.74 kB` raw / **`104.90 kB` gzip** (Vite report), below the 115 kB gate. `citations-Dvcf9XgE.js` (`103.07 kB` / `35.05 kB` gzip), `SettingsHealthTab-CkvI2zaS.js` (`9.74 kB` / `2.83 kB` gzip) and all other tabs remain lazy chunks.
+- Environment: iCloud-dataless checkout files fetched with `brctl download`; `node_modules` restored with `npm ci --prefer-offline --no-audit --no-fund` (109 packages, no manifest/lock changes); Rust builds with `CARGO_BUILD_JOBS=2`.
