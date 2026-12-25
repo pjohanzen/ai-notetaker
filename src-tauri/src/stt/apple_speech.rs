@@ -1159,4 +1159,319 @@ mod tests {
             "expected a non-empty transcript"
         );
     }
+
+    #[test]
+    fn callback_channel_overflow_keeps_finals_and_drops_volatile_results() {
+        let (tx, mut rx) = mpsc::channel(STT_EVENT_CHANNEL_CAPACITY);
+        let context = SpeechCallbackContext::new(tx);
+        let volatile = |index: usize| RawSpeechResult {
+            text: format!("volatile-{index}"),
+            start_seconds: 0.0,
+            duration_seconds: 0.1,
+            is_final: false,
+        };
+        for index in 0..STT_EVENT_CHANNEL_CAPACITY {
+            context.deliver(volatile(index));
+        }
+        // The bounded channel is full. Volatile results are dropped; finals are kept apart.
+        context.deliver(volatile(999));
+        for index in 0..2 {
+            context.deliver(RawSpeechResult {
+                text: format!("final-{index}"),
+                start_seconds: 1.0,
+                duration_seconds: 0.5,
+                is_final: true,
+            });
+        }
+        context.deliver(volatile(1000));
+
+        let mut channel_texts = Vec::new();
+        while let Ok(raw) = rx.try_recv() {
+            channel_texts.push(raw.text);
+        }
+        assert_eq!(channel_texts.len(), STT_EVENT_CHANNEL_CAPACITY);
+        assert!(
+            channel_texts
+                .iter()
+                .all(|text| text.starts_with("volatile-"))
+        );
+        assert!(!channel_texts.iter().any(|text| text == "volatile-999"));
+
+        let overflow = context.take_overflow();
+        assert_eq!(
+            overflow
+                .iter()
+                .map(|raw| raw.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["final-0", "final-1"]
+        );
+        assert!(overflow.iter().all(|raw| raw.is_final));
+        assert!(context.take_overflow().is_empty());
+
+        // After the overflow is drained the channel works again.
+        context.deliver(volatile(1));
+        assert_eq!(rx.try_recv().unwrap().text, "volatile-1");
+
+        // A closed receiver silently drops results instead of panicking.
+        drop(rx);
+        context.deliver(RawSpeechResult {
+            text: "after-close".into(),
+            start_seconds: 0.0,
+            duration_seconds: 0.1,
+            is_final: true,
+        });
+    }
+
+    #[test]
+    fn callback_handles_null_pointers_empty_text_and_closed_receiver() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let context = Arc::new(SpeechCallbackContext::new(tx));
+        let pointer = Arc::as_ptr(&context) as *mut c_void;
+        let text = CString::new("  hello  ").unwrap();
+        let blank = CString::new("   ").unwrap();
+        // SAFETY: the pointers are either null or valid for the duration of the call, and
+        // `context` stays alive until after every call.
+        collect_speech_result(std::ptr::null_mut(), text.as_ptr(), 0.0, 1.0, 1);
+        collect_speech_result(pointer, std::ptr::null(), 0.0, 1.0, 1);
+        collect_speech_result(pointer, blank.as_ptr(), 0.0, 1.0, 1);
+        assert!(rx.try_recv().is_err());
+
+        // SAFETY: as above.
+        collect_speech_result(pointer, text.as_ptr(), 1.25, 2.5, 0);
+        let raw = rx.try_recv().unwrap();
+        assert_eq!(raw.text, "hello");
+        assert_eq!(raw.start_seconds, 1.25);
+        assert_eq!(raw.duration_seconds, 2.5);
+        assert!(!raw.is_final);
+
+        let (closed_tx, closed_rx) = mpsc::channel(1);
+        drop(closed_rx);
+        let closed_context = Arc::new(SpeechCallbackContext::new(closed_tx));
+        let closed_pointer = Arc::as_ptr(&closed_context) as *mut c_void;
+        // SAFETY: `closed_context` is alive for the call.
+        collect_speech_result(closed_pointer, text.as_ptr(), 0.0, 1.0, 1);
+    }
+
+    #[test]
+    fn session_with_missing_handle_fails_honestly_and_drops_safely() {
+        let (tx, _rx) = mpsc::channel(1);
+        let context = Arc::new(SpeechCallbackContext::new(tx));
+        let mut session = SwiftSpeechSession {
+            handle: std::ptr::null_mut(),
+            context,
+        };
+        let push_error = session.push(&[0, 1, 2]);
+        assert!(
+            matches!(push_error, Err(AppError::LocalModel(_))),
+            "{push_error:?}"
+        );
+        let finish_error = session.finish();
+        assert!(
+            matches!(finish_error, Err(AppError::LocalModel(_))),
+            "{finish_error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rust_session_finish_then_drop_and_cancel_drop_are_clean() {
+        let availability = status(Some("en")).availability;
+        let (tx, mut rx) = mpsc::channel::<RawSpeechResult>(8);
+        let context = Arc::new(SpeechCallbackContext::new(tx));
+        match availability {
+            AppleSpeechAvailability::Ready => {
+                let session = SwiftSpeechSession::start(Some("en"), &[], Arc::clone(&context))
+                    .expect("ready Apple Speech should start");
+                // Empty-audio finish: finish consumes the session and its Drop cancels it once.
+                session
+                    .finish()
+                    .expect("empty session should finish cleanly");
+                let cancelled = SwiftSpeechSession::start(Some("en"), &[], Arc::clone(&context))
+                    .expect("ready Apple Speech should start again");
+                // Drop without finish cancels the Swift session.
+                drop(cancelled);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert!(rx.try_recv().is_err(), "cancelled session emitted a result");
+            }
+            AppleSpeechAvailability::AssetRequired
+            | AppleSpeechAvailability::RequiresMacos26
+            | AppleSpeechAvailability::Unavailable => {
+                let result = SwiftSpeechSession::start(Some("en"), &[], context);
+                assert!(matches!(result, Err(AppError::LocalModel(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn availability_mapping_reports_honest_errors_never_fake_success() {
+        for language in [None, Some("en"), Some("zz")] {
+            let report = status(language);
+            assert!(!report.message.trim().is_empty());
+            let ready = ensure_apple_speech_ready(language);
+            match report.availability {
+                AppleSpeechAvailability::Ready => assert!(ready.is_ok()),
+                AppleSpeechAvailability::AssetRequired => {
+                    assert!(matches!(ready, Err(AppError::ModelMissing(_))));
+                }
+                AppleSpeechAvailability::RequiresMacos26 | AppleSpeechAvailability::Unavailable => {
+                    assert!(matches!(ready, Err(AppError::LocalModel(_))));
+                }
+            }
+        }
+        let unsupported = status(Some("zz"));
+        assert!(matches!(
+            unsupported.availability,
+            AppleSpeechAvailability::Unavailable | AppleSpeechAvailability::RequiresMacos26
+        ));
+        assert!(matches!(
+            ensure_apple_speech_ready(Some("zz")),
+            Err(AppError::LocalModel(_))
+        ));
+        if host_major_version().is_some_and(|major| major >= 26) {
+            assert_eq!(
+                unsupported.availability,
+                AppleSpeechAvailability::Unavailable
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unsupported_language_stream_and_file_fail_without_fake_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("empty.wav");
+        write_test_wav(&wav, STT_SAMPLE_RATE_HZ, 1, &[]);
+        let provider = AppleSpeechProvider;
+        let hints = SttHints {
+            language: Some("zz".into()),
+            terms: Vec::new(),
+        };
+        let file_result = provider
+            .transcribe_file(SttBatchRequest {
+                api_key: None,
+                model: String::new(),
+                audio_path: wav,
+                hints: hints.clone(),
+                layout: AudioLayout::Mixed,
+                echo_suppression: false,
+            })
+            .await;
+        assert!(
+            matches!(file_result, Err(AppError::LocalModel(_))),
+            "{file_result:?}"
+        );
+
+        let (frames_tx, frames_rx) = mpsc::channel(1);
+        drop(frames_tx);
+        let (events_tx, _events_rx) = mpsc::channel(4);
+        let stream_result = provider
+            .stream(
+                SttStreamRequest {
+                    api_key: None,
+                    model: String::new(),
+                    track: Track::Me,
+                    diarize: false,
+                    hints,
+                },
+                frames_rx,
+                events_tx,
+            )
+            .await;
+        assert!(
+            matches!(stream_result, Err(AppError::LocalModel(_))),
+            "{stream_result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn transcribe_pcm_empty_audio_has_no_fake_segments() {
+        let segments = transcribe_pcm(Track::Me, SttHints::default(), Vec::new())
+            .await
+            .expect("empty PCM has nothing to recognize");
+        assert!(segments.is_empty());
+    }
+
+    fn test_app_state(root: &Path) -> crate::commands::AppState {
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        use tokio::sync::Mutex;
+
+        use crate::{
+            agenda::Agenda,
+            helper::{HelperKind, ModelHelper},
+            storage::Store,
+            stt::models::ModelStore,
+        };
+
+        let audio_dir = root.join("audio");
+        std::fs::create_dir_all(&audio_dir).unwrap();
+        let store = Arc::new(Store::open(&root.join("db.sqlite3"), &audio_dir).unwrap());
+        crate::commands::AppState {
+            store,
+            audio_dir,
+            session: Mutex::new(None),
+            models: Arc::new(ModelStore::new(root.join("models"))),
+            whisper: Arc::new(ModelHelper::new(HelperKind::Whisper)),
+            voice: Arc::new(ModelHelper::new(HelperKind::Voice)),
+            agenda: Agenda::default(),
+            insights: Mutex::new(()),
+            echo_suppression: Arc::new(AtomicBool::new(false)),
+            retranscribing: Mutex::new(None),
+        }
+    }
+
+    #[test]
+    fn local_only_settings_choose_the_requested_local_engine_and_never_cloud() {
+        use crate::contracts::{LocalSttEngine, PrivacyMode, Settings};
+
+        let root = tempfile::tempdir().unwrap();
+        let state = test_app_state(root.path());
+        let mut settings = Settings::default();
+        assert_eq!(settings.local_stt_engine, LocalSttEngine::Whisper);
+
+        settings.privacy_mode = PrivacyMode::LocalOnly;
+        settings.local_stt_engine = LocalSttEngine::AppleSpeech;
+        settings.stt_language = Some("en".into());
+        let engine = crate::session::SttEngine::from_settings(&settings, &state);
+        match engine {
+            crate::session::SttEngine::AppleSpeech { language } => {
+                assert_eq!(language.as_deref(), Some("en"));
+            }
+            _ => panic!("Local-Only Apple Speech settings must not open cloud STT"),
+        }
+
+        settings.local_stt_engine = LocalSttEngine::Whisper;
+        let engine = crate::session::SttEngine::from_settings(&settings, &state);
+        match engine {
+            crate::session::SttEngine::Local { model_path, .. } => {
+                assert!(
+                    model_path.is_none(),
+                    "an uninstalled Whisper model must fail, not fall back to cloud STT"
+                );
+            }
+            _ => panic!("Local-Only Whisper settings must not open cloud STT"),
+        }
+
+        settings.privacy_mode = PrivacyMode::CloudFast;
+        settings.local_stt_engine = LocalSttEngine::AppleSpeech;
+        settings.stt_model = "nova-3".into();
+        let engine = crate::session::SttEngine::from_settings(&settings, &state);
+        match engine {
+            crate::session::SttEngine::Cloud { model } => assert_eq!(model, "nova-3"),
+            _ => panic!("Cloud Fast settings must use the cloud model"),
+        }
+
+        let apple = crate::session::SttEngine::AppleSpeech {
+            language: Some("zz".into()),
+        };
+        match apple.open() {
+            Ok(_) => panic!("unsupported Apple Speech must not report a provider"),
+            Err(AppError::LocalModel(message)) => assert!(!message.trim().is_empty()),
+            Err(other) => panic!("unsupported Apple Speech gave the wrong error: {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn status_blocking_helper_works_inside_a_multi_thread_runtime() {
+        let report = crate::stt::apple_speech_status_blocking(Some("en"));
+        assert!(!report.message.trim().is_empty());
+    }
 }

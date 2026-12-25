@@ -261,6 +261,174 @@ mod tests {
     }
 
     #[test]
+    fn retranscribe_privacy_table_covers_every_engine_mode_and_local_only_flag() {
+        let engines = [
+            RetranscribeEngine::Cloud {
+                model: "nova-3".into(),
+            },
+            RetranscribeEngine::Local {
+                model: crate::contracts::ModelId::WhisperBase,
+            },
+            RetranscribeEngine::Local {
+                model: crate::contracts::ModelId::VoiceEmbedding,
+            },
+            RetranscribeEngine::AppleSpeech,
+        ];
+        for mode in [PrivacyMode::CloudFast, PrivacyMode::LocalOnly] {
+            for meeting_local_only in [true, false] {
+                for engine in &engines {
+                    let result = check_retranscribe(mode, meeting_local_only, engine);
+                    match engine {
+                        RetranscribeEngine::Cloud { .. } if meeting_local_only => {
+                            assert!(
+                                matches!(result, Err(AppError::PrivacyLocked(_))),
+                                "{mode:?} {engine:?} local_only={meeting_local_only}: {result:?}"
+                            );
+                        }
+                        RetranscribeEngine::Cloud { .. } if mode == PrivacyMode::LocalOnly => {
+                            assert!(
+                                matches!(result, Err(AppError::CloudBlocked(_))),
+                                "{mode:?} {engine:?} local_only={meeting_local_only}: {result:?}"
+                            );
+                        }
+                        RetranscribeEngine::Cloud { .. } => {
+                            assert!(result.is_ok(), "{mode:?} cloud cloud_fast");
+                        }
+                        RetranscribeEngine::Local { .. } | RetranscribeEngine::AppleSpeech => {
+                            assert!(
+                                result.is_ok(),
+                                "local engines must always pass: {mode:?} {engine:?} {result:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // A cloud engine is the only one that can be blocked; Apple Speech never becomes cloud.
+        for mode in [PrivacyMode::CloudFast, PrivacyMode::LocalOnly] {
+            for local_only in [true, false] {
+                assert!(
+                    check_retranscribe(mode, local_only, &RetranscribeEngine::AppleSpeech).is_ok()
+                );
+                assert!(matches!(
+                    check_retranscribe(
+                        mode,
+                        local_only,
+                        &RetranscribeEngine::Cloud {
+                            model: "nova-3".into()
+                        }
+                    ),
+                    Err(AppError::PrivacyLocked(_)) | Err(AppError::CloudBlocked(_)) | Ok(())
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn webhook_privacy_table_covers_every_mode_content_and_override() {
+        let urls = [
+            "https://hooks.example.com/notes",
+            "http://127.0.0.1:5678/hook",
+        ];
+        for mode in [PrivacyMode::CloudFast, PrivacyMode::LocalOnly] {
+            for allow_cloud in [false, true] {
+                for url in urls {
+                    let local = check_webhook(
+                        mode,
+                        WebhookContent::Meeting { local_only: true },
+                        url,
+                        allow_cloud,
+                    );
+                    assert!(
+                        matches!(local, Err(AppError::PrivacyLocked(_))),
+                        "local-only meeting must stay hard-blocked: {mode:?} {url} allow={allow_cloud}"
+                    );
+                    let other = check_webhook(
+                        mode,
+                        WebhookContent::Meeting { local_only: false },
+                        url,
+                        allow_cloud,
+                    );
+                    let loopback = url.contains("127.0.0.1");
+                    let expected_ok = mode == PrivacyMode::CloudFast || allow_cloud || loopback;
+                    assert_eq!(
+                        other.is_ok(),
+                        expected_ok,
+                        "{mode:?} {url} allow={allow_cloud}: {other:?}"
+                    );
+                    if !expected_ok {
+                        assert!(matches!(other, Err(AppError::CloudBlocked(_))));
+                    }
+                    assert!(
+                        check_webhook(mode, WebhookContent::Test, url, allow_cloud).is_ok(),
+                        "test payloads carry no meeting content"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn embedding_privacy_table_covers_every_provider_mode_model_and_endpoint() {
+        let models = [
+            "text-embedding-3-small",
+            "nomic-embed-text",
+            "qwen3:cloud",
+            "deepseek-v3.1:671b-cloud",
+            "some-model-cloud",
+            "cloud-local:7b",
+        ];
+        let bases = [
+            None,
+            Some("http://127.0.0.1:11434/v1"),
+            Some("http://localhost:11434/v1"),
+            Some("https://api.example.com/v1"),
+        ];
+        for mode in [PrivacyMode::CloudFast, PrivacyMode::LocalOnly] {
+            for provider in [
+                EmbeddingProviderKind::None,
+                EmbeddingProviderKind::OpenaiCompatible,
+                EmbeddingProviderKind::Ollama,
+            ] {
+                for model in models {
+                    for base in bases {
+                        let result = check_embeddings(mode, provider, base, model);
+                        if provider == EmbeddingProviderKind::None || mode == PrivacyMode::CloudFast
+                        {
+                            assert!(
+                                result.is_ok(),
+                                "{mode:?} {provider:?} {model} {base:?}: {result:?}"
+                            );
+                            continue;
+                        }
+                        let trimmed = model.trim().to_ascii_lowercase();
+                        let tag = trimmed
+                            .rsplit_once(':')
+                            .map_or(trimmed.as_str(), |(_, tag)| tag);
+                        let cloud_model = tag == "cloud" || tag.ends_with("-cloud");
+                        let loopback = base.is_some_and(|url| {
+                            url.contains("127.0.0.1") || url.contains("localhost")
+                        });
+                        let default_loopback =
+                            base.is_none() && provider == EmbeddingProviderKind::Ollama;
+                        if cloud_model || !(loopback || default_loopback) {
+                            assert!(
+                                matches!(result, Err(AppError::CloudBlocked(_))),
+                                "{mode:?} {provider:?} {model} {base:?}: {result:?}"
+                            );
+                        } else {
+                            assert!(
+                                result.is_ok(),
+                                "{mode:?} {provider:?} {model} {base:?}: {result:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn webhook_urls_need_https_unless_they_stay_on_this_mac() {
         for ok in [
             "https://hooks.example.com/notes",
