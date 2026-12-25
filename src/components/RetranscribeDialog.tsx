@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { appleSpeechStatusLabel } from "../lib/appleSpeech";
 import { isAudioAvailable } from "../lib/audio";
+import { formatAppError } from "../lib/errors";
 import { useAppStore } from "../stores/appStore";
 import { useModelStore } from "../stores/modelStore";
 import {
+  api,
   STT_LANGUAGE_LABELS,
+  type AppleSpeechStatus,
   type ModelId,
   type RetranscribeOptions,
   type SttLanguage,
@@ -55,37 +59,74 @@ export function RetranscribeDialog() {
       settings.whisper_model) ||
     ((installedWhisper[0]?.id as WhisperModelId | undefined) ?? "whisper_base");
 
-  const [engine, setEngine] = useState<"local" | "cloud">(defaultEngine);
+  const [engine, setEngine] = useState<"local" | "cloud" | "apple_speech">(defaultEngine);
   const [localModel, setLocalModel] = useState<WhisperModelId>(defaultLocalModel);
   const [cloudModel, setCloudModel] = useState<string>(settings?.stt_model ?? "");
   const [language, setLanguage] = useState<SttLanguage | null>(settings?.stt_language ?? null);
+  const [appleStatus, setAppleStatus] = useState<AppleSpeechStatus | null>(null);
+  const [appleError, setAppleError] = useState<string | null>(null);
+  const [appleLoading, setAppleLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setAppleLoading(true);
+    setAppleStatus(null);
+    setAppleError(null);
+    void Promise.resolve()
+      .then(() => api.appleSpeechStatus(language))
+      .then((status) => {
+        if (cancelled) return;
+        setAppleStatus(status ?? null);
+        setAppleLoading(false);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setAppleError(formatAppError(error, "Could not check Apple Speech").message);
+        setAppleLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [language]);
 
   if (!meeting) return null;
+
+  const appleReady = appleStatus?.availability === "ready";
+  const appleStatusText = appleLoading
+    ? "Checking Apple Speech…"
+    : appleError ??
+      (appleStatus ? appleSpeechStatusLabel(appleStatus) : "Apple Speech is not available on this Mac.");
 
   const close = () => setRetranscribeMeetingId(null);
 
   const effectiveEngine =
-    engine === "cloud" && deepgramDisabled
+    engine === "apple_speech" && !appleReady
       ? "local"
-      : engine === "local" && noLocalModels
-        ? "cloud"
-        : engine;
+      : engine === "cloud" && deepgramDisabled
+        ? "local"
+        : engine === "local" && noLocalModels
+          ? "cloud"
+          : engine;
 
   const audioAvailable = isAudioAvailable(meeting);
   const canSubmit =
     audioAvailable &&
     retranscribingMeetingId === null &&
-    (effectiveEngine === "local"
-      ? !noLocalModels && installedWhisper.some((m) => m.id === localModel)
-      : !deepgramDisabled && cloudModel.trim().length > 0);
+    (effectiveEngine === "apple_speech"
+      ? appleReady
+      : effectiveEngine === "local"
+        ? !noLocalModels && installedWhisper.some((m) => m.id === localModel)
+        : !deepgramDisabled && cloudModel.trim().length > 0);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
     const options: RetranscribeOptions =
-      effectiveEngine === "local"
-        ? { engine: { kind: "local", model: localModel }, language }
-        : { engine: { kind: "cloud", model: cloudModel.trim() }, language };
+      effectiveEngine === "apple_speech"
+        ? { engine: { kind: "apple_speech" }, language }
+        : effectiveEngine === "local"
+          ? { engine: { kind: "local", model: localModel }, language }
+          : { engine: { kind: "cloud", model: cloudModel.trim() }, language };
     close();
     void retranscribe(meeting.id, options);
   };
@@ -146,6 +187,23 @@ export function RetranscribeDialog() {
                 </select>
               </div>
             )}
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="flex items-center gap-2 text-sm text-ink">
+              <input
+                type="radio"
+                name="retranscribe-engine"
+                value="apple_speech"
+                disabled={!appleReady}
+                checked={appleReady && effectiveEngine === "apple_speech"}
+                onChange={() => setEngine("apple_speech")}
+              />
+              <span>Apple Speech (on this Mac)</span>
+            </label>
+            <p className="ml-6 text-xs text-muted">
+              {appleReady ? "Ready" : appleStatusText}
+            </p>
           </div>
 
           <div className="space-y-1.5">

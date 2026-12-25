@@ -6,10 +6,12 @@ import { useAppStore, type SettingsTab } from "../stores/appStore";
 import { useMemoryStore } from "../stores/memoryStore";
 import { useModelStore } from "../stores/modelStore";
 import type {
+  AppleSpeechAvailability,
   AudioRetention,
   EmbeddingProviderKind,
   HotkeyPreset,
   LlmProviderKind,
+  LocalSttEngine,
   ModelId,
   PrivacyMode,
   Settings,
@@ -21,6 +23,7 @@ import { Dialog } from "./Dialog";
 import {
   LazySettingsAiTab,
   LazySettingsGeneralTab,
+  LazySettingsHealthTab,
   LazySettingsIntegrationsTab,
   LazySettingsPeopleTab,
   LazySettingsTranscriptionTab,
@@ -54,6 +57,7 @@ const DEFAULT_SETTINGS: Settings = {
   inbox_space: "",
   inbox_local_only: false,
   inbox_after_import: "leave",
+  local_stt_engine: "whisper",
 };
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
@@ -62,6 +66,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "ai", label: "AI" },
   { id: "people", label: "People" },
   { id: "integrations", label: "Integrations" },
+  { id: "health", label: "Health" },
 ];
 
 export function SettingsDialog() {
@@ -112,6 +117,11 @@ export function SettingsDialog() {
   const [inboxAfterImport, setInboxAfterImport] = useState<InboxAfterImport>(
     initial.inbox_after_import,
   );
+  const [localSttEngine, setLocalSttEngine] = useState<LocalSttEngine>(
+    initial.local_stt_engine ?? "whisper",
+  );
+  const [appleSpeechAvailability, setAppleSpeechAvailability] =
+    useState<AppleSpeechAvailability | null>(null);
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   // Stable so the focus trap does not refocus the Close button on every render.
@@ -165,6 +175,10 @@ export function SettingsDialog() {
     try {
       const trimmedBaseUrl = llmBaseUrl.trim();
       const trimmedEmbedBaseUrl = embeddingBaseUrl.trim();
+      const engineToSave =
+        localSttEngine === "apple_speech" && appleSpeechAvailability === "requires_macos26"
+          ? "whisper"
+          : localSttEngine;
       const ok = await saveSettings({
         ...initial,
         vault_path: vaultPath,
@@ -193,6 +207,9 @@ export function SettingsDialog() {
         inbox_space: inboxSpace,
         inbox_local_only: inboxLocalOnly,
         inbox_after_import: inboxAfterImport,
+        ...(engineToSave === "apple_speech" || initial.local_stt_engine !== undefined
+          ? { local_stt_engine: engineToSave }
+          : {}),
       });
       if (ok) {
         setSettingsOpen(false);
@@ -330,11 +347,14 @@ export function SettingsDialog() {
                 secretsStatus={secretsStatus}
                 sttLanguage={sttLanguage}
                 echoSuppression={echoSuppression}
+                localSttEngine={localSttEngine}
                 onSttLanguageChange={setSttLanguage}
                 onEchoSuppressionChange={setEchoSuppression}
                 onPrivacyModeChange={setPrivacyMode}
                 onSttModelChange={setSttModel}
                 onWhisperModelChange={setWhisperModel}
+                onLocalSttEngineChange={setLocalSttEngine}
+                onAppleSpeechAvailabilityChange={setAppleSpeechAvailability}
                 onSaveSecret={setSecret}
               />
             ) : activeTab === "ai" ? (
@@ -364,6 +384,8 @@ export function SettingsDialog() {
                 voiceStrictness={voiceStrictness}
                 onVoiceStrictnessChange={setVoiceStrictness}
               />
+            ) : activeTab === "health" ? (
+              <LazySettingsHealthTab />
             ) : (
               <LazySettingsIntegrationsTab
                 mcpAllowLocalOnly={mcpAllowLocalOnly}

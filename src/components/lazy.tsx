@@ -18,6 +18,9 @@ export const LazySettingsPeopleTab = lazy(() =>
 export const LazySettingsIntegrationsTab = lazy(() =>
   import("./SettingsIntegrationsTab").then((m) => ({ default: m.SettingsIntegrationsTab })),
 );
+export const LazySettingsHealthTab = lazy(() =>
+  import("./SettingsHealthTab").then((m) => ({ default: m.SettingsHealthTab })),
+);
 
 export const LazyEnhancedNotes = lazy(() =>
   import("./EnhancedNotes").then((m) => ({ default: m.EnhancedNotes })),

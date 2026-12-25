@@ -1,7 +1,14 @@
+import { useEffect, useState } from "react";
+import { appleSpeechStatusLabel } from "../lib/appleSpeech";
+import { formatAppError } from "../lib/errors";
 import { useModelStore } from "../stores/modelStore";
 import { useRecordingStore } from "../stores/recordingStore";
 import {
+  api,
   STT_LANGUAGE_LABELS,
+  type AppleSpeechAvailability,
+  type AppleSpeechStatus,
+  type LocalSttEngine,
   type ModelId,
   type PrivacyMode,
   type SecretId,
@@ -10,9 +17,9 @@ import {
 } from "../types/ipc";
 import { GlossaryEditor } from "./GlossaryEditor";
 import { LocalModelRow } from "./LocalModelRow";
+import { SecretRow } from "./SecretRow";
 
 const LANGUAGE_OPTIONS = Object.entries(STT_LANGUAGE_LABELS) as Array<[SttLanguage, string]>;
-import { SecretRow } from "./SecretRow";
 
 type WhisperModelId = Exclude<ModelId, "voice_embedding">;
 
@@ -23,11 +30,14 @@ interface SettingsTranscriptionTabProps {
   secretsStatus: SecretsStatus | null;
   sttLanguage: SttLanguage | null;
   echoSuppression: boolean;
+  localSttEngine: LocalSttEngine;
   onSttLanguageChange: (value: SttLanguage | null) => void;
   onEchoSuppressionChange: (value: boolean) => void;
   onPrivacyModeChange: (mode: PrivacyMode) => void;
   onSttModelChange: (value: string) => void;
   onWhisperModelChange: (id: WhisperModelId) => void;
+  onLocalSttEngineChange: (value: LocalSttEngine) => void;
+  onAppleSpeechAvailabilityChange?: (value: AppleSpeechAvailability | null) => void;
   onSaveSecret: (id: SecretId, value: string | null) => Promise<boolean>;
 }
 
@@ -38,11 +48,14 @@ export function SettingsTranscriptionTab({
   secretsStatus,
   sttLanguage,
   echoSuppression,
+  localSttEngine,
   onSttLanguageChange,
   onEchoSuppressionChange,
   onPrivacyModeChange,
   onSttModelChange,
   onWhisperModelChange,
+  onLocalSttEngineChange,
+  onAppleSpeechAvailabilityChange,
   onSaveSecret,
 }: SettingsTranscriptionTabProps) {
   const models = useModelStore((s) => s.models);
@@ -55,6 +68,68 @@ export function SettingsTranscriptionTab({
   const deleteModel = useModelStore((s) => s.deleteModel);
 
   const whisperModels = models.filter((m) => m.id !== "voice_embedding");
+
+  // Shown once Apple Speech is chosen, and kept while a macOS 26 block explains itself.
+  const [showAppleSpeech, setShowAppleSpeech] = useState(localSttEngine === "apple_speech");
+  const [appleStatus, setAppleStatus] = useState<AppleSpeechStatus | null>(null);
+  const [appleLoading, setAppleLoading] = useState(false);
+  const [appleInstalling, setAppleInstalling] = useState(false);
+  const [appleError, setAppleError] = useState<string | null>(null);
+  const showAppleStatus = localSttEngine === "apple_speech" || showAppleSpeech;
+
+  useEffect(() => {
+    if (!showAppleStatus) return;
+    let cancelled = false;
+    setAppleStatus(null);
+    setAppleError(null);
+    setAppleLoading(true);
+    void Promise.resolve()
+      .then(() => api.appleSpeechStatus(sttLanguage))
+      .then((status) => {
+        if (cancelled) return;
+        setAppleStatus(status ?? null);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setAppleError(formatAppError(error, "Could not check Apple Speech").message);
+      })
+      .finally(() => {
+        if (!cancelled) setAppleLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showAppleStatus, sttLanguage]);
+
+  useEffect(() => {
+    onAppleSpeechAvailabilityChange?.(appleStatus?.availability ?? null);
+  }, [appleStatus, onAppleSpeechAvailabilityChange]);
+
+  // macOS 26 is required: leave Whisper selected and keep the reason on screen.
+  useEffect(() => {
+    if (localSttEngine === "apple_speech" && appleStatus?.availability === "requires_macos26") {
+      onLocalSttEngineChange("whisper");
+    }
+  }, [localSttEngine, appleStatus, onLocalSttEngineChange]);
+
+  const handleInstallAppleSpeech = async () => {
+    if (appleInstalling) return;
+    setAppleInstalling(true);
+    setAppleError(null);
+    try {
+      const installed = await api.installAppleSpeechAsset(sttLanguage);
+      if (installed) {
+        setAppleStatus(installed);
+      } else {
+        const refreshed = await api.appleSpeechStatus(sttLanguage);
+        setAppleStatus(refreshed ?? null);
+      }
+    } catch (error) {
+      setAppleError(formatAppError(error, "Could not download Apple Speech").message);
+    } finally {
+      setAppleInstalling(false);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -182,6 +257,75 @@ export function SettingsTranscriptionTab({
           notes to the services you already use, never anywhere else. Saved at once.
         </p>
         <GlossaryEditor />
+      </fieldset>
+
+      <fieldset className="space-y-2 border-t border-line pt-4">
+        <legend className="pr-2 text-sm font-medium text-ink">Local engine</legend>
+        <div className="space-y-2">
+          <label className="flex items-center gap-2 text-sm text-ink">
+            <input
+              type="radio"
+              name="local_stt_engine"
+              value="whisper"
+              checked={localSttEngine === "whisper"}
+              onChange={() => {
+                setShowAppleSpeech(false);
+                onLocalSttEngineChange("whisper");
+              }}
+            />
+            <span>Whisper</span>
+          </label>
+          <label className="flex items-center gap-2 text-sm text-ink">
+            <input
+              type="radio"
+              name="local_stt_engine"
+              value="apple_speech"
+              disabled={appleStatus?.availability === "requires_macos26"}
+              checked={localSttEngine === "apple_speech"}
+              onChange={() => {
+                setShowAppleSpeech(true);
+                onLocalSttEngineChange("apple_speech");
+              }}
+            />
+            <span>Apple Speech (on this Mac)</span>
+          </label>
+        </div>
+        {showAppleStatus ? (
+          <div className="ml-6 space-y-2 rounded-control border border-line bg-paper p-3">
+            {appleLoading ? (
+              <p className="text-xs text-muted" role="status">
+                Checking Apple Speech…
+              </p>
+            ) : appleStatus ? (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-xs text-ink" role="status">
+                    {appleSpeechStatusLabel(appleStatus)}
+                  </p>
+                  {appleStatus.availability === "asset_required" ? (
+                    <button
+                      type="button"
+                      disabled={appleInstalling}
+                      onClick={() => void handleInstallAppleSpeech()}
+                      className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail disabled:opacity-40"
+                    >
+                      {appleInstalling ? "Downloading…" : "Download"}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+            {appleError ? (
+              <p className="text-xs text-record" role="alert">
+                {appleError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        <p className="text-xs text-muted">
+          Used in Local-Only mode. Whisper uses a downloaded model; Apple Speech uses this Mac&apos;s
+          built-in speech model on macOS 26 or later.
+        </p>
       </fieldset>
 
       <fieldset className="space-y-3 border-t border-line pt-4">
