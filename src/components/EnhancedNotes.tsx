@@ -9,6 +9,58 @@ import { useAppStore } from "../stores/appStore";
 import { usePlayerStore } from "../stores/playerStore";
 import { CopyMenu } from "./CopyMenu";
 
+const BLOCK_TAGS = new Set([
+  "P",
+  "DIV",
+  "LI",
+  "UL",
+  "OL",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "BLOCKQUOTE",
+  "PRE",
+  "TABLE",
+  "THEAD",
+  "TBODY",
+  "TR",
+  "SECTION",
+  "ARTICLE",
+  "HEADER",
+  "FOOTER",
+  "HR",
+]);
+
+function extractPlainText(node: Node): string {
+  let out = "";
+  for (const child of node.childNodes) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      out += child.textContent ?? "";
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      const el = child as Element;
+      if (el.tagName === "BR") {
+        out += "\n";
+        continue;
+      }
+      const isBlock = BLOCK_TAGS.has(el.tagName);
+      if (isBlock) out += "\n";
+      out += extractPlainText(el);
+      if (isBlock) out += "\n";
+    }
+  }
+  return out;
+}
+
+function fragmentToPlainText(root: Node): string {
+  const lines = extractPlainText(root)
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim());
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 export function EnhancedNotes() {
   const activeMeetingId = useAppStore((s) => s.activeMeetingId);
   const enhancedNotes = useAppStore((s) => s.enhancedNotes);
@@ -81,8 +133,9 @@ export function EnhancedNotes() {
     stripProvenanceFromFragment(wrapper);
 
     // Strip provenance attributes and citation buttons so nothing internal leaves the app.
+    const plain = fragmentToPlainText(wrapper);
     event.clipboardData.setData("text/html", wrapper.innerHTML);
-    event.clipboardData.setData("text/plain", selection.toString());
+    event.clipboardData.setData("text/plain", plain || selection.toString());
     event.preventDefault();
   };
 
