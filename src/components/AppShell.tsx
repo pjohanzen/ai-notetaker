@@ -74,14 +74,20 @@ export function AppShell() {
   const needsVault = bootstrapped && settings !== null && !settings.vault_path;
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    let next: NotesTab | undefined;
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-      e.preventDefault();
       const idx = TAB_ORDER.indexOf(activeTab);
       const delta = e.key === "ArrowRight" ? 1 : -1;
-      const next = TAB_ORDER[(idx + delta + TAB_ORDER.length) % TAB_ORDER.length]!;
-      setActiveTab(next);
-      document.getElementById(`tab-${next}`)?.focus();
+      next = TAB_ORDER[(idx + delta + TAB_ORDER.length) % TAB_ORDER.length];
+    } else if (e.key === "Home") {
+      next = TAB_ORDER[0];
+    } else if (e.key === "End") {
+      next = TAB_ORDER[TAB_ORDER.length - 1];
     }
+    if (!next) return;
+    e.preventDefault();
+    setActiveTab(next);
+    document.getElementById(`tab-${next}`)?.focus();
   };
 
   return (

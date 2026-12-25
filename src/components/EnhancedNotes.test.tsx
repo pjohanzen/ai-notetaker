@@ -113,6 +113,43 @@ describe("EnhancedNotes", () => {
     selection?.removeAllRanges();
   });
 
+  it("preserves indentation inside copied preformatted code blocks while stripping citations", () => {
+    useAppStore.setState({
+      enhancedNotes: "Opening [00:05]\n\n```ts\nfunction f() {\n  return 1;\n}\n```",
+      enhancedOrigins: ["user", "neutral", "neutral", "neutral", "neutral", "neutral", "ai"],
+    });
+    render(<EnhancedNotes />);
+    const article = screen.getByRole("article", { name: "Enhanced notes" });
+    const range = document.createRange();
+    range.selectNodeContents(article);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+
+    const setData = vi.fn();
+    const copyEvent = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(copyEvent, "clipboardData", { value: { setData } });
+    article.dispatchEvent(copyEvent);
+
+    expect(copyEvent.defaultPrevented).toBe(true);
+    const htmlCall = setData.mock.calls.find(([type]) => type === "text/html");
+    const plainCall = setData.mock.calls.find(([type]) => type === "text/plain");
+    expect(htmlCall).toBeTruthy();
+    expect(plainCall).toBeTruthy();
+
+    const copiedHtml = htmlCall![1] as string;
+    expect(copiedHtml).not.toContain("[00:05]");
+    expect(copiedHtml).not.toMatch(/\bclass=/i);
+    expect(copiedHtml).not.toMatch(/\btitle=/i);
+    expect(copiedHtml).not.toMatch(/<button\b/i);
+    expect(copiedHtml).toContain("  return 1;");
+
+    const copiedPlain = plainCall![1] as string;
+    expect(copiedPlain).not.toContain("[00:05]");
+    expect(copiedPlain).toContain("Opening\n\nfunction f() {\n  return 1;\n}");
+    selection?.removeAllRanges();
+  });
+
   it("keeps recipe markdown runs unmarked even when enhanced notes have provenance", () => {
     useAppStore.setState({
       activeMeetingId: "m1",
