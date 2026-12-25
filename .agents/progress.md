@@ -260,3 +260,24 @@
   - `npm run build`: pass; entry `dist/assets/index-BPfRqd0s.js` = `363.07 kB` raw / **`104.99 kB` gzip** (Vite; `gzip -9` = 103,748 bytes), below the 115 kB entry budget. Entry chunk has 0 `DOMPurify`/`purify`/`Lexer` hits; the single `marked` hit is the UI announcement string `"${t} marked at ..."` (no `marked` library code).
   - Dependency invariants: `git diff 49c3510 -- src-tauri/Cargo.toml src-tauri/Cargo.lock package.json package-lock.json` empty (zero new crates, zero new npm packages).
 - **Next:** Cycle 2 frontend workers B1 & B2; review and merge, then run Cycle 2 QA & visual check.
+
+## Phase 6 Cycle 2 — Frontend UI Merge, Universal QA Gate & Visual Verification (VERIFIED at `0e3a7e8`)
+
+- **Merges on `main` (`757c36f`):** `--no-ff` merges, clean, no conflicts:
+  - `95d553bf7a80448883c163e2f8dba8e7d75d5c17` (Worker B1: lazy Cmd+K Command Palette and Commitments Hub UI) → merge commit `adf66ca7816b84bf2c1e82adbbc881c90ddc5686` ("Merge Phase 6 Cycle 2: lazy Cmd+K Command Palette and Commitments Hub UI").
+  - `a8c2b6e6a37d31a078d471aea57fb22a47d941b1` (Worker B2: Quick Voice Memo and Voice Typing Settings, Health and Events UI) → merge commit `0e3a7e8ea9cf015b47b22ba6ae034f45acda7b24` ("Merge Phase 6 Cycle 2: Quick Voice Memo and Voice Typing Settings, Health and Events UI"), HEAD.
+- **QA gate on `0e3a7e8`:**
+  - `cargo fmt --check`: pass (exit 0).
+  - `cargo clippy --all-targets -- -D warnings`: pass (exit 0, 0 warnings).
+  - `cargo test --lib`: **637 passed; 0 failed; 9 ignored**.
+  - `npm run typecheck`: pass (0 errors).
+  - `npx vitest run --maxWorkers=2`: **36 files passed, 319 tests passed, 0 failed**; **0** React duplicate-key/act/focus warnings (only benign jsdom `HTMLMediaElement` load note).
+  - `npm run build`: exit 0; entry `dist/assets/index-DOKMVfpn.js` = `366,734` bytes raw (`366.73 kB`) / Vite `105.80 kB` gzip / `gzip -9` = **`104,573` bytes**, below 115 kB. Separate lazy chunks `CommandPalette-X4FLD50-.js` (`7.83 kB` / `3.19 kB` gzip) and `CommitmentsHub-uDmt_oV6.js` (`9.40 kB` / `2.93 kB` gzip). Entry chunk: 0 `DOMPurify`/`purify`/`Lexer` hits; single `marked` hit is the UI announcement string `"${t} marked at …"` (no `marked` library code; `citations-CUE8THbu.js` holds the sanitizer/markdown bundle).
+  - Dependencies: `git diff 809ff41..HEAD -- src-tauri/Cargo.toml src-tauri/Cargo.lock package.json package-lock.json` empty (zero new crates, zero new npm packages).
+- **Real macOS `WKWebView` visual check (`look dist /tmp/p6-look/mock6.js /tmp/p6-look/steps6.json /tmp/p6-look/out`):**
+  - 24 screenshots (6 views × 2 widths × light/dark; plus `_warmup`): `palette`, `hub`, `general-quick`, `general-voice`, `health-voice`, `health-export` at `820×700` and `1280×800`, light and dark, in `/tmp/p6-look/out/` (not committed). Mock/steps copied and extended only under `/tmp/p6-look/`; `.toolchain.nosync/qa-tools/look/` untouched.
+  - Mock extensions: `list_commitments_hub` (filters/counts/owners with Local-Only item and `[MM:SS]` timestamps), `start_voice_memo`, `voice_typing_status`, `request_accessibility_permission`, `get_health_report.voice_typing` + schema v6, console.error capture, document/body horizontal-overflow checks.
+  - Verified visible: Command Palette quick actions/Spaces/Meetings; Commitments Hub Open (5)/Done (2)/All pills, Space/Owner/Search filters, Local-Only badge, `[00:40]`-style buttons; Settings → General Quick Voice Memo Space (`Product`), opt-in Voice Typing shortcut/mode/engine + Accessibility clipboard-fallback controls and buttons; Settings → Health Voice Typing row (clipboard fallback, engine/mode, Open System Settings) and Diagnostics Export button; pinned Save footer visible.
+  - **Zero console/page JS errors** and **zero document/body horizontal overflow** across every view, width and theme (`scrollWidth <= clientWidth`). Only non-blocking note: pre-existing mock element heuristic reports the readonly Audio Inbox path input's internal text overflow (`scrollWidth > clientWidth` on the `<input>` itself), not page/layout overflow; no P0/P1 defects.
+- **Roadmap/handoff updated:** Cycle 2 UI items marked `[x]`; `last_green_commit` = `0e3a7e8ea9cf015b47b22ba6ae034f45acda7b24`, `current_cycle: Phase 6 Cycle 2 complete`.
+- **Next:** Phase 6 Cycle 3 final audit (README/architecture docs, final QA gate, release build, metrics).

@@ -109,18 +109,18 @@ Vitest tests. Phase 6 adds zero Rust crates and zero npm packages, keeps startup
 | [x] Quick Voice Memo mic-only capture (`start_voice_memo`, `CaptureMode::MicOnly`, `meetings.kind = voice_memo`, `voice_memo_space` default, vault and pipeline reuse) with tests | 1 | Worker A2 | Done (`d806d5a`, merged `dcf9b71`; verified in Cycle 1 integration `c536cc8`) |
 | [x] Opt-in Local Voice Typing (Accessibility check without prompting, explicit prompt, hotkey registration only when enabled, clipboard save/restore/fallback, local STT reuse, `voice-typing-status` events) with tests | 1 | Worker A3 | Done (`ab7f8a2`, merged `ab82668`; verified in Cycle 1 integration `c536cc8`) |
 | [ ] Wire Voice Typing apply-runtime-settings lifecycle (hotkey/engine on save, stop on quit, no prompt at startup) | 2 | Worker A3 | Pending |
-| [ ] Commitments Hub UI and quick status updates wired to `listCommitmentsHub` | 2 | Worker B | Pending |
-| [ ] Quick Voice Memo capture UI and Voice Typing opt-in settings/status UI | 2 | Worker B | Pending |
-| [ ] Lazy `Cmd+K` Command Palette across navigation, search, meetings and actions | 2 | Worker B | Pending |
+| [x] Commitments Hub UI and quick status updates wired to `listCommitmentsHub` | 2 | Worker B | Done (`95d553b`, merged `adf66ca`; verified Worker C at `0e3a7e8`) |
+| [x] Quick Voice Memo capture UI and Voice Typing opt-in settings/status UI | 2 | Worker B | Done (`a8c2b6e`, merged `0e3a7e8`; verified Worker C at `0e3a7e8`) |
+| [x] Lazy `Cmd+K` Command Palette across navigation, search, meetings and actions | 2 | Worker B | Done (`95d553b`, merged `adf66ca`; verified Worker C at `0e3a7e8`) |
 | [ ] Phase 6 QA gate and final audit | 3 | Worker C | Pending |
 
 ### P2 — UI/UX & Multi-Device / Window-Size Polish
 
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
-| [ ] Command Palette and Commitments Hub usable at `820×700` with full keyboard navigation and focus trap | 2 | Worker B | Pending |
-| [ ] Voice Typing status and clipboard fallback explained clearly; never an unsolicited Accessibility prompt | 2 | Worker B | Pending |
-| [ ] Health tab shows Voice Typing enabled/accessibility/engine/hotkey/mode without triggering prompts | 2 | Worker B | Pending |
+| [x] Command Palette and Commitments Hub usable at `820×700` with full keyboard navigation and focus trap | 2 | Worker B | Done (verified Worker C at `0e3a7e8` — 820×700 and 1280×800 light/dark, zero console errors/overflow) |
+| [x] Voice Typing status and clipboard fallback explained clearly; never an unsolicited Accessibility prompt | 2 | Worker B | Done (`a8c2b6e`, merged `0e3a7e8`; verified Worker C) |
+| [x] Health tab shows Voice Typing enabled/accessibility/engine/hotkey/mode without triggering prompts | 2 | Worker B | Done (`a8c2b6e`, merged `0e3a7e8`; verified Worker C) |
 
 ### P3 — Performance, Tests & Documentation
 
