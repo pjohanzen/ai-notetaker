@@ -45,9 +45,23 @@ pub(crate) trait MicBurst: Send {
 pub(crate) type MicStarter =
     Arc<dyn Fn(mpsc::Sender<AudioFrame>) -> AppResult<Box<dyn MicBurst>> + Send + Sync>;
 
+/// Adapts the microphone-only [`audio::MicStream`] to Voice Typing's burst lifecycle.
+pub(crate) struct MicStreamBurst(pub(crate) audio::MicStream);
+
+impl MicBurst for MicStreamBurst {
+    fn stop(self: Box<Self>) {
+        if let Err(error) = self.0.stop() {
+            eprintln!("dictation: could not stop microphone capture: {error}");
+        }
+    }
+}
+
 struct DictationInner {
     state: VoiceTypingState,
     starting: bool,
+    /// A Hold release arrived while the microphone burst was still starting, so the burst
+    /// must stop as soon as it reaches `Listening`.
+    stop_while_starting: bool,
     stop_tx: Option<oneshot::Sender<()>>,
     starter: Option<MicStarter>,
 }
@@ -57,6 +71,7 @@ impl Default for DictationInner {
         Self {
             state: VoiceTypingState::Disabled,
             starting: false,
+            stop_while_starting: false,
             stop_tx: None,
             starter: None,
         }
@@ -81,7 +96,6 @@ impl Dictation {
     }
 
     /// Connects the microphone-only capture factory. Called once from integration setup.
-    #[allow(dead_code)]
     pub(crate) fn set_mic_starter(&self, starter: MicStarter) {
         self.lock().starter = Some(starter);
     }
@@ -240,6 +254,7 @@ fn update_state(app: &AppHandle, next: VoiceTypingState) {
     if let Some(dictation) = app.try_state::<Dictation>() {
         dictation.lock().state = next;
     }
+    crate::tray::refresh(app);
 }
 
 async fn start_dictation(app: &AppHandle) -> AppResult<()> {
@@ -270,14 +285,17 @@ async fn start_dictation(app: &AppHandle) -> AppResult<()> {
             return Err(AppError::Busy("Voice Typing is already running.".into()));
         }
         inner.starting = true;
+        inner.stop_while_starting = false;
     }
 
     let outcome = start_reserved(app, &state, &dictation, settings).await;
     if outcome.is_err() {
         let mut inner = dictation.lock();
         inner.starting = false;
+        inner.stop_while_starting = false;
         inner.state = VoiceTypingState::Idle;
         inner.stop_tx = None;
+        crate::tray::refresh(app);
     }
     drop(session);
     outcome
@@ -318,7 +336,14 @@ async fn start_reserved(
         inner.starting = false;
         inner.state = VoiceTypingState::Listening;
         inner.stop_tx = Some(stop_tx);
+        if inner.stop_while_starting {
+            inner.stop_while_starting = false;
+            if let Some(tx) = inner.stop_tx.take() {
+                let _ = tx.send(());
+            }
+        }
     }
+    crate::tray::refresh(app);
     emit_status(
         app,
         VoiceTypingEvent {
@@ -362,6 +387,7 @@ async fn run_burst(
         inner.state = VoiceTypingState::Transcribing;
         inner.stop_tx = None;
     }
+    crate::tray::refresh(&app);
     emit_status(
         &app,
         VoiceTypingEvent {
@@ -390,7 +416,7 @@ async fn run_burst(
                 },
                 Ok(DeliveryOutcome::ClipboardFallback) => VoiceTypingEvent {
                     state: VoiceTypingState::Idle,
-                    pasted: None,
+                    pasted: Some(false),
                     clipboard_fallback: true,
                     message: Some("Dictation copied — press Cmd+V".to_owned()),
                 },
@@ -480,6 +506,21 @@ fn hotkey_action(
     }
 }
 
+/// A Hold release that arrives while the mic burst is still starting cannot wait for
+/// `Listening`: remember it so `start_reserved` stops the burst immediately on transition.
+fn hold_release_while_starting(
+    mode: VoiceTypingMode,
+    pressed: bool,
+    inner: &mut DictationInner,
+) -> bool {
+    if mode == VoiceTypingMode::Hold && !pressed && inner.starting {
+        inner.stop_while_starting = true;
+        true
+    } else {
+        false
+    }
+}
+
 /// Entry point for the global Voice Typing shortcut. Ignored entirely while Voice Typing is off.
 pub fn handle_hotkey(app: &AppHandle, pressed: bool) {
     let Some(state) = app.try_state::<AppState>() else {
@@ -495,11 +536,19 @@ pub fn handle_hotkey(app: &AppHandle, pressed: bool) {
     let Some(dictation) = app.try_state::<Dictation>() else {
         return;
     };
-    let (current, starting) = {
-        let inner = dictation.lock();
-        (inner.state, inner.starting)
+    let action = {
+        let mut inner = dictation.lock();
+        if hold_release_while_starting(settings.voice_typing_mode, pressed, &mut inner) {
+            return;
+        }
+        hotkey_action(
+            settings.voice_typing_mode,
+            pressed,
+            inner.state,
+            inner.starting,
+        )
     };
-    match hotkey_action(settings.voice_typing_mode, pressed, current, starting) {
+    match action {
         HotkeyAction::None => {}
         HotkeyAction::Start => {
             let app = app.clone();

@@ -99,10 +99,28 @@ pub async fn save_settings(
 ) -> AppResult<Settings> {
     // A shortcut another app holds is refused before anything is saved. Setting it waits for
     // the main thread, so no lock is held meanwhile: quitting takes the session lock there.
-    let previous_hotkey = state.store.settings()?.global_hotkey;
+    let previous = state.store.settings()?;
+    let previous_hotkey = previous.global_hotkey;
     let hotkey_changed = previous_hotkey != settings.global_hotkey;
     if hotkey_changed {
         tray::set_hotkey(&app, settings.global_hotkey)?;
+    }
+    let previous_voice_typing = previous
+        .voice_typing_enabled
+        .then_some(previous.voice_typing_hotkey)
+        .flatten();
+    let next_voice_typing = settings
+        .voice_typing_enabled
+        .then_some(settings.voice_typing_hotkey)
+        .flatten();
+    let voice_typing_changed = previous_voice_typing != next_voice_typing;
+    if voice_typing_changed
+        && let Err(error) = tray::set_voice_typing_hotkey(&app, next_voice_typing)
+    {
+        if hotkey_changed && let Err(restore) = tray::set_hotkey(&app, previous_hotkey) {
+            eprintln!("global shortcut: could not restore the previous one: {restore}");
+        }
+        return Err(error);
     }
     let result = save_settings_locked(&state, &settings).await;
     match result {
@@ -123,6 +141,11 @@ pub async fn save_settings(
         Err(error) => {
             if hotkey_changed && let Err(restore) = tray::set_hotkey(&app, previous_hotkey) {
                 eprintln!("global shortcut: could not restore the previous one: {restore}");
+            }
+            if voice_typing_changed
+                && let Err(restore) = tray::set_voice_typing_hotkey(&app, previous_voice_typing)
+            {
+                eprintln!("voice typing shortcut: could not restore the previous one: {restore}");
             }
             Err(error)
         }

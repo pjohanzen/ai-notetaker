@@ -125,8 +125,13 @@ pub fn run() {
             app.manage(copilot::CopilotHub::default());
             app.manage(tray::Tray::default());
             app.manage(detect::Detector::default());
-            #[allow(clippy::default_constructed_unit_structs)]
-            app.manage(dictation::Dictation::default());
+            let dictation = dictation::Dictation::default();
+            dictation.set_mic_starter(Arc::new(|frames| {
+                audio::start_mic_stream(frames).map(|stream| {
+                    Box::new(dictation::MicStreamBurst(stream)) as Box<dyn dictation::MicBurst>
+                })
+            }));
+            app.manage(dictation);
             app.manage(inbox::Inbox);
             app.manage(quit::QuitGate);
             insights::index_backlog(app.handle());
@@ -291,6 +296,9 @@ pub fn run() {
             }
             detect::shutdown(app);
             inbox::shutdown(app);
+            if let Some(dictation) = app.try_state::<dictation::Dictation>() {
+                dictation.shutdown();
+            }
             if let Some(watch) = app.try_state::<watcher::VaultWatch>() {
                 watch.stop();
             }

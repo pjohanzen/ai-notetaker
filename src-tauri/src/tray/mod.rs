@@ -44,7 +44,7 @@ use crate::MAIN_WINDOW;
 use crate::commands::{AppState, OutsideRequest, recording_from_outside};
 use crate::contracts::{
     AppError, AppResult, CalendarEvent, HotkeyPreset, MeetingDetection, PermissionState,
-    PrivacyMode, Settings,
+    PrivacyMode, Settings, VoiceTypingHotkey, VoiceTypingState,
 };
 use menu::{Entry, MenuAction, MenuState};
 
@@ -60,6 +60,8 @@ pub struct Tray {
     hotkeys: Mutex<Option<Hotkeys>>,
     /// The registered shortcut's id for the event handler, 0 for none.
     hotkey_id: AtomicU32,
+    /// The registered Voice Typing shortcut's id for the event handler, 0 for none.
+    voice_typing_hotkey_id: AtomicU32,
     last_press: Mutex<Option<Instant>>,
     installed: AtomicBool,
     shut_down: AtomicBool,
@@ -72,6 +74,7 @@ pub struct Tray {
 struct Hotkeys {
     manager: GlobalHotKeyManager,
     active: Option<(HotkeyPreset, HotKey)>,
+    voice_typing: Option<(VoiceTypingHotkey, HotKey)>,
 }
 
 #[derive(Default)]
@@ -153,8 +156,15 @@ pub fn install(app: &AppHandle) -> AppResult<()> {
         Some(preset) => set_hotkey_on_main(app, Some(preset)),
         None => Ok(()),
     };
+    // Voice Typing registers its shortcut only when the user has explicitly enabled it; while
+    // off (or without a chosen key) nothing is registered at all.
+    let voice_shortcut = if settings.voice_typing_enabled {
+        set_voice_typing_hotkey_on_main(app, settings.voice_typing_hotkey)
+    } else {
+        Ok(())
+    };
     refresh(app);
-    item.and(shortcut)
+    item.and(shortcut).and(voice_shortcut)
 }
 
 /// Registers `preset` as the global shortcut in place of the current one, or removes it for
@@ -212,6 +222,7 @@ fn set_hotkey_on_main(app: &AppHandle, preset: Option<HotkeyPreset>) -> AppResul
         *hotkeys = Some(Hotkeys {
             manager,
             active: None,
+            voice_typing: None,
         });
     }
     let Some(hotkeys) = hotkeys.as_mut() else {
@@ -230,6 +241,91 @@ fn set_hotkey_on_main(app: &AppHandle, preset: Option<HotkeyPreset>) -> AppResul
         && let Err(error) = hotkeys.manager.unregister(old)
     {
         eprintln!("global shortcut: could not remove the previous one: {error}");
+    }
+    Ok(())
+}
+
+/// Registers `preset` as the Voice Typing shortcut in place of the current one, or removes it
+/// for `None`. Runs on the main thread and waits for it there, except when called from the main
+/// thread. Called before Settings are saved: `InvalidInput` when another app already holds the
+/// shortcut, and the old one stays.
+pub fn set_voice_typing_hotkey(
+    app: &AppHandle,
+    preset: Option<VoiceTypingHotkey>,
+) -> AppResult<()> {
+    // Waiting for the main thread from the main thread would never return.
+    if MainThreadMarker::new().is_some() {
+        return set_voice_typing_hotkey_on_main(app, preset);
+    }
+    let quitting = || AppError::Busy("The app is quitting.".into());
+    let (reply, answer) = mpsc::sync_channel(1);
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = reply.send(set_voice_typing_hotkey_on_main(&handle, preset));
+    })
+    .map_err(|_| quitting())?;
+    answer.recv().map_err(|_| quitting())?
+}
+
+fn set_voice_typing_hotkey_on_main(
+    app: &AppHandle,
+    preset: Option<VoiceTypingHotkey>,
+) -> AppResult<()> {
+    let Some(tray) = app.try_state::<Tray>() else {
+        return Err(AppError::InvalidInput(
+            "Global shortcuts are not available.".into(),
+        ));
+    };
+    if tray.shut_down.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let mut hotkeys = lock(&tray.hotkeys);
+    let current = hotkeys
+        .as_ref()
+        .and_then(|hotkeys| hotkeys.voice_typing.map(|(preset, _)| preset));
+    if current == preset {
+        return Ok(());
+    }
+
+    let Some(preset) = preset else {
+        if let Some(hotkeys) = hotkeys.as_mut()
+            && let Some((_, old)) = hotkeys.voice_typing.take()
+        {
+            tray.voice_typing_hotkey_id.store(0, Ordering::Release);
+            if let Err(error) = hotkeys.manager.unregister(old) {
+                eprintln!("voice typing shortcut: could not remove it: {error}");
+            }
+        }
+        return Ok(());
+    };
+
+    if hotkeys.is_none() {
+        let manager = GlobalHotKeyManager::new().map_err(|error| {
+            AppError::InvalidInput(format!("Global shortcuts are not available: {error}"))
+        })?;
+        *hotkeys = Some(Hotkeys {
+            manager,
+            active: None,
+            voice_typing: None,
+        });
+    }
+    let Some(hotkeys) = hotkeys.as_mut() else {
+        return Err(AppError::InvalidInput(
+            "Global shortcuts are not available.".into(),
+        ));
+    };
+    // The new one first: when it is refused, the old one keeps working.
+    let new = hotkey::voice_typing_hotkey(preset);
+    hotkeys
+        .manager
+        .register(new)
+        .map_err(|error| hotkey::voice_typing_register_error(preset, &error))?;
+    tray.voice_typing_hotkey_id
+        .store(new.id(), Ordering::Release);
+    if let Some((_, old)) = hotkeys.voice_typing.replace((preset, new))
+        && let Err(error) = hotkeys.manager.unregister(old)
+    {
+        eprintln!("voice typing shortcut: could not remove the previous one: {error}");
     }
     Ok(())
 }
@@ -290,6 +386,7 @@ pub fn shutdown(app: &AppHandle) {
     // From here on, a late refresh or timer tick does nothing.
     tray.shut_down.store(true, Ordering::Release);
     tray.hotkey_id.store(0, Ordering::Release);
+    tray.voice_typing_hotkey_id.store(0, Ordering::Release);
     if MainThreadMarker::new().is_some() {
         shutdown_on_main(app);
     } else {
@@ -350,6 +447,7 @@ struct Snapshot {
     detection: Option<MeetingDetection>,
     next_event: Option<CalendarEvent>,
     privacy: Option<PrivacyMode>,
+    dictation: VoiceTypingState,
 }
 
 async fn read_snapshot(app: &AppHandle) -> Option<Snapshot> {
@@ -372,13 +470,36 @@ async fn read_snapshot(app: &AppHandle) -> Option<Snapshot> {
     } else {
         None
     };
+    let dictation = app
+        .try_state::<crate::dictation::Dictation>()
+        .map(|dictation| dictation.current_state())
+        .unwrap_or(VoiceTypingState::Disabled);
     Some(Snapshot {
         generation,
         elapsed_ms,
         detection,
         next_event,
         privacy,
+        dictation,
     })
+}
+
+/// The title beside the menu bar icon: elapsed time while recording, or a subtle hint while
+/// Voice Typing is listening or transcribing without a meeting recording.
+fn tray_title(
+    recording: bool,
+    elapsed_ms: Option<i64>,
+    dictation: VoiceTypingState,
+) -> Option<String> {
+    if recording {
+        elapsed_ms.map(menu::format_elapsed)
+    } else {
+        match dictation {
+            VoiceTypingState::Listening => Some("Listening…".to_owned()),
+            VoiceTypingState::Transcribing => Some("Transcribing…".to_owned()),
+            VoiceTypingState::Disabled | VoiceTypingState::Idle => None,
+        }
+    }
 }
 
 /// Main thread.
@@ -436,7 +557,11 @@ fn apply_snapshot(app: &AppHandle, snapshot: Snapshot) {
         }
     }
     if set_title {
-        let _ = item.set_title(snapshot.elapsed_ms.map(menu::format_elapsed));
+        let _ = item.set_title(tray_title(
+            recording,
+            snapshot.elapsed_ms,
+            snapshot.dictation,
+        ));
     }
 
     if recording {
@@ -614,14 +739,27 @@ fn answer_prompt(app: &AppHandle, id: String, answer: fn(&AppHandle, &str) -> Ap
 }
 
 fn on_hotkey(app: &AppHandle, event: GlobalHotKeyEvent) {
-    if event.state() != HotKeyState::Pressed {
-        return;
-    }
     let Some(tray) = app.try_state::<Tray>() else {
         return;
     };
+    if tray.shut_down.load(Ordering::Acquire) {
+        return;
+    }
+    // Voice Typing sees both edges so Hold mode can stop on release without any debounce.
+    let voice_typing = tray.voice_typing_hotkey_id.load(Ordering::Acquire);
+    if voice_typing != 0 && event.id() == voice_typing {
+        let pressed = match event.state() {
+            HotKeyState::Pressed => true,
+            HotKeyState::Released => false,
+        };
+        crate::dictation::handle_hotkey(app, pressed);
+        return;
+    }
+    if event.state() != HotKeyState::Pressed {
+        return;
+    }
     let registered = tray.hotkey_id.load(Ordering::Acquire);
-    if registered == 0 || event.id() != registered || tray.shut_down.load(Ordering::Acquire) {
+    if registered == 0 || event.id() != registered {
         return;
     }
     if !accept_press(&mut lock(&tray.last_press), Instant::now()) {
@@ -674,5 +812,28 @@ mod tests {
             &mut last,
             start + Duration::from_millis(1_000)
         ));
+    }
+
+    #[test]
+    fn title_shows_elapsed_then_voice_typing_state() {
+        assert_eq!(
+            tray_title(true, Some(65_000), VoiceTypingState::Idle).as_deref(),
+            Some("1:05")
+        );
+        assert_eq!(
+            tray_title(false, None, VoiceTypingState::Listening).as_deref(),
+            Some("Listening…")
+        );
+        assert_eq!(
+            tray_title(false, None, VoiceTypingState::Transcribing).as_deref(),
+            Some("Transcribing…")
+        );
+        assert_eq!(tray_title(false, None, VoiceTypingState::Idle), None);
+        assert_eq!(tray_title(false, None, VoiceTypingState::Disabled), None);
+        // A meeting recording keeps the elapsed title even if dictation state is stale.
+        assert_eq!(
+            tray_title(true, Some(5_000), VoiceTypingState::Listening).as_deref(),
+            Some("0:05")
+        );
     }
 }

@@ -6,8 +6,8 @@ use objc2_foundation::NSString;
 use tokio::sync::mpsc;
 
 use super::{
-    HotkeyAction, MAX_DICTATION_DURATION, effective_engine, health_with_trust, hotkey_action,
-    transcribe_burst,
+    Dictation, HotkeyAction, MAX_DICTATION_DURATION, effective_engine, health_with_trust,
+    hold_release_while_starting, hotkey_action, transcribe_burst,
 };
 use crate::{
     contracts::{
@@ -308,6 +308,55 @@ fn hotkey_action_maps_toggle_and_hold_edges() {
     assert_eq!(hotkey_action(Hold, false, Listening, false), Stop);
     assert_eq!(hotkey_action(Hold, false, Idle, false), NoAction);
     assert_eq!(hotkey_action(Hold, false, Transcribing, false), NoAction);
+}
+
+#[test]
+fn hold_release_while_starting_sets_stop_while_starting() {
+    let dictation = Dictation::default();
+    {
+        let mut inner = dictation.lock();
+        inner.state = VoiceTypingState::Idle;
+        inner.starting = true;
+        assert_eq!(
+            hotkey_action(VoiceTypingMode::Hold, false, inner.state, inner.starting),
+            HotkeyAction::None
+        );
+        assert!(hold_release_while_starting(
+            VoiceTypingMode::Hold,
+            false,
+            &mut inner
+        ));
+        assert!(inner.stop_while_starting);
+    }
+
+    // Toggle releases and Hold presses never set the flag.
+    for (mode, pressed) in [
+        (VoiceTypingMode::Toggle, false),
+        (VoiceTypingMode::Toggle, true),
+        (VoiceTypingMode::Hold, true),
+    ] {
+        let dictation = Dictation::default();
+        let mut inner = dictation.lock();
+        inner.starting = true;
+        assert!(!hold_release_while_starting(mode, pressed, &mut inner));
+        assert!(!inner.stop_while_starting);
+    }
+
+    // A Hold release once listening is already handled by the state machine, not this flag.
+    let dictation = Dictation::default();
+    let mut inner = dictation.lock();
+    inner.state = VoiceTypingState::Listening;
+    inner.starting = false;
+    assert!(!hold_release_while_starting(
+        VoiceTypingMode::Hold,
+        false,
+        &mut inner
+    ));
+    assert!(!inner.stop_while_starting);
+    assert_eq!(
+        hotkey_action(VoiceTypingMode::Hold, false, inner.state, inner.starting),
+        HotkeyAction::Stop
+    );
 }
 
 #[test]
