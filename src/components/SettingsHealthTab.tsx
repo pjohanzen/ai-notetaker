@@ -199,6 +199,24 @@ export function SettingsHealthTab() {
   const [exportError, setExportError] = useState<string | null>(null);
   const mounted = useRef(true);
   const loadSeq = useRef(0);
+  const exportedStatusRef = useRef<HTMLParagraphElement | null>(null);
+  const exportErrorRef = useRef<HTMLParagraphElement | null>(null);
+
+  useEffect(() => {
+    if (!exportedName) return;
+    const line = exportedStatusRef.current;
+    if (line && typeof line.scrollIntoView === "function") {
+      line.scrollIntoView({ block: "nearest" });
+    }
+  }, [exportedName]);
+
+  useEffect(() => {
+    if (!exportError) return;
+    const line = exportErrorRef.current;
+    if (line && typeof line.scrollIntoView === "function") {
+      line.scrollIntoView({ block: "nearest" });
+    }
+  }, [exportError]);
 
   useEffect(() => {
     mounted.current = true;
@@ -446,12 +464,12 @@ export function SettingsHealthTab() {
           </button>
         </div>
         {exportedName ? (
-          <p className="text-xs text-muted" role="status">
+          <p ref={exportedStatusRef} className="text-xs text-muted" role="status">
             Saved {exportedName}
           </p>
         ) : null}
         {exportError ? (
-          <p className="text-xs text-record" role="alert">
+          <p ref={exportErrorRef} className="text-xs text-record" role="alert">
             {exportError}
           </p>
         ) : null}
