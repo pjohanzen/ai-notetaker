@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Local};
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::contracts::{AppError, AppResult, Meeting};
+use crate::contracts::{AppError, AppResult, Meeting, MeetingKind};
 use crate::storage::db::status_to_str;
 
 const RAW_START: &str = "<!-- notetaker:raw:start -->";
@@ -512,6 +512,10 @@ fn apply_metadata(frontmatter: &mut Mapping, meeting: &Meeting) {
         "status",
         Value::String(status_to_str(meeting.status).to_string()),
     );
+    // Full meetings carry no `kind` key, keeping their files byte-for-byte compatible.
+    if meeting.kind == MeetingKind::VoiceMemo {
+        set_key(frontmatter, "kind", Value::String("voice_memo".into()));
+    }
 }
 
 fn set_key(map: &mut Mapping, key: &str, value: Value) {
@@ -749,4 +753,51 @@ fn unescape_markers(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::{AudioLayout, MeetingStatus};
+
+    fn meeting_with_kind(kind: MeetingKind) -> Meeting {
+        Meeting {
+            id: "memo-1".into(),
+            title: "Voice Memo 2026-12-25 09:00".into(),
+            created_at: "2026-12-25T09:00:00Z".into(),
+            duration_sec: 0,
+            audio_path: None,
+            audio_expires_at: None,
+            status: MeetingStatus::Recording,
+            vault_path: String::new(),
+            local_only: false,
+            space: String::new(),
+            audio_layout: AudioLayout::Mixed,
+            kind,
+        }
+    }
+
+    fn rendered_frontmatter(meeting: &Meeting) -> String {
+        let mut doc = VaultDoc {
+            frontmatter: Mapping::new(),
+            raw_notes: String::new(),
+            enhanced_notes: None,
+            has_frontmatter: true,
+            body: BodyLayout::NoMarkers,
+        };
+        doc.sync_metadata(meeting);
+        doc.render().unwrap()
+    }
+
+    #[test]
+    fn frontmatter_kind_marks_voice_memos_only() {
+        let memo = rendered_frontmatter(&meeting_with_kind(MeetingKind::VoiceMemo));
+        assert!(memo.contains("\nkind: voice_memo\n"), "{memo}");
+
+        let meeting = rendered_frontmatter(&meeting_with_kind(MeetingKind::Meeting));
+        assert!(
+            !meeting.lines().any(|line| line.starts_with("kind:")),
+            "{meeting}"
+        );
+    }
 }

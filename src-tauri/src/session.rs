@@ -13,10 +13,10 @@ use crate::{
     audio::Capture,
     commands::AppState,
     contracts::{
-        ApiKey, AppError, AppResult, CaptureConfig, CaptureOutputs, FRAME_CHANNEL_CAPACITY,
-        LocalSttEngine, Meeting, PrivacyMode, RecordingState, STT_EVENT_CHANNEL_CAPACITY, SecretId,
-        Settings, SttConnection, SttEvent, SttHints, SttProvider, SttStatusEvent, SttStreamRequest,
-        Track, TranscriptSegment, event,
+        ApiKey, AppError, AppResult, CaptureConfig, CaptureMode, CaptureOutputs,
+        FRAME_CHANNEL_CAPACITY, LocalSttEngine, Meeting, PrivacyMode, RecordingState,
+        STT_EVENT_CHANNEL_CAPACITY, SecretId, Settings, SttConnection, SttEvent, SttHints,
+        SttProvider, SttStatusEvent, SttStreamRequest, Track, TranscriptSegment, event,
     },
     copilot::{self, LiveCopilot},
     helper::ModelHelper,
@@ -134,6 +134,7 @@ pub struct Session {
 }
 
 impl Session {
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         app: &AppHandle,
         store: Arc<Store>,
@@ -142,6 +143,7 @@ impl Session {
         engine: SttEngine,
         hints: SttHints,
         echo_suppression: Arc<AtomicBool>,
+        mode: CaptureMode,
     ) -> AppResult<Self> {
         let (mic_tx, mic_rx) = mpsc::channel(FRAME_CHANNEL_CAPACITY);
         let (system_tx, system_rx) = mpsc::channel(FRAME_CHANNEL_CAPACITY);
@@ -153,7 +155,7 @@ impl Session {
             CaptureConfig {
                 recording_path,
                 echo_suppression,
-                mode: crate::contracts::CaptureMode::Meeting,
+                mode,
             },
             CaptureOutputs {
                 mic_frames: mic_tx,
@@ -167,7 +169,14 @@ impl Session {
             },
         )?;
 
-        for (track, frames) in [(Track::Me, mic_rx), (Track::Others, system_rx)] {
+        let tracks = match mode {
+            CaptureMode::Meeting => vec![(Track::Me, mic_rx), (Track::Others, system_rx)],
+            CaptureMode::MicOnly => {
+                drop(system_rx);
+                vec![(Track::Me, mic_rx)]
+            }
+        };
+        for (track, frames) in tracks {
             let events = events_tx.clone();
             let engine = engine.clone();
             let hints = hints.clone();

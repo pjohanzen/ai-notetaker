@@ -32,6 +32,7 @@ pub enum MenuAction {
         detection_id: String,
     },
     Start,
+    StartVoiceMemo,
     Stop,
     StartEvent {
         event_id: String,
@@ -57,6 +58,7 @@ impl MenuAction {
             Self::Snooze { detection_id } => format!("{PREFIX}snooze:{detection_id}"),
             Self::Dismiss { detection_id } => format!("{PREFIX}dismiss:{detection_id}"),
             Self::Start => format!("{PREFIX}start"),
+            Self::StartVoiceMemo => format!("{PREFIX}voice-memo"),
             Self::Stop => format!("{PREFIX}stop"),
             Self::StartEvent { event_id } => format!("{PREFIX}event:{event_id}"),
             Self::JoinEvent { event_id } => format!("{PREFIX}join:{event_id}"),
@@ -78,6 +80,7 @@ impl MenuAction {
             ("snooze", Some(detection_id)) => Self::Snooze { detection_id },
             ("dismiss", Some(detection_id)) => Self::Dismiss { detection_id },
             ("start", None) => Self::Start,
+            ("voice-memo", None) => Self::StartVoiceMemo,
             ("stop", None) => Self::Stop,
             ("event", Some(event_id)) => Self::StartEvent { event_id },
             ("join", Some(event_id)) => Self::JoinEvent { event_id },
@@ -165,11 +168,12 @@ pub fn menu_model(
         entries.push(Entry::Separator);
     }
 
-    entries.push(if state.recording {
-        action(MenuAction::Stop, "Stop Recording", true)
+    if state.recording {
+        entries.push(action(MenuAction::Stop, "Stop Recording", true));
     } else {
-        action(MenuAction::Start, "Start Recording", true)
-    });
+        entries.push(action(MenuAction::Start, "Start Recording", true));
+        entries.push(action(MenuAction::StartVoiceMemo, "Quick Voice Memo", true));
+    }
 
     if let Some(event) = &state.next_event
         && let Some(start) = parse_time(&event.starts_at)
@@ -317,12 +321,13 @@ mod tests {
     }
 
     #[test]
-    fn idle_menu_is_start_privacy_window_and_quit() {
+    fn idle_menu_is_start_voice_memo_privacy_window_and_quit() {
         let entries = menu_model(&idle_state(), now(), &utc_clock);
         assert_eq!(
             items(&entries),
             vec![
                 ("Start Recording".into(), true),
+                ("Quick Voice Memo".into(), true),
                 ("Privacy: Cloud (Fast)".into(), false),
                 ("---".into(), false),
                 ("Hide Window".into(), true),
@@ -333,6 +338,10 @@ mod tests {
         assert_eq!(
             find(&entries, "Start Recording").map(|(id, _)| MenuAction::from_id(id)),
             Some(Some(MenuAction::Start))
+        );
+        assert_eq!(
+            find(&entries, "Quick Voice Memo").map(|(id, _)| MenuAction::from_id(id)),
+            Some(Some(MenuAction::StartVoiceMemo))
         );
     }
 
@@ -350,6 +359,7 @@ mod tests {
             Some(Some(MenuAction::Stop))
         );
         assert!(find(&entries, "Start Recording").is_none());
+        assert!(find(&entries, "Quick Voice Memo").is_none());
         assert_eq!(
             find(&entries, "Privacy: Local-Only").map(|(_, e)| e),
             Some(false)
@@ -411,8 +421,8 @@ mod tests {
                 event_id: "e1".into()
             })
         );
-        // Right after Start Recording, before the privacy line.
-        assert_eq!(items(&entries)[1].0, label);
+        // Right after Start Recording and Quick Voice Memo, before the privacy line.
+        assert_eq!(items(&entries)[2].0, label);
     }
 
     #[test]
@@ -478,8 +488,8 @@ mod tests {
             let entries = menu_model(&state, now(), &utc_clock);
             let shown = items(&entries);
             // Directly under the event's line.
-            assert_eq!(shown[1].0, "Standup e:1 at 10h05");
-            assert_eq!(shown[2], (format!("Join & Record on {name}"), true));
+            assert_eq!(shown[2].0, "Standup e:1 at 10h05");
+            assert_eq!(shown[3], (format!("Join & Record on {name}"), true));
             assert_eq!(
                 find(&entries, "Join & Record").map(|(id, _)| MenuAction::from_id(id)),
                 Some(Some(MenuAction::JoinEvent {
@@ -621,6 +631,32 @@ mod tests {
     }
 
     #[test]
+    fn voice_memo_round_trips_and_is_only_offered_while_idle() {
+        assert_eq!(MenuAction::StartVoiceMemo.to_id(), "tray:voice-memo");
+        assert_eq!(
+            MenuAction::from_id("tray:voice-memo"),
+            Some(MenuAction::StartVoiceMemo)
+        );
+
+        let idle = menu_model(&idle_state(), now(), &utc_clock);
+        let shown = items(&idle);
+        assert_eq!(shown[0], ("Start Recording".into(), true));
+        assert_eq!(shown[1], ("Quick Voice Memo".into(), true));
+        assert_eq!(
+            find(&idle, "Quick Voice Memo").map(|(id, _)| MenuAction::from_id(id)),
+            Some(Some(MenuAction::StartVoiceMemo))
+        );
+
+        let recording = MenuState {
+            recording: true,
+            ..idle_state()
+        };
+        let entries = menu_model(&recording, now(), &utc_clock);
+        assert!(find(&entries, "Quick Voice Memo").is_none());
+        assert!(find(&entries, "Stop Recording").is_some());
+    }
+
+    #[test]
     fn action_ids_round_trip_and_foreign_ids_are_ignored() {
         let actions = [
             MenuAction::StartDetected { event_id: None },
@@ -634,6 +670,7 @@ mod tests {
                 detection_id: "d".into(),
             },
             MenuAction::Start,
+            MenuAction::StartVoiceMemo,
             MenuAction::Stop,
             MenuAction::StartEvent {
                 event_id: "id:with:colons".into(),

@@ -567,6 +567,9 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
             recording_from_outside(app, OutsideRequest::Start { event_id });
         }
         MenuAction::Start => recording_from_outside(app, OutsideRequest::Start { event_id: None }),
+        MenuAction::StartVoiceMemo => {
+            recording_from_outside(app, OutsideRequest::StartVoiceMemo);
+        }
         MenuAction::StartEvent { event_id } => recording_from_outside(
             app,
             OutsideRequest::Start {
