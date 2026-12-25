@@ -860,6 +860,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "changes system speech asset reservations"]
     async fn installing_an_already_present_asset_reports_ready() {
         if status(Some("en")).availability != AppleSpeechAvailability::Ready {
             return;

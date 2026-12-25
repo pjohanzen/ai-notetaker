@@ -69,20 +69,7 @@ pub(crate) fn apple_speech_status_blocking(language: Option<&str>) -> AppleSpeec
     let language = language.map(str::to_owned);
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| {
-                handle.block_on(async move {
-                    match tokio::task::spawn_blocking(move || {
-                        apple_speech::status(language.as_deref())
-                    })
-                    .await
-                    {
-                        Ok(status) => status,
-                        Err(error) => unavailable_apple_speech_status(format!(
-                            "Apple Speech status task stopped: {error}"
-                        )),
-                    }
-                })
-            })
+            tokio::task::block_in_place(|| apple_speech::status(language.as_deref()))
         }
         // No active runtime (already a blocking context) or a single-threaded test runtime where
         // `block_in_place` is unavailable: run on a fresh thread and join it.
