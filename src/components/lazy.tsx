@@ -52,6 +52,12 @@ export const LazyConfirmDialog = lazy(() =>
 export const LazySpacesDialog = lazy(() =>
   import("./SpacesDialog").then((m) => ({ default: m.SpacesDialog })),
 );
+export const LazyCommandPalette = lazy(() =>
+  import("./CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+export const LazyCommitmentsHub = lazy(() =>
+  import("./CommitmentsHub").then((m) => ({ default: m.CommitmentsHub })),
+);
 export const LazyMoveMeetingDialog = lazy(() =>
   import("./MoveMeetingDialog").then((m) => ({ default: m.MoveMeetingDialog })),
 );

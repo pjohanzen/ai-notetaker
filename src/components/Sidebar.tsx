@@ -59,8 +59,14 @@ export function Sidebar() {
   const deleteMeeting = useAppStore((s) => s.deleteMeeting);
   const setMoveMeetingId = useAppStore((s) => s.setMoveMeetingId);
   const setSpacesDialogOpen = useAppStore((s) => s.setSpacesDialogOpen);
+  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  const startVoiceMemo = useAppStore((s) => s.startVoiceMemo);
+  const activeView = useAppStore((s) => s.activeView);
+  const isRecordingActionPending = useAppStore((s) => s.isRecordingActionPending);
   const hasVault = useAppStore((s) => Boolean(s.settings?.vault_path));
   const recordingMeetingId = useRecordingStore((s) => s.meetingId);
+  const isRecording = recordingMeetingId !== null;
   const spaces = useSpacesStore((s) => s.spaces);
   const filter = useSpacesStore((s) => s.filter);
   const setFilter = useSpacesStore((s) => s.setFilter);
@@ -141,14 +147,25 @@ export function Sidebar() {
       className="flex h-full w-52 shrink-0 flex-col border-r border-line bg-rail lg:w-60"
     >
       <div className="border-b border-line p-2.5">
-        <input
-          type="search"
-          aria-label="Search meetings"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search"
-          className="w-full rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
-        />
+        <div className="flex items-center gap-1.5">
+          <input
+            type="search"
+            aria-label="Search meetings"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search"
+            className="min-w-0 flex-1 rounded-control border border-line bg-paper px-2.5 py-1 text-sm text-ink placeholder:text-muted"
+          />
+          <button
+            type="button"
+            aria-label="Open command palette"
+            title="Command palette (⌘K)"
+            onClick={() => setCommandPaletteOpen(true)}
+            className="shrink-0 rounded-control border border-line bg-paper px-1.5 py-1 text-xs text-muted hover:bg-raised hover:text-ink"
+          >
+            ⌘K
+          </button>
+        </div>
         {!hasVault ? null : spaces.length > 0 ? (
           <div className="mt-2 flex flex-col items-stretch gap-1.5 lg:flex-row lg:items-center">
             <label htmlFor="space-filter" className="sr-only">
@@ -251,7 +268,12 @@ export function Sidebar() {
                           aria-label="Recording"
                         />
                       ) : null}
-                      <span className="truncate text-sm font-medium">{meeting.title}</span>
+                      <span className="min-w-0 truncate text-sm font-medium">{meeting.title}</span>
+                      {meeting.kind === "voice_memo" ? (
+                        <span className="shrink-0 rounded-control border border-line bg-paper px-1 text-xs text-muted">
+                          Memo
+                        </span>
+                      ) : null}
                     </div>
                     <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-muted">
                       <span className="truncate">{formatMeetingDate(meeting.created_at)}</span>
@@ -307,6 +329,31 @@ export function Sidebar() {
       </div>
 
       <div className="flex flex-col gap-1 border-t border-line p-2">
+        <button
+          type="button"
+          aria-current={activeView === "commitments_hub" ? "page" : undefined}
+          onClick={() => void setActiveView("commitments_hub")}
+          className={`w-full rounded-control px-2.5 py-1 text-left text-xs ${
+            activeView === "commitments_hub"
+              ? "bg-raised font-medium text-ink"
+              : "text-muted hover:bg-raised hover:text-ink"
+          }`}
+        >
+          Commitments
+        </button>
+        <button
+          type="button"
+          disabled={isRecording || isRecordingActionPending}
+          title={
+            isRecording
+              ? "Stop the recording to start a voice memo."
+              : "Start a quick microphone-only voice memo"
+          }
+          onClick={() => void startVoiceMemo(null)}
+          className="w-full rounded-control px-2.5 py-1 text-left text-xs text-muted hover:bg-raised hover:text-ink disabled:opacity-40"
+        >
+          Quick voice memo
+        </button>
         <button
           type="button"
           disabled={importing}

@@ -5,6 +5,7 @@ import { buildCloudBlockedBody } from "../lib/privacy";
 import {
   api,
   isAppError,
+  REPLAY_LEAD_IN_MS,
   type AnchorDraft,
   type Attendee,
   type ImportProgress,
@@ -39,6 +40,8 @@ import { useWorkflowStore } from "./workflowStore";
 
 export type NotesTab = "notes" | "enhanced" | "commitments" | "recipes";
 export type RightRail = "transcript" | "memory" | "copilot" | null;
+/** The meeting workspace, or the cross-meeting Commitments Hub. */
+export type ActiveView = "meeting" | "commitments_hub";
 export type SettingsTab =
   | "general"
   | "transcription"
@@ -99,6 +102,8 @@ interface AppStoreState {
   importProgress: Record<string, ImportProgress>;
   activeTab: NotesTab;
   activeRail: RightRail;
+  activeView: ActiveView;
+  commandPaletteOpen: boolean;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   permissionDialog: PermissionDialogState | null;
@@ -138,6 +143,8 @@ interface AppStoreState {
     eventId?: string | null,
     options?: StartRecordingOptions,
   ) => Promise<void>;
+  /** Starts a quick microphone-only voice memo; `space` null uses `voice_memo_space`. */
+  startVoiceMemo: (space?: string | null) => Promise<void>;
   stopRecording: () => Promise<void>;
   handleOutsideRecording: (payload: OutsideRecording) => Promise<void>;
   handleVaultMeetingUpdated: (payload: VaultMeetingUpdated) => Promise<void>;
@@ -169,11 +176,19 @@ interface AppStoreState {
     citation: MemoryCitation,
     options?: { allowAudio?: boolean },
   ) => Promise<void>;
+  /** Switches to the meeting at the commitment's source, replaying near its timestamp when available. */
+  openCommitmentSource: (
+    meetingId: string,
+    timestampMs: number | null,
+    hasAudio: boolean,
+  ) => Promise<void>;
   setSecret: (id: SecretId, value: string | null) => Promise<boolean>;
   openPrivacySettings: (pane: PrivacyPane) => Promise<void>;
   retryPermissions: () => Promise<void>;
 
   setActiveTab: (tab: NotesTab) => void;
+  setActiveView: (view: ActiveView) => Promise<void>;
+  setCommandPaletteOpen: (open: boolean) => void;
   toggleTranscript: () => void;
   toggleMemory: () => void;
   toggleCopilot: () => void;
@@ -311,6 +326,7 @@ function openStartedMeeting(
     saveError: null,
     speakerError: null,
     activeTab: "notes",
+    activeView: "meeting",
     permissionDialog: null,
     liveAnnouncement: "Recording started",
   }));
@@ -374,6 +390,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   importProgress: {},
   activeTab: "notes",
   activeRail: "transcript",
+  activeView: "meeting",
+  commandPaletteOpen: false,
   settingsOpen: false,
   settingsTab: "general",
   permissionDialog: null,
@@ -487,6 +505,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         openMeetingSeq += 1;
         set({ loadingMeetingDetail: false });
       }
+      set({ activeView: "meeting" });
       if (seekMs !== null) {
         usePlayerStore.getState().playFrom(id, seekMs, null);
       }
@@ -531,6 +550,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         saveError: null,
         speakerError: null,
         activeTab: "notes",
+        activeView: "meeting",
         loadingMeetingDetail: false,
       }));
 
@@ -934,6 +954,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         set((state) => ({
           isRecordingActionPending: false,
           meetings: upsertMeeting(state.meetings, meeting),
+        }));
+      }
+    } catch (error) {
+      givenUpVersion = null;
+      set(recordingErrorState(error));
+    }
+  },
+
+  startVoiceMemo: async (space = null) => {
+    if (get().isRecordingActionPending) return;
+    const targetSpace = space ?? null;
+    set({ isRecordingActionPending: true, noticeError: null });
+
+    try {
+      if (!(await get().leaveNotes(() => void get().startVoiceMemo(targetSpace)))) {
+        set({ isRecordingActionPending: false });
+        return;
+      }
+      const started = await api.startVoiceMemo(targetSpace);
+      const open = () => openStartedMeeting(started, null, set, get);
+      // Like a recording, the memo starts before the open notes are left behind.
+      if (await get().leaveNotes(open)) {
+        open();
+      } else {
+        set((state) => ({
+          isRecordingActionPending: false,
+          meetings: upsertMeeting(state.meetings, started),
         }));
       }
     } catch (error) {
@@ -1500,6 +1547,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     get().setActiveRail("transcript");
   },
 
+  openCommitmentSource: async (meetingId, timestampMs, hasAudio) => {
+    set({ activeView: "meeting" });
+    const seekMs =
+      hasAudio && timestampMs !== null ? Math.max(0, timestampMs - REPLAY_LEAD_IN_MS) : null;
+    await get().selectMeeting(meetingId, seekMs);
+  },
+
   setSecret: async (id, value) => {
     set({ noticeError: null });
     try {
@@ -1545,6 +1599,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   setActiveTab: (activeTab) => set({ activeTab }),
+  setActiveView: async (view) => {
+    if (view === "commitments_hub") {
+      // Flush what can be saved, but keep the open meeting (and any unsaved text) intact.
+      if (get().activeMeetingId && get().isDirty && !get().externalConflict) {
+        while (get().activeMeetingId && get().isDirty && !get().externalConflict) {
+          const meetingId = get().activeMeetingId;
+          if (!(await get().flushRawNotes()) && get().activeMeetingId === meetingId) break;
+        }
+      }
+      set({ activeView: "commitments_hub" });
+      return;
+    }
+    set({ activeView: "meeting" });
+  },
+  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
   toggleTranscript: () =>
     set((state) => ({
       activeRail: state.activeRail === "transcript" ? null : "transcript",
@@ -1622,6 +1691,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       importProgress: {},
       activeTab: "notes",
       activeRail: "transcript",
+      activeView: "meeting",
+      commandPaletteOpen: false,
       settingsOpen: false,
       settingsTab: "general",
       permissionDialog: null,
@@ -1647,5 +1718,13 @@ useAppStore.subscribe((state, previous) => {
   const choice = useWorkflowStore.getState().recipeChoice;
   if (choice && choice.meetingId !== state.activeMeetingId) {
     useWorkflowStore.setState({ recipeChoice: null });
+  }
+});
+
+// Choosing an upcoming event opens its brief in the meeting workspace.
+useAgendaStore.subscribe((state, previous) => {
+  if (state.selectedEventId === null || state.selectedEventId === previous.selectedEventId) return;
+  if (useAppStore.getState().activeView !== "meeting") {
+    useAppStore.setState({ activeView: "meeting" });
   }
 });
