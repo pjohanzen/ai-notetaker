@@ -57,7 +57,25 @@
 - Security/style greps on `useFocusTrap.ts`, `Dialog.tsx`, `SettingsDialog.tsx`, `SpacesDialog.tsx`, `AppShell.tsx`, `EnhancedNotes.tsx`: zero `shadow-`, `gradient`, `uppercase`, raw hex colors, `@ts-ignore`/`@ts-expect-error`, or `any`. `src-tauri/Cargo.toml`: no `features = ["full"]`, no bundled SQLite (comment lines only). Secrets: only test-fixture strings `sk-ant-test-key` / `sk-ant-test` in `src-tauri/src/llm/client.rs` `mod tests`; none in `src/`.
 - Regression audit: `useFocusTrap` deps are `[containerRef, active]`, `onCloseRef.current` updates each render and is called on Escape, `trapStack` push/topmost check/splice cleanup + focus restore intact; `Dialog` footer slot is outside the scrollable body (`shrink-0 border-t`), `SettingsDialog` Save uses `form="settings-form"`, `SpacesDialog` New Space form submits from the footer; `AppShell` Home/End/Arrow keys cycle `TAB_ORDER` and focus `tab-<id>` without pulling lazy chunks into the entry; `EnhancedNotes` `extractPreText` + preserved-line segments keep `<pre>` indentation while `stripProvenanceFromFragment` + `fragmentToPlainText` still strip citation buttons from HTML and plain text.
 
+## Cycle 3 — Export Filename Hardening & `Dialog` Layout/Behavior Tests (VERIFIED & COMPLETE at `5530e2c`)
+
+| Worker | Scope | Files | Status |
+|---|---|---|---|
+| Worker A (Export Filename Hardening) | Sanitize `source_label` before measuring title room in `export_file_name`; never emit a leading `- ` when the title truncates to empty; add four export-name unit tests | `src-tauri/src/export/commands.rs` | Verified (merged in `5530e2c` via `2b761be`) |
+| Worker B (Dialog Unit Tests) | Add `Dialog` semantics, layout (`shrink-0` header/footer, scrollable body, `max-w-md`/`max-w-lg`), close interactions, and inline-`onClose` focus-retention unit tests | `src/components/Dialog.test.tsx` | Verified (merged in `5530e2c` via `aec7962`) |
+| Worker C (QA / Verification Gate) | Independent re-run of the full gate on `5530e2c` | (verification only) | PASS |
+
+### QA Gate Results — `5530e2c` (Cycle 3 Verified)
+
+- `cargo fmt --check`: pass (exit 0).
+- `cargo clippy --all-targets -- -D warnings`: pass (exit 0, no warnings).
+- `cargo test --lib`: **569 passed; 0 failed; 7 ignored** (exit 0, finished in 20.51s).
+- `npm run typecheck`: pass (exit 0, `tsc --noEmit` 0 errors).
+- `npx vitest run --maxWorkers=2`: **32 files passed, 268 tests passed, 0 failed** (exit 0, 40.91s); **0** React duplicate-key, act, or focus warnings (only jsdom's benign `Not implemented: HTMLMediaElement's load() method`).
+- `npm run build`: exit 0; entry `dist/assets/index-CSdZ9b4w.js` = `362.26 kB` raw / **`104.72 kB` gzip** (Vite report; `gzip -9` = 103,499 bytes), below the 115 kB gate. Entry grep: **0** `DOMPurify`/`purify`/`lexer`/`Lexer` hits; the single `marked` hit is the UI string `marked at` / `Marked line at`. `DOMPurify`/`Lexer`/`marked` remain in lazy `citations-CJ2YOzTT.js` (`103.07 kB` / `35.05 kB` gzip).
+- Security/bloat greps: `src-tauri/Cargo.toml` has zero active `features = ["full"]` (only comment line 16) and zero `bundled` SQLite (only comment line 26). No hardcoded secrets in `src/` or `src-tauri/src/`: matches are test fixtures only (`sk-ant-test-key`/`sk-ant-test`/`sk-openai-test` in `llm/client.rs` `mod tests`, `sk-super-secret-value-987654` in `llm/client.rs` tests, `s3cret` in `calendar/join.rs` tests, `emb-top-secret-42` in `memory/tests.rs`, and `whsec_test_once_only_value`/`rotated_secret_value` in `src/components/Phase3.test.tsx`); zero private-key/`ghp_`/`AIza`/`xox` patterns.
+- Cycle 3 diff audit (`ab14e39..5530e2c`): `src-tauri/src/export/commands.rs` — `export_file_name` now sanitizes the label before computing byte room, guards `room > 0`, returns `"{label_stem}.md"` instead of a leading `- ` when the title truncates to empty, and adds 4 tests (all passing; no `.only`/`.skip`/`.todo`). `src/components/Dialog.test.tsx` — 6 tests covering ARIA labelling/description, layout classes/footer slot, width variants, Close/backdrop/Escape behavior, and focus retention with inline `onClose`; no `.only`/`.skip`/`.todo`. Only `eprintln!` in `export/`, `webhooks/`, `recipes/` is the intentional diagnostic at `export/commands.rs:220`; no production `unwrap()`/`panic!` in those modules (all `unwrap()` hits are inside `mod tests`).
+
 ### Remaining Backlog
 
-- P1: Audit and harden `export/`, `webhooks/`, and `recipes/` error paths and edge cases.
-- P3: Additional unit tests for `Dialog` scroll/layout behavior (focus-trap unit tests landed in Cycle 2).
+- None — all P0–P3 items in `.agents/roadmap.md` are complete and verified.
