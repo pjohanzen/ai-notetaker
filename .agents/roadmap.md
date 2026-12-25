@@ -8,6 +8,9 @@ Cycle 2 verified at **`797da12`** — `104.72 kB` gzip entry, `565` Rust tests (
 `262` Vitest tests across 31 files, zero duplicate-key/act/focus warnings.
 Cycle 3 verified at **`5530e2c`** — `104.72 kB` gzip entry, `569` Rust tests (7 ignored),
 `268` Vitest tests across 32 files, zero duplicate-key/act/focus warnings.
+Phase 5 final audit verified at **`01bf13d`** — `10.67 MiB` `.app`, `5.61 MiB` `.dmg`,
+`104.90 kB` gzip entry, `606` Rust tests (9 ignored), `287` Vitest tests across 33 files,
+idle Rust app `25.0 MB` RSS / `30 MB` footprint, `498` crates in `Cargo.lock` (unchanged).
 
 Priorities are ordered: **P0** blocks a clean test run, **P1** protects data and core
 functionality, **P2** covers compact-viewport and keyboard accessibility polish, and **P3**
@@ -57,7 +60,7 @@ SDK audit confirmed macOS 27.2.1 / `MacOSX27.2` / Swift 6.4.2, `SpeechTranscribe
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
 | [x] Cycle 0: SDK Path A contracts (`LocalSttEngine`, `AppleSpeechStatus`, `HealthReport`), weak-linked Swift bridge build setup, Apple Speech/Diagnostics/commands stubs, IPC types, architecture and roadmap docs | 0 | Worker A | Done |
-| [ ] Keep `Speech.framework` weak-linked and verify clean launch on macOS 14.2–25.x fallback (`requires_macos26`) | 1 | Worker A | Partly done: weak link verified (`LC_LOAD_WEAK_DYLIB`); a live launch on macOS 14.2–25.x is WAITING ON EXTERNAL PARTY (needs an older Mac) |
+| [ ] Keep `Speech.framework` weak-linked and verify clean launch on macOS 14.2–25.x fallback (`requires_macos26`) | 1 | Worker A | Weak link verified in the release executable (`LC_LOAD_WEAK_DYLIB`, `01bf13d`); live launch on macOS 14.2–25.x is WAITING ON EXTERNAL PARTY (needs an older Mac) — externally blocked |
 
 ### P1 — Core Functionality & Production Readiness
 
@@ -79,7 +82,7 @@ SDK audit confirmed macOS 27.2.1 / `MacOSX27.2` / Swift 6.4.2, `SpeechTranscribe
 
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
-| [x] Unit and integration tests for Apple Speech status codes, `RetranscribeEngine::AppleSpeech`, and Diagnostics redaction | 2 | Worker A | Done: Apple Speech and diagnostics canary tests (`9e61be7`); adversarial QA done in Cycle 3 (`1ea0fd3`, merged in `07910e7`). Follow-ups: P5-C3A-D3 (P2, Apple Speech batch reads whole recording) being fixed by Worker A2; P5-C3A-D4 (P3, Swift `stream_cancel` is not idempotent, no reachable caller) noted |
-| [ ] TCC-preserving signing and DMG pipeline: stable signing identity, entitlements preserved, no re-sign after packaging, docs updated | 3 | Worker A | Partly done: icons, sign-local.sh, release-macos.sh, dmg target (`9e61be7`); the release build and launch check are in Cycle 3 |
-| [ ] Phase 5 QA gate: `cargo fmt --check`, `cargo clippy -D warnings`, Rust/Vitest/typecheck, bundle footprint and launch verification | 3 | Worker C | Pending |
+| [x] Unit and integration tests for Apple Speech status codes, `RetranscribeEngine::AppleSpeech`, and Diagnostics redaction | 2 | Worker A | Done: Apple Speech and diagnostics canary tests (`9e61be7`); adversarial QA in Cycle 3 (`1ea0fd3`, merged in `07910e7`); P5-C3A-D3 fixed in `01bf13d`; P5-C3A-D4 resolved by the Swift session registry (`01bf13d`) |
+| [x] TCC-preserving signing and DMG pipeline: stable signing identity, entitlements preserved, no re-sign after packaging, docs updated | 3 | Worker A | Done: icons, `sign-local.sh`, `release-macos.sh`, DMG target (`9e61be7`); release `.app` and `.dmg` built and verified at `01bf13d`. Real Developer ID signing and notarization WAITING ON EXTERNAL PARTY (requires Apple credentials) |
+| [x] Phase 5 QA gate: `cargo fmt --check`, `cargo clippy -D warnings`, Rust/Vitest/typecheck, bundle footprint and launch verification | 3 | Worker C | Done (`01bf13d`, final audit commit): 606 Rust / 287 Vitest, 104.90 kB gzip entry, 10.67 MiB `.app`, 25.0 MB RSS / 30 MB footprint idle, live MCP and dev boot pass |
 | [x] Health tab: scroll the `Saved <file>` export confirmation into view so it is not clipped under the pinned footer (ticket P5-C2-D1, P3) | 3 | Worker B | Done (`76a1ba5`, merged in `07910e7`, verified Worker C) |

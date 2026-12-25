@@ -182,3 +182,54 @@
 - `npx vitest run --maxWorkers=2`: **33 files passed, 287 tests passed, 0 failed** (exit 0, 33.55s); **0** React duplicate-key, act, or focus warnings (only jsdom's benign `Not implemented: HTMLMediaElement's load() method`). No timeouts.
 - `npm run build`: exit 0; entry `dist/assets/index-CNHNHnJc.js` = `362.74 kB` raw / **`104.90 kB` gzip** (Vite report), below the 115 kB gate. `citations-Dvcf9XgE.js` (`103.07 kB` / `35.05 kB` gzip), `SettingsHealthTab-CkvI2zaS.js` (`9.74 kB` / `2.83 kB` gzip) and all other tabs remain lazy chunks.
 - Environment: iCloud-dataless checkout files fetched with `brctl download`; `node_modules` restored with `npm ci --prefer-offline --no-audit --no-fund` (109 packages, no manifest/lock changes); Rust builds with `CARGO_BUILD_JOBS=2`.
+
+## Phase 5 Cycle 3 final audit (READY_TO_SHIP at G `01bf13d`)
+
+| Worker | Scope | Branch / Commits | Model | Status |
+|---|---|---|---|---|
+| Worker A2 (P5-C3A-D3) | Bound Apple Speech batch reads to 30 s windows; bound Swift input buffering and move pushes off tokio workers; Swift session registry closes P5-C3A-D4 | `t3/p5-c3a-d3-apple-speech-windowing` at `0d9cadb` (`a53e7cc`, `0d9cadb`); merged `01bf13d` | DeepSeek V4.1 Flash 1214 High via opencode | Verified (final audit) |
+| Worker C (final release audit) | Merge, full gate, release build, footprint, idle RAM, model helper, live `--mcp-stdio`, `tauri dev` boot/exit, docs | (verification only; scratch scripts `.toolchain.nosync/qa-tools/phase5c3/`) | DeepSeek V4.1 Flash 1214 High via opencode | PASS (no open tickets) |
+
+### Merge
+
+- `main` verified at `d74fea7` with only `?? universal_multi_agent_orchestration_prompt.md`; feature branch verified at `0d9cadb`.
+- `git merge --no-ff t3/p5-c3a-d3-apple-speech-windowing -m "Merge Phase 5 C3: bounded Apple Speech batch windows and Swift input backpressure (P5-C3A-D3)"` → **`01bf13d939eb7da9284b81a6b42c4bb6ed5cd1cd`** (clean, no conflicts).
+- `git diff d74fea7 HEAD --stat`: only `src-tauri/src/stt/apple_speech.rs` and `src-tauri/swift/SpeechAnalyzerBridge.swift` (704 insertions, 116 deletions); `git diff d74fea7 HEAD --stat -- .agents`: empty.
+
+### QA gate on `01bf13d` (G)
+
+- Environment: tracked iCloud-dataless files fetched via `brctl download` and reads; `npm ci --prefer-offline --no-audit --no-fund` → 109 packages, no manifest/lock change; `CARGO_BUILD_JOBS=2`.
+- `cargo fmt --check`: exit 0.
+- `cargo clippy --all-targets -- -D warnings`: exit 0, 0 warning/error lines (finished dev profile in 1m 32s).
+- `cargo test --lib`: **606 passed; 0 failed; 9 ignored** (exit 0, finished in 19.18s).
+- `npm run typecheck`: exit 0, 0 errors.
+- `npx vitest run --maxWorkers=2`: **33 files passed, 287 tests passed, 0 failed** (exit 0); 0 duplicate-key/act/focus warnings; only the benign jsdom `Not implemented: HTMLMediaElement's load() method` line.
+- `npm run build`: exit 0; entry `dist/assets/index-CNHNHnJc.js` = `362.74 kB` raw (`362,741` bytes) / Vite `104.90 kB` gzip (`gzip -9` = `103,659` bytes), below 115 kB. Entry grep: 0 `DOMPurify`, 0 `Lexer`, 0 `purify`, 1 `marked` (UI string). Lazy JS: 27 chunks, 241,453 bytes raw, 80,156 bytes gzip-9 (80.16 kB); largest `citations-Dvcf9XgE.js` 103.07 kB / 35.05 kB gzip.
+- `bash -n scripts/sign-local.sh scripts/release-macos.sh`: exit 0.
+- `./scripts/release-macos.sh --dry-run`: exit 0; pre-flight ok; signing `-`; notarization disabled; no build/sign/notarize performed.
+- `git diff --stat e28af73..HEAD -- package.json package-lock.json`: empty; `... -- src-tauri/Cargo.toml src-tauri/Cargo.lock`: empty (0 new npm packages, 0 new crates since Phase 4).
+- `grep -n 'features = \["full"\]\|bundled' src-tauri/Cargo.toml`: comment lines only (`16`, `26`); zero active `features = ["full"]`, zero bundled SQLite.
+
+### Release build and footprint
+
+- Disk before build: `df -h .` → 11 GiB free (228 GiB, 191 GiB used, 95%), above the 6 GiB floor. No `APPLE_*` env vars set; `tauri.conf.json` `signingIdentity` `-`.
+- `npx tauri build --bundles app,dmg`: exit 0; release finished in 4m 16s; ad-hoc signing with `-`; notarization skipped (no credentials).
+- `.app` size: `du -sk` = **10,932 KiB (10.67 MiB)**, under 12 MiB. `.dmg` = **5,880,822 bytes (5.61 MiB)**. Executable = **10,680,032 bytes (10.19 MiB)**.
+- SHA-256: `.dmg` `caa7f0baa34f884600b2872855cc7b7c204e5b35676cd174004bbb536eaf7f0e`; executable `e0dad3b649011781c0de481237ed2b5b8a1abd9421fc787bead0bdd8f6e52f65`.
+- `otool -l` on release executable: `cmd LC_LOAD_WEAK_DYLIB` for `/System/Library/Frameworks/Speech.framework/Versions/A/Speech`; `otool -L` marks Speech `(…, weak)`. Non-system dylibs: **none** (all `/usr/lib/` or `/System/`).
+- `codesign -dv --verbose=2`: `Signature=adhoc`, `flags=0x10002(adhoc,runtime)`, `Identifier=com.ainotetaker.desktop`, `TeamIdentifier=not set`. `codesign --verify --deep --strict --verbose=2`: valid on disk, satisfies its Designated Requirement (exit 0).
+- Crate count: `Cargo.lock` `^name =` = **498** (Phase 4 method, unchanged from Phase 4); `cargo tree -e normal --prefix none | sort -u | wc -l` = **398** (current-target normal tree).
+- Bundled weights check (`find .app -iname '*.bin' -o '*.gguf' -o '*.onnx' -o '*.mlmodel*' -o '*.mlpackage' -o '*.mlmodelc' -o '*.safetensors'`): none; app contains only executable, `Info.plist`, `icon.icns`, `CodeResources`.
+
+### Runtime checks (throwaway HOME each run)
+
+- Idle RAM (`.toolchain.nosync/qa-tools/phase5c3/ram.sh`, release executable, fresh `mktemp -d` HOME, 20 s): Rust app **25.0 MB RSS / Footprint 30 MB** (20 threads, 0.1% CPU) — target 25–40 MB met. WebKit spawned since launch: WebContent 7.2 MB RSS / 51 MB footprint; Networking ×2 2.5 MB RSS each (6.7 MB and 6.4 MB footprint); GPU 6.5 MB RSS / 16 MB footprint. App quit via `osascript` terminate → wait exit 0; no leftover app or WebKit process; real data folder unchanged.
+- Model helper: spawned release executable `--model-helper whisper` with throwaway HOME; wrote `NTHELP1\n`; idle before model load 10,896 KB RSS / footprint 2,064 KB; test request naming a missing model returned status `1` `Could not load the transcription model: Failed to create a new whisper context.`; stdin close → exit 0; `pgrep` none, `ps` lookup gone → **0 MB retained**. In-use loaded-model footprint: NOT MEASURED (would require downloading a model into the throwaway HOME).
+- Live `--mcp-stdio` (`.toolchain.nosync/qa-tools/phase5c3/smoke.py` copy, throwaway HOME seeded with migrations + one normal and one `local_only=1` meeting): **all 17 checks passed**; initialize 2025-11-25 and name `ai-notetaker`; five read-only tools; `search_meetings` hides Local-Only by default (`m-visible` only); `get_meeting` refuses `m-private`; visible transcript has `[12:34]` and no audio/vault paths; commitments hide Local-Only; speakers carry no embedding; brief answers without EventKit; unknown write tool refused; after opt-in setting Local-Only appears without restart; exit 0 on stdin close (session 1 took 153 ms, stderr empty); second lifecycle `server/discover` + `tools/list` 2026-07-28 passed and exit 0.
+- `tauri dev --no-watch` (`.toolchain.nosync/qa-tools/phase5c3/devboot.sh`, fresh throwaway HOME): first run hit the script's 400 s wait while the debug build compiled (`cargo build --no-default-features` later measured 7m 22s; environment slowness, not app failure). After warming the dev binary, rerun booted in 5 s (pid 76329, debug RSS 42,016 KB), throwaway DB schema 5, dev log showed `Finished`/`Running` with no Rust panic or error lines, terminated cleanly, no leftover `ai-notetaker`/`tauri dev` processes, no port 1420 listener, real data folder unchanged.
+- Optional earlier `live4.py` copy: not a product failure — it seeds a version-4 DB and queries MCP immediately; while the app migrated it to v5, MCP correctly replied `The meetings database belongs to a different version of AI Notetaker. Open the app once so it can update, then try again.` (harness race). A direct check of the release app on a v4-seeded throwaway HOME migrated to schema 5 and exited 0 on the quit event.
+
+### Tickets and status
+
+- Open tickets: **none**. P5-C3A-D1 (P0) and P5-C3A-D2 (P1) fixed in `07910e7`; P5-C3A-D3 (P2) fixed in `01bf13d`; P5-C3A-D4 (P3) resolved by the Swift session registry in `01bf13d`; P5-C2-D1 fixed in `07910e7`.
+- No P0/P1 open; every Step 2 gate passed; `.app` 10.67 MiB < 12 MiB; entry JS 104.90 kB gzip < 115 kB; idle Rust 25.0 MB RSS / 30 MB footprint within 25–40 MB; live MCP and dev boot passed. `status: READY_TO_SHIP`. Externally blocked only: live launch on macOS 14.2–25.x, real Developer ID signing + notarization, live Apple Speech on macOS < 26.

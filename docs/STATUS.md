@@ -77,6 +77,53 @@ The run's own log, with every model choice and failover, is `docs/OVERNIGHT_RUN.
 | Final build, footprint audit, live checks | Lead | COMPLETED |
 | Speaker bleed on a real call, a Voice Memo through the inbox, Join & Record on a real invitation, Cmd+Q right after typing | Manual | WAITING ON EXTERNAL PARTY |
 
+## Phase 5
+
+Final audit and release build verified at `01bf13d` (merge of P5-C3A-D3) and recorded in the
+final audit commit.
+
+| Item | Owner | Status |
+|---|---|---|
+| Cycle 0: SDK Path A contracts, weak-linked Swift bridge, Apple Speech/Diagnostics stubs, IPC types | DeepSeek V4.1 Flash worker | COMPLETED (`d88fd04`) |
+| Cycle 1: Apple Speech `SpeechTranscriber` live streaming and batch transcription with `AssetInventory` install; `get_health_report` and `export_redacted_diagnostics` with redaction policy; icons, `sign-local.sh`, `release-macos.sh`, DMG target | DeepSeek V4.1 Flash workers | COMPLETED (`9e61be7`) |
+| Cycle 2: Settings → Transcription local engine (Whisper default, Apple Speech opt-in) with honest availability states and asset download; lazy Settings Health tab with redacted diagnostics export | DeepSeek V4.1 Flash worker | COMPLETED (`5a0e13b`) |
+| Cycle 3 part 1: diagnostics redaction hardening and adversarial tests (P5-C3A-D1, D2 fixed); scroll Saved line into view (P5-C2-D1) | DeepSeek V4.1 Flash workers | COMPLETED (`07910e7`) |
+| Cycle 3: bounded Apple Speech batch windows and Swift input backpressure/backpressure-aware session registry (P5-C3A-D3 fixed; P5-C3A-D4 closed by Swift session registry) | DeepSeek V4.1 Flash worker | COMPLETED (`01bf13d`) |
+| Final release build, footprint, idle RAM, live `--mcp-stdio`, model helper exit and `tauri dev --no-watch` audit | DeepSeek V4.1 Flash (QA worker) | COMPLETED (`01bf13d` build; final audit commit) |
+| Launch on macOS 14.2–25.x (`requires_macos26` fallback) | Manual | WAITING ON EXTERNAL PARTY — needs an older Mac |
+| Real Developer ID signing and notarization run | Manual | WAITING ON EXTERNAL PARTY — requires Apple credentials |
+| Live Apple Speech on macOS < 26 (asset download and transcription) | Manual | WAITING ON EXTERNAL PARTY — needs an older Mac |
+| Live microphone / System Audio / Calendar permissions, real calls, cloud keys | Manual | WAITING ON EXTERNAL PARTY |
+
+**Phase 5 measured results (at `01bf13d`, 2026-12-25):**
+
+- Gate: `cargo fmt --check` pass; `cargo clippy --all-targets -- -D warnings` pass (0 warnings);
+  `cargo test --lib` **606 passed, 0 failed, 9 ignored**; `npm run typecheck` pass;
+  `npx vitest run --maxWorkers=2` **33 files, 287 tests passed, 0 failed**, 0 duplicate-key/act/focus
+  warnings; `npm run build` entry `index-CNHNHnJc.js` **362.74 kB raw / 104.90 kB gzip**
+  (`gzip -9` 103,659 bytes), under the 115 kB gate; 27 lazy JS chunks totaling 241.45 kB raw /
+  80.16 kB gzip; `bash -n` both scripts pass; `./scripts/release-macos.sh --dry-run` exit 0;
+  no manifest changes since `e28af73` (`package.json`, `package-lock.json`,
+  `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`); no active `features = ["full"]` or bundled SQLite.
+- Release bundle (`npx tauri build --bundles app,dmg`, ad-hoc `-`, no `APPLE_*` env vars):
+  `.app` **10,932 KiB (10.67 MiB)** under the 12 MiB ceiling; `.dmg`
+  **5,880,822 bytes (5.61 MiB)**; executable **10,680,032 bytes (10.19 MiB)**.
+  SHA-256: `.dmg` `caa7f0baa34f884600b2872855cc7b7c204e5b35676cd174004bbb536eaf7f0e`,
+  executable `e0dad3b649011781c0de481237ed2b5b8a1abd9421fc787bead0bdd8f6e52f65`.
+  `Speech.framework` is `LC_LOAD_WEAK_DYLIB`; no non-system dylibs; no bundled weights
+  (`.bin`, `.gguf`, `.onnx`, `.mlmodel*`); codesign adhoc/runtime, `--verify --deep --strict` valid.
+  Crates: `498` in `Cargo.lock` (unchanged from Phase 4); `cargo tree -e normal --prefix none | sort -u | wc -l` = `398`.
+- Runtime (throwaway HOME each run): idle Rust app **25.0 MB RSS / 30 MB footprint** at 20 s
+  (target 25–40 MB); WebKit WebContent 7.2 MB RSS / 51 MB footprint, two Networking processes
+  2.5 MB RSS each (6.7 MB and 6.4 MB footprint), GPU 6.5 MB RSS / 16 MB footprint; clean quit,
+  no leftover app or WebKit process. `--model-helper whisper` ready, idle 10.6 MiB RSS / 2,064 KB
+  footprint, exits 0 on stdin close, 0 MB retained (loaded-model footprint NOT MEASURED — no model
+  download in throwaway HOME). Live `--mcp-stdio`: all smoke checks pass, Local-Only meeting hidden
+  by default and refused, clean exit 0 on stdin close, both protocol lifecycles. `tauri dev --no-watch`:
+  boots, schema 5 in throwaway HOME, no Rust panics or log errors, exits with no leftovers.
+- Still unverified (external): launch on macOS 14.2–25.x needs an older Mac; real Developer ID
+  signing and notarization run needs Apple credentials; live Apple Speech on macOS < 26.
+
 ## Later phases
 
 | Item | Status |
