@@ -17,9 +17,10 @@ use crate::{
     contracts::{
         AppError, AppleSpeechAvailability, AppleSpeechStatus, AudioDeviceHealth, CommitmentDraft,
         CommitmentFilter, GlossaryDraft, HealthPermissions, HealthReport, InboxState, InboxStatus,
-        LlmProviderKind, MeetingStatus, ModelId, NewRecipeRun, PermissionState, PrivacyMode,
-        RecipeDraft, RecipeFormat, SecretsStatus, SegmentDraft, Settings, Track, VaultState,
-        WebhookEvent, WebhookFields,
+        LlmProviderKind, LocalSttEngine, MeetingKind, MeetingStatus, ModelId, NewMeeting,
+        NewRecipeRun, PermissionState, PrivacyMode, RecipeDraft, RecipeFormat, SecretsStatus,
+        SegmentDraft, Settings, Track, VaultState, VoiceTypingHealthStatus, VoiceTypingHotkey,
+        VoiceTypingMode, WebhookEvent, WebhookFields,
     },
     diagnostics::redact::{RedactionContext, home_variants_for},
     storage::Store,
@@ -43,6 +44,8 @@ const CANARY_GLOSSARY_HINT: &str = "CANARY_GLOSSARY_HINT";
 const CANARY_WEBHOOK_NAME: &str = "CANARY_WEBHOOK_NAME";
 const CANARY_SPACE_NAME: &str = "CANARY_SPACE_NAME";
 const CANARY_COMMITMENT_TEXT: &str = "CANARY_COMMITMENT_PRIVATE_TEXT";
+const CANARY_VOICE_MEMO_TITLE: &str = "CANARY_VOICE_MEMO_TITLE_6174";
+const CANARY_DICTATION: &str = "CANARY_DICTATION_TEXT_9023";
 
 const ALL_CANARIES: [&str; 15] = [
     CANARY_HOME,
@@ -915,6 +918,150 @@ fn diagnostics_export_failure_leaves_no_partial_file_or_existing_file_damage() {
         directory_names(&locked),
         ["diagnostics.json"],
         "a failed write left a temp file behind"
+    );
+}
+
+#[test]
+fn voice_typing_health_is_disabled_when_off_and_read_only_when_on() {
+    let env = CanaryEnv::new();
+    let context = canary_context();
+    let exe_path =
+        Path::new(CANARY_HOME).join("Applications/AI Notetaker.app/Contents/MacOS/ai-notetaker");
+
+    let disabled_settings = env.store.settings().unwrap();
+    assert!(!disabled_settings.voice_typing_enabled);
+    let disabled = crate::dictation::health(&disabled_settings);
+    assert!(!disabled.enabled);
+    assert!(!disabled.accessibility_granted);
+    assert_eq!(disabled.status, VoiceTypingHealthStatus::Disabled);
+
+    let disabled_report = build_fixture_health(&env, &context, &exe_path);
+    assert_eq!(
+        disabled_report.voice_typing.status,
+        VoiceTypingHealthStatus::Disabled
+    );
+    let counts = redacted_counts(&env.store).unwrap();
+    let json =
+        build_redacted_diagnostics_json_with_context(disabled_report, counts, &context).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["health"]["voice_typing"]["enabled"], false);
+    assert_eq!(
+        parsed["health"]["voice_typing"]["accessibility_granted"],
+        false
+    );
+    assert_eq!(parsed["health"]["voice_typing"]["status"], "disabled");
+
+    let mut settings = env.store.settings().unwrap();
+    settings.voice_typing_enabled = true;
+    settings.voice_typing_hotkey = Some(VoiceTypingHotkey::CtrlOptionD);
+    settings.voice_typing_mode = VoiceTypingMode::Hold;
+    settings.voice_typing_engine = Some(LocalSttEngine::Whisper);
+    env.store.save_settings(&settings).unwrap();
+
+    let enabled_settings = env.store.settings().unwrap();
+    let enabled = crate::dictation::health(&enabled_settings);
+    assert!(enabled.enabled);
+    assert_eq!(enabled.engine, LocalSttEngine::Whisper);
+    assert_eq!(enabled.hotkey, Some(VoiceTypingHotkey::CtrlOptionD));
+    assert_eq!(enabled.mode, VoiceTypingMode::Hold);
+    match enabled.status {
+        VoiceTypingHealthStatus::Ready => assert!(enabled.accessibility_granted),
+        VoiceTypingHealthStatus::ClipboardFallback => assert!(!enabled.accessibility_granted),
+        VoiceTypingHealthStatus::Disabled => {
+            panic!("enabled Voice Typing reported Disabled")
+        }
+    }
+
+    let mut enabled_report = build_fixture_health(&env, &context, &exe_path);
+    let voice_before = enabled_report.voice_typing.clone();
+    scrub_health_report(&mut enabled_report, &context);
+    assert_eq!(enabled_report.voice_typing, voice_before);
+    let counts = redacted_counts(&env.store).unwrap();
+    let json =
+        build_redacted_diagnostics_json_with_context(enabled_report, counts, &context).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["health"]["voice_typing"]["enabled"], true);
+    assert_eq!(parsed["health"]["voice_typing"]["engine"], "whisper");
+    assert_eq!(parsed["health"]["voice_typing"]["hotkey"], "ctrl_option_d");
+    assert_eq!(parsed["health"]["voice_typing"]["mode"], "hold");
+    let status = parsed["health"]["voice_typing"]["status"].as_str().unwrap();
+    assert!(
+        status == "ready" || status == "clipboard_fallback",
+        "unexpected status: {status}"
+    );
+    assert_eq!(
+        parsed["health"]["voice_typing"]["accessibility_granted"],
+        status == "ready"
+    );
+}
+
+#[test]
+fn voice_memo_and_dictation_canaries_never_reach_redacted_diagnostics() {
+    let env = CanaryEnv::new();
+    insert_canaries(&env.store);
+    let memo = env
+        .store
+        .create_meeting_in(
+            Some(CANARY_VOICE_MEMO_TITLE),
+            MeetingStatus::Ready,
+            &NewMeeting {
+                local_only: true,
+                kind: MeetingKind::VoiceMemo,
+                ..NewMeeting::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(memo.kind, MeetingKind::VoiceMemo);
+    env.store
+        .save_raw_notes(
+            &memo.id,
+            &format!("{CANARY_RAW_NOTE} {CANARY_DICTATION}"),
+            &[],
+        )
+        .unwrap();
+    env.store
+        .insert_segments(
+            &memo.id,
+            &[SegmentDraft {
+                track: Track::Me,
+                speaker_label: "You".to_owned(),
+                start_ms: 0,
+                end_ms: 900,
+                text: format!("{CANARY_TRANSCRIPT} {CANARY_DICTATION}"),
+                is_final: true,
+            }],
+        )
+        .unwrap();
+    env.point_settings_at_simulated_home();
+
+    let detail = env.store.meeting(&memo.id).unwrap();
+    assert_eq!(detail.meeting.title, CANARY_VOICE_MEMO_TITLE);
+    assert_eq!(detail.meeting.kind, MeetingKind::VoiceMemo);
+    assert!(detail.raw_notes.contains(CANARY_DICTATION));
+    assert!(detail.segments[0].text.contains(CANARY_DICTATION));
+
+    let context = canary_context();
+    let exe_path =
+        Path::new(CANARY_HOME).join("Applications/AI Notetaker.app/Contents/MacOS/ai-notetaker");
+    let report = build_fixture_health(&env, &context, &exe_path);
+    let counts = redacted_counts(&env.store).unwrap();
+    assert_eq!(counts.meetings, 2);
+    let json = build_redacted_diagnostics_json_with_context(report, counts, &context).unwrap();
+
+    for canary in [
+        CANARY_VOICE_MEMO_TITLE,
+        CANARY_RAW_NOTE,
+        CANARY_TRANSCRIPT,
+        CANARY_DICTATION,
+    ] {
+        assert!(
+            !json.contains(canary),
+            "voice memo or dictated canary leaked into diagnostics: {canary}"
+        );
+    }
+    assert!(
+        !json.to_ascii_lowercase().contains("canary"),
+        "canary identifier leaked: {json}"
     );
 }
 
