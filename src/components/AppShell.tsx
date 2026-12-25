@@ -9,6 +9,8 @@ import { AudioPlayer } from "./AudioPlayer";
 import { FirstRunVault } from "./FirstRunVault";
 import { InlineStatusBar } from "./InlineStatusBar";
 import {
+  LazyCommandPalette,
+  LazyCommitmentsHub,
   LazyCommitmentsTab,
   LazyConfirmDialog,
   LazyCopilotPanel,
@@ -40,6 +42,8 @@ export function AppShell() {
   const activeTab = useAppStore((s) => s.activeTab);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const activeRail = useAppStore((s) => s.activeRail);
+  const activeView = useAppStore((s) => s.activeView);
+  const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const spacesDialogOpen = useAppStore((s) => s.spacesDialogOpen);
   const moveMeetingId = useAppStore((s) => s.moveMeetingId);
@@ -66,6 +70,18 @@ export function AppShell() {
   useBackendEvents(handleDragStateChange);
   useAutosave();
   useMarkerShortcuts();
+
+  useEffect(() => {
+    const handleCommandPaletteKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        const open = useAppStore.getState().commandPaletteOpen;
+        useAppStore.getState().setCommandPaletteOpen(!open);
+      }
+    };
+    window.addEventListener("keydown", handleCommandPaletteKey);
+    return () => window.removeEventListener("keydown", handleCommandPaletteKey);
+  }, []);
 
   useEffect(() => {
     void bootstrap();
@@ -106,6 +122,10 @@ export function AppShell() {
           <main className="flex min-w-0 flex-1 flex-col bg-paper">
             {needsVault ? (
               <FirstRunVault />
+            ) : activeView === "commitments_hub" ? (
+              <Suspense fallback={<TabPanelFallback />}>
+                <LazyCommitmentsHub />
+              </Suspense>
             ) : selectedEventId !== null ? (
               <Suspense fallback={<TabPanelFallback />}>
                 <LazyMeetingBriefView />
@@ -253,15 +273,18 @@ export function AppShell() {
             )}
           </main>
 
-          {!needsVault && activeRail === "memory" ? (
+          {activeView !== "commitments_hub" && !needsVault && activeRail === "memory" ? (
             <Suspense fallback={<RailFallback title="Memory" />}>
               <LazyMemoryPanel />
             </Suspense>
-          ) : !needsVault && activeRail === "copilot" ? (
+          ) : activeView !== "commitments_hub" && !needsVault && activeRail === "copilot" ? (
             <Suspense fallback={<RailFallback title="Co-Pilot" />}>
               <LazyCopilotPanel />
             </Suspense>
-          ) : !needsVault && activeMeeting && selectedEventId === null ? (
+          ) : activeView !== "commitments_hub" &&
+            !needsVault &&
+            activeMeeting &&
+            selectedEventId === null ? (
             <TranscriptRail />
           ) : null}
         </div>
@@ -331,6 +354,12 @@ export function AppShell() {
             onConfirm={confirmDialog.onConfirm}
             onCancel={() => setConfirmDialog(null)}
           />
+        </Suspense>
+      ) : null}
+
+      {commandPaletteOpen ? (
+        <Suspense fallback={null}>
+          <LazyCommandPalette />
         </Suspense>
       ) : null}
     </div>
