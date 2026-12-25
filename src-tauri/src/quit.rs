@@ -43,8 +43,10 @@ use crate::{
 #[derive(Default)]
 pub struct QuitGate;
 
-/// An exit asked for this soon after a flush needs no second one.
-const JUST_FLUSHED: Duration = Duration::from_secs(5);
+/// An exit asked for this soon after a flush needs no second one. AppKit acts on
+/// `replyToApplicationShouldTerminate(true)` within milliseconds; a shorter window means a
+/// logout another app cancels does not let a later quit slip through without saving again.
+const JUST_FLUSHED: Duration = Duration::from_secs(1);
 
 /// Set once `applicationShouldTerminate:` is in place.
 static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -503,6 +505,36 @@ mod tests {
         assert_eq!(
             machine.exit(start + MS + JUST_FLUSHED, Some(0), true),
             Exit::Terminate
+        );
+    }
+
+    #[test]
+    fn a_cancelled_logout_followed_by_later_exit_flushes_again() {
+        let (mut machine, start) = (Machine::new(), Instant::now());
+        let first = started(&mut machine, start);
+        assert!(machine.answer(first));
+        let replied = start + MS;
+        assert_eq!(machine.wait(first, replied), Wait::Reply { answered: true });
+
+        // AppKit's own exit right after the reply is let through without another flush.
+        assert_eq!(machine.exit(replied, Some(0), true), Exit::Pass);
+        // A logout another app cancels leaves the app running; inside the window an exit
+        // still looks like that immediate one.
+        assert_eq!(
+            machine.exit(replied + JUST_FLUSHED - MS, Some(0), true),
+            Exit::Pass
+        );
+        // Once the window has passed, the same exit must flush again under a fresh token.
+        let later = replied + JUST_FLUSHED;
+        assert_eq!(machine.exit(later, Some(0), true), Exit::Terminate);
+        let second = started(&mut machine, later);
+        assert_ne!(second, first);
+        assert!(!machine.answer(first));
+        assert_eq!(machine.wait(second, later), Wait::For(TIMEOUT));
+        assert!(machine.answer(second));
+        assert_eq!(
+            machine.wait(second, later + MS),
+            Wait::Reply { answered: true }
         );
     }
 
