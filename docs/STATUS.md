@@ -124,6 +124,53 @@ final audit commit.
 - Still unverified (external): launch on macOS 14.2–25.x needs an older Mac; real Developer ID
   signing and notarization run needs Apple credentials; live Apple Speech on macOS < 26.
 
+## Phase 6
+
+Final audit and release build verified at `bb1aeb0` (merge of Cycle 3A) and recorded in the
+final audit commit.
+
+| Item | Owner | Status |
+|---|---|---|
+| Cycle 0: Phase 6 contracts (`MeetingKind`, `CaptureMode`, Commitments Hub, Voice Typing, Settings/HealthReport), migration `0006_phase6_voice_memos.sql`, stubs, IPC types, architecture/roadmap docs | DeepSeek V4.1 Flash worker | COMPLETED (`49c3510`) |
+| Cycle 1: Commitments Hub query, Quick Voice Memo mic-only capture and opt-in Local Voice Typing with diagnostics, wired into tray/hotkey/settings lifecycle | DeepSeek V4.1 Flash workers | COMPLETED (`c536cc8`) |
+| Cycle 2: lazy `Cmd+K` Command Palette, Commitments Hub UI, Quick Voice Memo and Voice Typing settings/health UI | DeepSeek V4.1 Flash workers | COMPLETED (`0e3a7e8`) |
+| Cycle 3A: adversarial Rust QA, Space filter fix, Voice Typing/Quick Voice Memo/hub/diagnostics hardening tests | DeepSeek V4.1 Flash worker | COMPLETED (`bb1aeb0`, worker commit `6fed2f2`) |
+| Final release build, footprint, idle RAM, live `--mcp-stdio` and `tauri dev --no-watch` audit | DeepSeek V4.1 Flash (QA worker) | COMPLETED (`bb1aeb0` build; final audit commit) |
+| Manual dogfooding: real `Cmd+K` navigation/search, Quick Voice Memo capture, Voice Typing paste into external macOS apps and Accessibility grant | Manual | WAITING ON EXTERNAL PARTY |
+
+**Phase 6 measured results (at `bb1aeb0`, 2026-12-25):**
+
+- Gate: `cargo fmt --check` pass; `cargo clippy --all-targets -- -D warnings` pass (0 warnings);
+  `cargo test --lib` **653 passed, 0 failed, 9 ignored**; `npm run typecheck` pass;
+  `npx vitest run --maxWorkers=2` **36 files, 319 tests passed, 0 failed** with 0 React
+  warnings; `npm run build` exit 0 with entry `index-DOKMVfpn.js` **366.73 kB raw / 105.80 kB
+  Vite gzip (`gzip -9` 104,573 bytes)**, under the 115 kB gate; lazy chunks
+  `CommandPalette-X4FLD50-.js` 7.83 kB / 3.19 kB gzip, `CommitmentsHub-uDmt_oV6.js` 9.40 kB /
+  2.93 kB gzip and `citations-CUE8THbu.js` 103.07 kB / 35.05 kB gzip; zero `DOMPurify`/`marked`
+  library code in the entry chunk; `bash -n scripts/sign-local.sh scripts/release-macos.sh`
+  pass; `git diff 809ff41..bb1aeb0 -- src-tauri/Cargo.toml src-tauri/Cargo.lock package.json
+  package-lock.json` empty; `Cargo.lock` remains **498** crates; zero active
+  `features = ["full"]`, zero bundled SQLite.
+- Release bundle (`npx tauri build --bundles app,dmg`, ad-hoc `-`, no `APPLE_*` env vars):
+  `.app` **11,060 KiB (10.80 MiB)** under 12 MiB; `.dmg` **5,662,344 bytes (5.66 MiB)**;
+  executable **10,812,512 bytes (10.31 MiB)**. SHA-256: `.dmg`
+  `c52942b8160f1c5b2160e84718e6073ca522647636c70d8891fe12dfa3403157`, executable
+  `ad5cb540099f500d56b7557ce7ddbea35ebf14f394c5106f268b513236663f25`. `Speech.framework` is
+  `LC_LOAD_WEAK_DYLIB`; zero non-system dylibs; system `/usr/lib/libsqlite3.dylib`; zero
+  bundled ML weights; `codesign --verify --deep --strict` valid (adhoc/runtime).
+- Runtime (throwaway HOME each run): idle Rust app **32 MB footprint** (31–32 MB across runs;
+  96.8 MiB RSS final, target 25–40 MB footprint met); WebKit WebContent 39 MB footprint /
+  40,064 KB RSS, GPU 16 MB / 18,992 KB RSS, Networking 6,480 KB / 7,520 KB RSS; clean quit,
+  no leftover app or WebKit process. Live `--mcp-stdio`: **all 17 checks passed**, both 2025-11-25
+  and 2026-07-28 lifecycles, Local-Only hidden by default and after opt-in visible without
+  restart, session 1 took 21 ms with empty stderr, exit 0 on stdin close. `tauri dev --no-watch`:
+  booted after 45 s (debug compile 43.18 s), throwaway schema 6, no Rust panics or log errors,
+  clean exit with no leftover processes, port 1420 free, real data folder unchanged.
+- Still unverified (external): live `Cmd+K`, Quick Voice Memo and Voice Typing paste into
+  external macOS apps with a real Accessibility grant; launch on macOS 14.2–25.x; real
+  Developer ID signing and notarization; live Apple Speech below macOS 26, hardware
+  microphone/System Audio/Calendar permissions and cloud keys.
+
 ## Later phases
 
 | Item | Status |

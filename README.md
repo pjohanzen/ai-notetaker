@@ -44,6 +44,18 @@ local models in short-lived second copies of the app itself.
   **re-transcription** with preserved stereo layout.
 - Durable quit handling that saves unsaved notes before macOS terminates the app.
 
+**Phase 6 — All-day utility**
+
+- Lazy **`Cmd+K` Command Palette** over navigation, search, meetings and actions, loaded on
+  demand so startup stays under budget.
+- Cross-meeting **Commitments Hub** with status, Space, owner and text filters, pagination and
+  owners list; respects Local-Only meetings.
+- **Quick Voice Memos** are microphone-only captures (`kind = voice_memo`) routed to a chosen
+  Space and sharing the normal vault/SQLite pipeline.
+- **Opt-in Local Voice Typing** is off by default and never prompts for Accessibility on
+  startup; the explicit grant enables paste into the frontmost app, with clipboard fallback
+  and local STT engines only.
+
 ## Quickstart
 
 Requires macOS 14.2+, Xcode command line tools, and `cmake` (for whisper.cpp at build time).

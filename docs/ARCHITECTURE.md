@@ -417,21 +417,29 @@ unknown frontmatter keys, survive every save.
   runtime, the `com.apple.security.personal-information.calendars` entitlement.
 - Every occurrence of a repeating event has the same `eventIdentifier`.
 
-## Footprint (Phase 4 complete, 2026-12-25)
+## Footprint (Phase 6 complete, 2026-12-25)
 
-| Measure | Wave 0 | Phase 1 | Phase 2 | Phase 3 | Phase 3.5 | Phase 4 | Limit |
-|---|---|---|---|---|---|---|---|
-| `.app` bundle, as Tauri reports it | 3.66 MB | 5.58 MiB | 7.79 MiB | 9.02 MiB | 9.60 MiB | 9.96 MiB | 12 MiB |
-| JavaScript loaded at startup, gzipped | 68 kB | 123.16 kB | 136.55 kB | 148.28 kB | 100.03 kB | 104.71 kB | 115 kB |
-| JavaScript loaded on demand, gzipped | — | — | — | — | 65.9 kB in 23 chunks | 74.6 kB in 25 chunks | — |
-| Frontend CSS, gzipped | — | 5.59 kB | 5.94 kB | 6.06 kB | 6.36 kB | 6.48 kB | — |
-| Idle memory, app process | 29 MB | 26 MB | 28 MB | 29 MB | 27 MB | 30 MB | 25 to 40 MB |
-| Idle memory, WebKit processes | 45 MB | 59.5 MB | 51.5 MB (35 + 11 + 5.5) | 57.7 MB (37 + 14 + 6.7) | 47.5 MB (31 + 11 + 5.5) | 73.9 MB (51 + 17 + 5.9) | — |
-| Whisper Base helper, while in use | — | — | 102 to 149 MB | unchanged | unchanged | unchanged | — |
-| Voice helper, while in use | — | — | 25 MB | unchanged | unchanged | unchanged | — |
-| MCP server (`--mcp-stdio`), peak while a client uses it | — | — | — | 13 MB | 13 MB | 13 MB | — |
-| Memory left by any helper after it stops | — | — | 0 MB | 0 MB | 0 MB | 0 MB | 0 MB |
-| Crates in `Cargo.lock` | — | 449 | 464 | 479 | 498 | 498 | — |
+| Measure | Wave 0 | Phase 1 | Phase 2 | Phase 3 | Phase 3.5 | Phase 4 | Phase 6 | Limit |
+|---|---|---|---|---|---|---|---|---|
+| `.app` bundle, as Tauri reports it | 3.66 MB | 5.58 MiB | 7.79 MiB | 9.02 MiB | 9.60 MiB | 9.96 MiB | 10.80 MiB | 12 MiB |
+| JavaScript loaded at startup, gzipped | 68 kB | 123.16 kB | 136.55 kB | 148.28 kB | 100.03 kB | 104.71 kB | 105.80 kB | 115 kB |
+| JavaScript loaded on demand, gzipped | — | — | — | — | 65.9 kB in 23 chunks | 74.6 kB in 25 chunks | 87.3 kB in 30 chunks | — |
+| Frontend CSS, gzipped | — | 5.59 kB | 5.94 kB | 6.06 kB | 6.36 kB | 6.48 kB | 6.70 kB | — |
+| Idle memory, app process | 29 MB | 26 MB | 28 MB | 29 MB | 27 MB | 30 MB | 32 MB | 25 to 40 MB |
+| Idle memory, WebKit processes | 45 MB | 59.5 MB | 51.5 MB (35 + 11 + 5.5) | 57.7 MB (37 + 14 + 6.7) | 47.5 MB (31 + 11 + 5.5) | 73.9 MB (51 + 17 + 5.9) | 61.5 MB (39 + 16 + 6.5) | — |
+| Whisper Base helper, while in use | — | — | 102 to 149 MB | unchanged | unchanged | unchanged | not re-measured | — |
+| Voice helper, while in use | — | — | 25 MB | unchanged | unchanged | unchanged | not re-measured | — |
+| MCP server (`--mcp-stdio`), peak while a client uses it | — | — | — | 13 MB | 13 MB | 13 MB | not re-measured | — |
+| Memory left by any helper after it stops | — | — | 0 MB | 0 MB | 0 MB | 0 MB | 0 MB (app/WebKit/MCP) | 0 MB |
+| Crates in `Cargo.lock` | — | 449 | 464 | 479 | 498 | 498 | 498 | — |
+
+Phase 6 added zero crates (`498` unchanged from Phase 3.5/4) and zero npm packages; `.app` grew
+0.84 MiB (9.96 → 10.80 MiB) and startup JS grew 1.09 kB gzip (104.71 → 105.80 kB; `gzip -9`
+is 104,573 bytes). The lazy `CommandPalette` (7.83 kB / 3.19 kB gzip), `CommitmentsHub`
+(9.40 kB / 2.93 kB gzip) and `citations` (103.07 kB / 35.05 kB gzip) chunks load on demand, so
+the entry chunk has no `DOMPurify` or `marked` library code. Idle footprint stays inside the
+25–40 MB target (31–32 MB across two runs; `ps` RSS 96.8 MiB), and WebKit's 61.5 MB total is
+39 MB WebContent + 16 MB GPU + 6.5 MB Networking; all exit within 2 s of quitting the app.
 
 Phase 4 added zero crates (`498` unchanged from Phase 3.5) and zero npm packages; `.app` grew
 0.36 MiB (9.60 → 9.96 MiB) and startup JS grew 4.68 kB gzip (100.03 → 104.71 kB).

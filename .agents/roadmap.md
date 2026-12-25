@@ -11,6 +11,10 @@ Cycle 3 verified at **`5530e2c`** — `104.72 kB` gzip entry, `569` Rust tests (
 Phase 5 final audit verified at **`01bf13d`** — `10.67 MiB` `.app`, `5.61 MiB` `.dmg`,
 `104.90 kB` gzip entry, `606` Rust tests (9 ignored), `287` Vitest tests across 33 files,
 idle Rust app `25.0 MB` RSS / `30 MB` footprint, `498` crates in `Cargo.lock` (unchanged).
+Phase 6 final audit verified at **`bb1aeb0`** — `10.80 MiB` `.app`, `5.66 MiB` `.dmg`,
+`105.80 kB` gzip entry (`104,573` bytes `gzip -9`), `653` Rust tests (9 ignored), `319` Vitest
+tests across 36 files, idle Rust app `32 MB` footprint, `498` crates in `Cargo.lock`
+(unchanged).
 
 Priorities are ordered: **P0** blocks a clean test run, **P1** protects data and core
 functionality, **P2** covers compact-viewport and keyboard accessibility polish, and **P3**
@@ -97,9 +101,9 @@ Vitest tests. Phase 6 adds zero Rust crates and zero npm packages, keeps startup
 
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
-| [x] Cycle 0: Phase 6 contracts (`MeetingKind`, `CaptureMode`, Commitments Hub, Voice Typing, Phase 6 `Settings`/`HealthReport`), migration `0006_phase6_voice_memos.sql`, dictation/hub/voice-memo stubs, IPC types, architecture and roadmap docs | 0 | Worker A | Done |
-| [ ] Keep `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --lib`, `npm run typecheck`, `npx vitest run --maxWorkers=2` and `npm run build` green after every merge | 1–3 | Worker C | Pending |
-| [ ] Verify zero new Rust crates and zero new npm packages at each cycle checkpoint | 1–3 | Worker C | Pending |
+| [x] Cycle 0: Phase 6 contracts (`MeetingKind`, `CaptureMode`, Commitments Hub, Voice Typing, Phase 6 `Settings`/`HealthReport`), migration `0006_phase6_voice_memos.sql`, dictation/hub/voice-memo stubs, IPC types, architecture and roadmap docs | 0 | Worker A | Done (`49c3510`, verified in Cycle 1 integration `c536cc8`) |
+| [x] Keep `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --lib`, `npm run typecheck`, `npx vitest run --maxWorkers=2` and `npm run build` green after every merge | 1–3 | Worker C | Done (`bb1aeb0` final gate: fmt/clippy pass; `653` Rust passed, `0` failed, `9` ignored; typecheck pass; `36` files/`319` Vitest passed; build exit 0) |
+| [x] Verify zero new Rust crates and zero new npm packages at each cycle checkpoint | 1–3 | Worker C | Done (`git diff 809ff41..bb1aeb0 -- src-tauri/Cargo.toml src-tauri/Cargo.lock package.json package-lock.json` empty; `498` crates in `Cargo.lock` unchanged) |
 
 ### P1 — Core Functionality & Production Readiness
 
@@ -108,11 +112,11 @@ Vitest tests. Phase 6 adds zero Rust crates and zero npm packages, keeps startup
 | [x] Cross-meeting Commitments Hub query (`list_commitments_hub`: status/space/owner/query filters, pagination, totals, open/done counts, owners, Local-Only scope) with unit tests | 1 | Worker A1 | Done (`78a89c2`, merged `285be47`; verified in Cycle 1 integration `c536cc8`) |
 | [x] Quick Voice Memo mic-only capture (`start_voice_memo`, `CaptureMode::MicOnly`, `meetings.kind = voice_memo`, `voice_memo_space` default, vault and pipeline reuse) with tests | 1 | Worker A2 | Done (`d806d5a`, merged `dcf9b71`; verified in Cycle 1 integration `c536cc8`) |
 | [x] Opt-in Local Voice Typing (Accessibility check without prompting, explicit prompt, hotkey registration only when enabled, clipboard save/restore/fallback, local STT reuse, `voice-typing-status` events) with tests | 1 | Worker A3 | Done (`ab7f8a2`, merged `ab82668`; verified in Cycle 1 integration `c536cc8`) |
-| [ ] Wire Voice Typing apply-runtime-settings lifecycle (hotkey/engine on save, stop on quit, no prompt at startup) | 2 | Worker A3 | Pending |
+| [x] Wire Voice Typing apply-runtime-settings lifecycle (hotkey/engine on save, stop on quit, no prompt at startup) | 2 | Worker A3 | Done (`c536cc8`; `registered_hotkey` helper and rollback hardened in `bb1aeb0` — registers only when enabled + key chosen, `RunEvent::Exit` shuts down dictation, no startup probe) |
 | [x] Commitments Hub UI and quick status updates wired to `listCommitmentsHub` | 2 | Worker B | Done (`95d553b`, merged `adf66ca`; verified Worker C at `0e3a7e8`) |
 | [x] Quick Voice Memo capture UI and Voice Typing opt-in settings/status UI | 2 | Worker B | Done (`a8c2b6e`, merged `0e3a7e8`; verified Worker C at `0e3a7e8`) |
 | [x] Lazy `Cmd+K` Command Palette across navigation, search, meetings and actions | 2 | Worker B | Done (`95d553b`, merged `adf66ca`; verified Worker C at `0e3a7e8`) |
-| [ ] Phase 6 QA gate and final audit | 3 | Worker C | Pending |
+| [x] Phase 6 QA gate and final audit | 3 | Worker C | Done (`bb1aeb0`: full gate pass; `.app` `10.80 MiB` < 12 MiB; `.dmg` `5.66 MiB` SHA-256 `c52942b8…403157`; idle Rust `32 MB` footprint within 25–40 MB; live `--mcp-stdio` 17/17 checks; `tauri dev --no-watch` clean boot/exit) |
 
 ### P2 — UI/UX & Multi-Device / Window-Size Polish
 
@@ -126,6 +130,6 @@ Vitest tests. Phase 6 adds zero Rust crates and zero npm packages, keeps startup
 
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
-| [ ] Startup JavaScript entry stays under 115 kB gzip with lazy Cmd+K and Commitments Hub chunks | 1–3 | Worker C | Pending |
-| [ ] Unit and integration tests for Commitments Hub filters/counts, voice memo migration/kind round-trip, Voice Typing health/events and shortcut isolation | 1–2 | Workers A1/A2/A3/B | Pending |
-| [ ] Update README/architecture docs for Phase 6 and record final metrics in roadmap/progress | 3 | Worker C | Pending |
+| [x] Startup JavaScript entry stays under 115 kB gzip with lazy Cmd+K and Commitments Hub chunks | 1–3 | Worker C | Done (`bb1aeb0`: entry `index-DOKMVfpn.js` `366.73 kB` raw / `105.80 kB` Vite gzip / `104,573` bytes `gzip -9`; lazy `CommandPalette` `7.83 kB` (`3.19 kB` gzip), `CommitmentsHub` `9.40 kB` (`2.93 kB` gzip), `citations` `103.07 kB` (`35.05 kB` gzip); 30 lazy chunks `87.3 kB` `gzip -9`; 0 `DOMPurify`/`marked` library in entry) |
+| [x] Unit and integration tests for Commitments Hub filters/counts, voice memo migration/kind round-trip, Voice Typing health/events and shortcut isolation | 1–2 | Workers A1/A2/A3/B | Done (`78a89c2`, `d806d5a`, `ab7f8a2`, `95d553b`, `a8c2b6e`, Cycle 3A `6fed2f2`/merge `bb1aeb0`: Rust `653` passed, `9` ignored, +16 from adversarial QA; Vitest `36` files, `319` tests; covers hub filters/wildcard escaping/tombstones, migration 6/kind round-trip, Voice Typing health/events/shortcut isolation and Space filter backslash rejection) |
+| [x] Update README/architecture docs for Phase 6 and record final metrics in roadmap/progress | 3 | Worker C | Done (final audit commit: README Phase 6 summary, ARCHITECTURE Phase 6 decisions + footprint column, STATUS, roadmap, progress, handoff at `bb1aeb0`) |

@@ -3,9 +3,9 @@ active_lead: Gemini Neon High
 standby_lead: Opus 5.5 High
 worker_model: "@deepseek-v4.1-flash:opencode"
 current_branch: main
-last_green_commit: 0e3a7e8ea9cf015b47b22ba6ae034f45acda7b24
-current_cycle: Phase 6 Cycle 2 complete
-status: RUNNING
+last_green_commit: bb1aeb0ae3bc092560e671bdf8995d8a7a0798bf
+current_cycle: Phase 6 complete
+status: READY_TO_SHIP
 locked_decisions:
   - 'STT Path A: Apple SpeechAnalyzer / SpeechTranscriber (SDK MacOSX27.2, Swift 6.4.2), compiled from src-tauri/swift/SpeechAnalyzerBridge.swift by build.rs, deployment target macOS 14.2, Speech.framework weak-linked; older macOS reports requires_macos26. No third-party Swift packages, no bundled weights.'
   - 'Whisper stays the default local engine (local_stt_engine = whisper); Apple Speech is opt-in in Local-Only mode and never falls back to the cloud.'
@@ -17,8 +17,8 @@ locked_decisions:
   - 'Phase 6: zero new Rust crates and zero new npm packages; Cargo.toml, Cargo.lock, package.json and package-lock.json stay untouched.'
   - 'Phase 6: lazy Cmd+K Command Palette and cross-meeting Commitments Hub; neither adds work to app startup or the 115 kB gzip entry budget.'
   - 'Phase 6: Quick Voice Memos are microphone-only (CaptureMode::MicOnly, meetings.kind = voice_memo), distinct from full meetings while sharing the same vault/SQLite pipeline.'
-in_flight_or_open_defects: 'Phase 6 Cycle 2 verified on 0e3a7e8 (637 Rust tests, 319 Vitest across 36 files, 105.80 kB Vite gzip / 104,573 bytes gzip -9 entry; 820×700 & 1280×800 light/dark visual checks zero errors/overflow); external: launch on macOS 14.2–25.x, Developer ID signing and notarization'
-next_exact_action: 'Run Phase 6 Cycle 3 final audit: update README/architecture docs for Phase 6, final QA gate, release build and metrics'
+in_flight_or_open_defects: 'none open; external: live dogfooding of Cmd+K, Quick Voice Memo, Voice Typing paste + Accessibility grant, macOS 14.2-25.x fallback, Developer ID signing/notarization'
+next_exact_action: ''
 handoff_log:
   - date: 2026-12-25
     from: Gemini Neon High
