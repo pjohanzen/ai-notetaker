@@ -110,10 +110,11 @@ describe("Settings → Transcription", () => {
 
 describe("Personal vocabulary", () => {
   it("adds a term with Enter, without saving the settings", async () => {
+    let nextId = 2;
     use({
       list_glossary: () => [term("g1", "Kubernetes")],
       add_glossary_term: ({ draft }: { draft: { term: string; hint: string | null } }) =>
-        term("g2", draft.term, draft.hint),
+        term(`g${nextId++}`, draft.term, draft.hint),
     });
     await openTab("Transcription");
     await screen.findByText("Kubernetes");
@@ -198,6 +199,34 @@ describe("Personal vocabulary", () => {
     expect(
       screen.getByText("The list holds 200 terms at most. Delete one to add another."),
     ).toBeTruthy();
+  });
+});
+
+describe("Settings → keyboard tabs", () => {
+  it("moves selection and focus with ArrowRight, ArrowLeft, Home, and End", () => {
+    render(<SettingsDialog />);
+    const general = screen.getByRole("tab", { name: "General" });
+    const transcription = screen.getByRole("tab", { name: "Transcription" });
+    const integrations = screen.getByRole("tab", { name: "Integrations" });
+
+    expect(general.getAttribute("aria-selected")).toBe("true");
+    general.focus();
+
+    fireEvent.keyDown(general, { key: "ArrowRight" });
+    expect(transcription.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(transcription);
+
+    fireEvent.keyDown(transcription, { key: "End" });
+    expect(integrations.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(integrations);
+
+    fireEvent.keyDown(integrations, { key: "Home" });
+    expect(general.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(general);
+
+    fireEvent.keyDown(general, { key: "ArrowLeft" });
+    expect(integrations.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(integrations);
   });
 });
 

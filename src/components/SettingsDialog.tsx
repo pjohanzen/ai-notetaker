@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { formatAppError } from "../lib/errors";
 import { useAgendaStore } from "../stores/agendaStore";
 import { useAppStore, type SettingsTab } from "../stores/appStore";
@@ -114,6 +114,8 @@ export function SettingsDialog() {
   );
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  // Stable so the focus trap does not refocus the Close button on every render.
+  const handleClose = useCallback(() => setSettingsOpen(false), [setSettingsOpen]);
 
   useEffect(() => {
     void loadModels();
@@ -204,11 +206,22 @@ export function SettingsDialog() {
   };
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    let next: (typeof TABS)[number] | undefined;
+    if (e.key === "ArrowRight") {
+      const currentIndex = TABS.findIndex((t) => t.id === activeTab);
+      next = TABS[(currentIndex + 1 + TABS.length) % TABS.length];
+    } else if (e.key === "ArrowLeft") {
+      const currentIndex = TABS.findIndex((t) => t.id === activeTab);
+      next = TABS[(currentIndex - 1 + TABS.length) % TABS.length];
+    } else if (e.key === "Home") {
+      next = TABS[0];
+    } else if (e.key === "End") {
+      next = TABS[TABS.length - 1];
+    } else {
+      return;
+    }
     e.preventDefault();
-    const currentIndex = TABS.findIndex((t) => t.id === activeTab);
-    const delta = e.key === "ArrowRight" ? 1 : -1;
-    const next = TABS[(currentIndex + delta + TABS.length) % TABS.length]!;
+    if (!next) return;
     setActiveTab(next.id);
     document.getElementById(`settings-tab-${next.id}`)?.focus();
   };
@@ -217,7 +230,7 @@ export function SettingsDialog() {
     <Dialog
       title="Settings"
       description="Keys are stored in macOS Keychain and never shown again after saving."
-      onClose={() => setSettingsOpen(false)}
+      onClose={handleClose}
       wide
     >
       <form onSubmit={(e) => void handleSaveSettings(e)} className="space-y-4">
@@ -343,7 +356,7 @@ export function SettingsDialog() {
         <div className="flex justify-end gap-2 border-t border-line pt-4">
           <button
             type="button"
-            onClick={() => setSettingsOpen(false)}
+            onClick={handleClose}
             className="rounded-control border border-line bg-paper px-3 py-1.5 text-sm text-ink hover:bg-rail"
           >
             Cancel

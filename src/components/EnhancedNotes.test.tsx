@@ -107,6 +107,9 @@ describe("EnhancedNotes", () => {
     expect(copiedHtml).not.toMatch(/\bstyle=/i);
     expect(copiedHtml).not.toMatch(/\btitle=/i);
     expect(copiedHtml).not.toMatch(/<button\b/i);
+    const copiedPlain = plainCall![1] as string;
+    expect(copiedPlain).not.toContain("[00:05]");
+    expect(copiedPlain).toBe("Opening\n\nFollow-up");
     selection?.removeAllRanges();
   });
 
