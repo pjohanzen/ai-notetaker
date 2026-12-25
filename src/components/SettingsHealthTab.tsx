@@ -13,6 +13,7 @@ import {
   type PrivacyMode,
   type PrivacyPane,
   type SecretId,
+  type VoiceTypingHealth,
 } from "../types/ipc";
 
 type Tone = "ok" | "attention" | "unknown";
@@ -187,6 +188,21 @@ function apiKeysTone(report: HealthReport): Tone {
   return Object.values(report.secrets_configured).some(Boolean) ? "ok" : "unknown";
 }
 
+function voiceTypingTone(voiceTyping: VoiceTypingHealth): Tone {
+  switch (voiceTyping.status) {
+    case "ready":
+      return "ok";
+    case "clipboard_fallback":
+      return "attention";
+    case "disabled":
+      return "unknown";
+  }
+}
+
+function voiceTypingModeLabel(mode: VoiceTypingHealth["mode"]): string {
+  return mode === "hold" ? "Hold to dictate" : "Toggle";
+}
+
 export function SettingsHealthTab() {
   const openPrivacySettings = useAppStore((s) => s.openPrivacySettings);
   const announce = useAppStore((s) => s.announce);
@@ -295,6 +311,14 @@ export function SettingsHealthTab() {
   const inbox = report.inbox;
   const mcp = report.mcp;
   const speech = report.apple_speech;
+  const voiceTyping: VoiceTypingHealth = report.voice_typing ?? {
+    enabled: false,
+    accessibility_granted: false,
+    status: "disabled",
+    engine: report.local_stt_engine,
+    hotkey: null,
+    mode: "toggle",
+  };
 
   return (
     <div className="space-y-5">
@@ -410,6 +434,32 @@ export function SettingsHealthTab() {
             <p>{appleSpeechStatusLabel(speech)}</p>
             <p>Installed locales: {speech.installed_locales}</p>
             <p>Language installed: {speech.locale_installed ? "yes" : "no"}</p>
+          </HealthRow>
+          <HealthRow title="Voice Typing" tone={voiceTypingTone(voiceTyping)}>
+            {voiceTyping.status === "disabled" ? (
+              <p>Disabled (opt-in in Settings → General).</p>
+            ) : (
+              <>
+                <p>
+                  {voiceTyping.status === "ready"
+                    ? "Ready — auto-paste enabled with clipboard restore."
+                    : "Clipboard fallback — Accessibility not granted."}
+                </p>
+                <p>
+                  Engine: {localSttEngineLabel(voiceTyping.engine)} · Mode:{" "}
+                  {voiceTypingModeLabel(voiceTyping.mode)}
+                </p>
+                {voiceTyping.status === "clipboard_fallback" ? (
+                  <button
+                    type="button"
+                    onClick={() => void openPrivacySettings("accessibility")}
+                    className="rounded-control border border-line bg-paper px-2 py-0.5 text-xs text-ink hover:bg-rail"
+                  >
+                    Open System Settings
+                  </button>
+                ) : null}
+              </>
+            )}
           </HealthRow>
           <HealthRow
             title="Installed models"
