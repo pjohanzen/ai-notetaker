@@ -9,8 +9,8 @@ use tempfile::TempDir;
 use super::*;
 use crate::contracts::{
     AnchorDraft, AppError, AudioRetention, CalendarEvent, EmbeddingProviderKind, HotkeyPreset,
-    InboxAfterImport, LlmProviderKind, MeetingStatus, ModelId, PrivacyMode, SearchHit,
-    SearchSource, SegmentDraft, Settings, SpeakerMatchState, Track, VoiceStrictness,
+    InboxAfterImport, LlmProviderKind, LocalSttEngine, MeetingStatus, ModelId, PrivacyMode,
+    SearchHit, SearchSource, SegmentDraft, Settings, SpeakerMatchState, Track, VoiceStrictness,
 };
 
 struct TestEnv {
@@ -258,6 +258,7 @@ fn settings_round_trip_defaults_and_unknown_keys() {
         audio_retention: AudioRetention::Days30,
         privacy_mode: PrivacyMode::LocalOnly,
         whisper_model: ModelId::WhisperTurbo,
+        local_stt_engine: LocalSttEngine::AppleSpeech,
         embedding_provider: EmbeddingProviderKind::Ollama,
         embedding_base_url: Some("http://127.0.0.1:11434".into()),
         embedding_model: "nomic-embed-text".into(),

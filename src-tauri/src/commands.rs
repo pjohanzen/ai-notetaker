@@ -15,17 +15,18 @@ use crate::{
     agenda::{self, Agenda},
     audio,
     contracts::{
-        AnchorDraft, ApiKey, AppError, AppResult, AudioLayout, AudioRetention, GlossaryDraft,
-        GlossaryTerm, ImportProgress, ImportStage, Meeting, MeetingDetail, MeetingStatus, ModelId,
-        ModelInfo, NewMeeting, OutsideRecording, PermissionReport, PermissionState, PrivacyPane,
-        RecordingState, SearchHit, SecretId, SecretsStatus, Settings, Space, WebhookEvent, event,
+        AnchorDraft, ApiKey, AppError, AppResult, AppleSpeechStatus, AudioLayout, AudioRetention,
+        GlossaryDraft, GlossaryTerm, ImportProgress, ImportStage, Meeting, MeetingDetail,
+        MeetingStatus, ModelId, ModelInfo, NewMeeting, OutsideRecording, PermissionReport,
+        PermissionState, PrivacyPane, RecordingState, SearchHit, SecretId, SecretsStatus, Settings,
+        Space, WebhookEvent, event,
     },
     copilot, detect,
     helper::ModelHelper,
     importer, inbox, insights, llm, secrets,
     session::{Session, SttEngine},
     storage::Store,
-    stt::models::ModelStore,
+    stt::{self, models::ModelStore},
     tray, watcher, webhooks,
 };
 
@@ -642,6 +643,25 @@ pub(crate) async fn import_into(
         Err(error) => progress(ImportStage::Failed, Some(error.to_string())),
     }
     result
+}
+
+// --------------------------------------------------------- Apple Speech
+
+/// Whether Apple Speech can transcribe for `language` on this Mac.
+#[tauri::command]
+pub async fn apple_speech_status(language: Option<String>) -> AppResult<AppleSpeechStatus> {
+    blocking(move || {
+        let language = stt::check_language(language.as_deref())?;
+        Ok(stt::apple_speech::status(language))
+    })
+    .await
+}
+
+/// Downloads the Apple Speech model for `language`. Not implemented yet.
+#[tauri::command]
+pub async fn install_apple_speech_asset(language: Option<String>) -> AppResult<AppleSpeechStatus> {
+    let language = stt::check_language(language.as_deref())?;
+    stt::apple_speech::install_asset(language).await
 }
 
 // -------------------------------------------------------------- models

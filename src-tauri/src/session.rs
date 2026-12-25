@@ -14,9 +14,9 @@ use crate::{
     commands::AppState,
     contracts::{
         ApiKey, AppError, AppResult, CaptureConfig, CaptureOutputs, FRAME_CHANNEL_CAPACITY,
-        Meeting, PrivacyMode, RecordingState, STT_EVENT_CHANNEL_CAPACITY, SecretId, Settings,
-        SttConnection, SttEvent, SttHints, SttProvider, SttStatusEvent, SttStreamRequest, Track,
-        TranscriptSegment, event,
+        LocalSttEngine, Meeting, PrivacyMode, RecordingState, STT_EVENT_CHANNEL_CAPACITY, SecretId,
+        Settings, SttConnection, SttEvent, SttHints, SttProvider, SttStatusEvent, SttStreamRequest,
+        Track, TranscriptSegment, event,
     },
     copilot::{self, LiveCopilot},
     helper::ModelHelper,
@@ -42,6 +42,10 @@ pub enum SttEngine {
         /// `None` when the chosen model is not downloaded. Never falls back to the cloud.
         model_path: Option<PathBuf>,
     },
+    /// Apple Speech in Local-Only mode. Never falls back to the cloud.
+    AppleSpeech {
+        language: Option<String>,
+    },
 }
 
 impl SttEngine {
@@ -50,9 +54,14 @@ impl SttEngine {
             PrivacyMode::CloudFast => Self::Cloud {
                 model: settings.stt_model.clone(),
             },
-            PrivacyMode::LocalOnly => Self::Local {
-                helper: Arc::clone(&state.whisper),
-                model_path: state.models.installed_path(settings.whisper_model),
+            PrivacyMode::LocalOnly => match settings.local_stt_engine {
+                LocalSttEngine::Whisper => Self::Local {
+                    helper: Arc::clone(&state.whisper),
+                    model_path: state.models.installed_path(settings.whisper_model),
+                },
+                LocalSttEngine::AppleSpeech => Self::AppleSpeech {
+                    language: settings.stt_language.clone(),
+                },
             },
         }
     }
@@ -79,6 +88,21 @@ impl SttEngine {
                 let provider = stt::local_provider(Arc::clone(helper), path);
                 Ok((provider, None, String::new()))
             }
+            Self::AppleSpeech { language } => {
+                let status = stt::apple_speech::status(language.as_deref());
+                match status.availability {
+                    crate::contracts::AppleSpeechAvailability::Ready => {
+                        Ok((stt::apple_speech_provider(), None, String::new()))
+                    }
+                    crate::contracts::AppleSpeechAvailability::AssetRequired => {
+                        Err(AppError::ModelMissing(status.message))
+                    }
+                    crate::contracts::AppleSpeechAvailability::RequiresMacos26
+                    | crate::contracts::AppleSpeechAvailability::Unavailable => {
+                        Err(AppError::LocalModel(status.message))
+                    }
+                }
+            }
         }
     }
 
@@ -96,7 +120,7 @@ impl SttEngine {
     fn flush_timeout(&self) -> Duration {
         match self {
             Self::Cloud { .. } => CLOUD_FLUSH_TIMEOUT,
-            Self::Local { .. } => LOCAL_FLUSH_TIMEOUT,
+            Self::Local { .. } | Self::AppleSpeech { .. } => LOCAL_FLUSH_TIMEOUT,
         }
     }
 }

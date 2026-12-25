@@ -257,6 +257,38 @@ pub enum PrivacyMode {
     LocalOnly,
 }
 
+/// Which local speech-to-text engine to use in Local-Only mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalSttEngine {
+    /// A downloaded whisper.cpp model.
+    #[default]
+    Whisper,
+    /// Apple's on-device `SpeechAnalyzer` / `SpeechTranscriber` (macOS 26+).
+    AppleSpeech,
+}
+
+/// Whether Apple Speech can transcribe for a language on this Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppleSpeechAvailability {
+    Ready,
+    /// The language is supported but its model asset has not been installed yet.
+    AssetRequired,
+    /// Apple Speech needs macOS 26 or later.
+    RequiresMacos26,
+    Unavailable,
+}
+
+/// The result of checking Apple Speech availability for a language.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppleSpeechStatus {
+    pub availability: AppleSpeechAvailability,
+    pub message: String,
+    pub installed_locales: u32,
+    pub locale_installed: bool,
+}
+
 /// Embeddings are optional. Without them, memory search uses keywords only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -294,6 +326,9 @@ pub struct Settings {
     pub privacy_mode: PrivacyMode,
     /// Which installed model Local-Only mode transcribes with.
     pub whisper_model: ModelId,
+    /// Which local speech-to-text engine Local-Only mode uses.
+    #[serde(default)]
+    pub local_stt_engine: LocalSttEngine,
     pub embedding_provider: EmbeddingProviderKind,
     pub embedding_base_url: Option<String>,
     pub embedding_model: String,
@@ -391,6 +426,7 @@ impl Default for Settings {
             audio_retention: AudioRetention::Days14,
             privacy_mode: PrivacyMode::CloudFast,
             whisper_model: ModelId::WhisperBase,
+            local_stt_engine: LocalSttEngine::Whisper,
             embedding_provider: EmbeddingProviderKind::None,
             embedding_base_url: None,
             embedding_model: String::new(),
@@ -425,7 +461,7 @@ pub enum SecretId {
 }
 
 /// Whether each key is saved. Never carries the key itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretsStatus {
     pub deepgram: bool,
     pub anthropic: bool,
@@ -435,7 +471,7 @@ pub struct SecretsStatus {
 
 // ------------------------------------------------------------- permissions
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionState {
     Granted,
@@ -1342,7 +1378,7 @@ pub enum VaultChange {
 /// How often the vault folder is checked, and looked for again while it is gone.
 pub const VAULT_CHECK_MS: u64 = 12_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VaultState {
     /// No vault folder is chosen.
@@ -1462,6 +1498,8 @@ pub enum RetranscribeEngine {
     Cloud { model: String },
     /// A downloaded Whisper model.
     Local { model: ModelId },
+    /// Apple Speech on this Mac (macOS 26+). Never leaves the Mac.
+    AppleSpeech,
 }
 
 // -------------------------------------------------------------- audio inbox
@@ -1473,7 +1511,7 @@ pub const INBOX_RETRY_MS: u64 = 15_000;
 /// The folder imported files move to, inside the inbox folder.
 pub const INBOX_IMPORTED_DIR: &str = "Imported";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InboxState {
     /// Turned off in Settings, or no folder chosen.
@@ -1530,6 +1568,67 @@ pub const QUIT_TRANSCRIPT_TIMEOUT_MS: u64 = 4_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QuitFlush {
     pub token: u32,
+}
+
+// ------------------------------------------------------------------- health
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthPermissions {
+    pub microphone: PermissionState,
+    pub system_audio: PermissionState,
+    pub calendars: PermissionState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioDeviceHealth {
+    pub default_input: Option<String>,
+    pub default_output: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultHealth {
+    pub configured: bool,
+    pub accessible: bool,
+    pub watcher_state: VaultState,
+    pub redacted_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxHealth {
+    pub enabled: bool,
+    pub state: InboxState,
+    pub waiting: u32,
+    pub existing: u32,
+    pub redacted_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpHealth {
+    pub install_location_ok: bool,
+    pub translocated: bool,
+    pub warning: Option<String>,
+    pub redacted_binary_path: Option<String>,
+    pub allow_local_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthReport {
+    pub app_version: String,
+    pub macos_version: String,
+    pub db_schema_version: i64,
+    pub sqlite_integrity_ok: bool,
+    pub sqlite_integrity_summary: String,
+    pub permissions: HealthPermissions,
+    pub audio_devices: AudioDeviceHealth,
+    pub vault: VaultHealth,
+    pub inbox: InboxHealth,
+    pub mcp: McpHealth,
+    pub privacy_mode: PrivacyMode,
+    pub local_stt_engine: LocalSttEngine,
+    pub apple_speech: AppleSpeechStatus,
+    pub installed_models: Vec<ModelId>,
+    pub secrets_configured: SecretsStatus,
+    pub generated_at: String,
 }
 
 // ------------------------------------------------------------------ events
@@ -1798,6 +1897,7 @@ mod tests {
             "inbox_space",
             "inbox_local_only",
             "inbox_after_import",
+            "local_stt_engine",
         ] {
             object.remove(key);
         }
@@ -1808,6 +1908,7 @@ mod tests {
         assert_eq!(settings.global_hotkey, None);
         assert_eq!(settings, Settings::default());
         assert!(!settings.echo_suppression && !settings.inbox_enabled);
+        assert_eq!(settings.local_stt_engine, LocalSttEngine::Whisper);
     }
 
     #[test]
@@ -1839,6 +1940,27 @@ mod tests {
         ] {
             assert_eq!(name(value.unwrap()), expected);
         }
+    }
+
+    #[test]
+    fn phase5_names_match_the_typescript_contract() {
+        let name = |value: serde_json::Value| value.as_str().unwrap().to_owned();
+        assert_eq!(
+            name(serde_json::to_value(LocalSttEngine::AppleSpeech).unwrap()),
+            "apple_speech"
+        );
+        assert_eq!(
+            name(serde_json::to_value(AppleSpeechAvailability::RequiresMacos26).unwrap()),
+            "requires_macos26"
+        );
+        assert_eq!(
+            name(serde_json::to_value(AppleSpeechAvailability::AssetRequired).unwrap()),
+            "asset_required"
+        );
+        assert_eq!(
+            serde_json::to_value(RetranscribeEngine::AppleSpeech).unwrap(),
+            serde_json::json!({"kind": "apple_speech"})
+        );
     }
 
     #[test]

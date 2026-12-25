@@ -7,8 +7,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::contracts::{
     AnchorDraft, AppError, AppResult, AudioLayout, AudioRetention, DEFAULT_DISCLOSURE_NOTICE,
-    DISCLOSURE_NOTICE_MAX_CHARS, EmbeddingProviderKind, LlmProviderKind, Meeting, MeetingStatus,
-    ModelId, NoteAnchor, PrivacyMode, STT_LANGUAGES, SegmentDraft, Settings, Track,
+    DISCLOSURE_NOTICE_MAX_CHARS, EmbeddingProviderKind, LlmProviderKind, LocalSttEngine, Meeting,
+    MeetingStatus, ModelId, NoteAnchor, PrivacyMode, STT_LANGUAGES, SegmentDraft, Settings, Track,
     TranscriptSegment,
 };
 
@@ -35,6 +35,7 @@ const KEY_LLM_MODEL: &str = "llm_model";
 const KEY_AUDIO_RETENTION: &str = "audio_retention";
 const KEY_PRIVACY_MODE: &str = "privacy_mode";
 const KEY_WHISPER_MODEL: &str = "whisper_model";
+const KEY_LOCAL_STT_ENGINE: &str = "local_stt_engine";
 const KEY_EMBEDDING_PROVIDER: &str = "embedding_provider";
 const KEY_EMBEDDING_BASE_URL: &str = "embedding_base_url";
 const KEY_EMBEDDING_MODEL: &str = "embedding_model";
@@ -274,6 +275,11 @@ pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
                     settings.whisper_model = model;
                 }
             }
+            // An unreadable value falls back to Whisper.
+            KEY_LOCAL_STT_ENGINE => {
+                settings.local_stt_engine =
+                    setting_from_name(&value).unwrap_or(LocalSttEngine::Whisper);
+            }
             KEY_EMBEDDING_PROVIDER => {
                 if let Some(provider) = setting_from_name(&value) {
                     settings.embedding_provider = provider;
@@ -426,6 +432,7 @@ pub(crate) fn normalize_and_validate_settings(
         audio_retention: settings.audio_retention,
         privacy_mode: settings.privacy_mode,
         whisper_model: settings.whisper_model,
+        local_stt_engine: settings.local_stt_engine,
         embedding_provider: settings.embedding_provider,
         embedding_base_url: trimmed_url(&settings.embedding_base_url),
         embedding_model,
@@ -506,6 +513,10 @@ pub(crate) fn write_settings(conn: &mut Connection, settings: &Settings) -> AppR
     for (key, value) in [
         (KEY_PRIVACY_MODE, setting_name(settings.privacy_mode)?),
         (KEY_WHISPER_MODEL, setting_name(settings.whisper_model)?),
+        (
+            KEY_LOCAL_STT_ENGINE,
+            setting_name(settings.local_stt_engine)?,
+        ),
         (
             KEY_EMBEDDING_PROVIDER,
             setting_name(settings.embedding_provider)?,

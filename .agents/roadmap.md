@@ -45,3 +45,40 @@ completes tests and documentation. Each item names its cycle and owning worker.
 | [x] Ship-ready `README.md` covering Phase 1–4 architecture, the Local-Only privacy model, `--mcp-stdio` integration, dev/test/release commands, macOS permissions, and the iCloud `node_modules` caveat | 1 | Worker A | Done (`1eddddb`, verified Worker C) |
 | [x] Unit test for `quit.rs` cancelled-logout edge cases | 1 | Worker A | Done (`1eddddb`, verified Worker C) |
 | [x] Additional unit tests for `Dialog` scroll/focus behavior | 3 | Worker B | Done (`5530e2c`, verified Worker C) — `useFocusTrap.test.tsx` (4 tests) landed in `797da12`; `Dialog.test.tsx` (6 tests) in `aec7962` |
+
+## Phase 5 — Apple Speech Path A, Diagnostics & Packaging
+
+SDK audit confirmed macOS 27.2.1 / `MacOSX27.2` / Swift 6.4.2, `SpeechTranscriber.isAvailable`,
+45 supported locales and 9 installed English locales. Path A (`SpeechAnalyzer` /
+`SpeechTranscriber`) adds zero bundled weights, zero Rust crates and zero npm packages.
+
+### P0 — Stability & Build Health
+
+| Item | Cycle | Owner | Status |
+|---|---|---|---|
+| [x] Cycle 0: SDK Path A contracts (`LocalSttEngine`, `AppleSpeechStatus`, `HealthReport`), weak-linked Swift bridge build setup, Apple Speech/Diagnostics/commands stubs, IPC types, architecture and roadmap docs | 0 | Worker A | Done |
+| [ ] Keep `Speech.framework` weak-linked and verify clean launch on macOS 14.2–25.x fallback (`requires_macos26`) | 1 | Worker A | Pending |
+
+### P1 — Core Functionality & Production Readiness
+
+| Item | Cycle | Owner | Status |
+|---|---|---|---|
+| [ ] Implement `SpeechTranscriber` live streaming and batch file transcription, including asset install via `AssetInventory` | 1 | Worker A | Pending |
+| [ ] Wire Settings → Transcription local engine choice and Apple Speech status/asset download UI | 1 | Worker B | Pending |
+| [ ] Implement `get_health_report` (permissions, audio devices, vault/inbox redacted paths, MCP location, SQLite integrity, STT status) | 2 | Worker A | Pending |
+| [ ] Implement `export_redacted_diagnostics` with path/secret redaction policy | 2 | Worker A | Pending |
+
+### P2 — UI/UX & Multi-Device / Window-Size Polish
+
+| Item | Cycle | Owner | Status |
+|---|---|---|---|
+| [ ] Diagnostics/Health panel in Settings with copy/export redacted report, usable at `820×700` | 2 | Worker B | Pending |
+| [ ] Apple Speech availability states (`ready`, `asset_required`, `requires_macos26`, `unavailable`) and install action feedback in the UI | 1 | Worker B | Pending |
+
+### P3 — Performance, Tests & Documentation
+
+| Item | Cycle | Owner | Status |
+|---|---|---|---|
+| [ ] Unit and integration tests for Apple Speech status codes, `RetranscribeEngine::AppleSpeech`, and Diagnostics redaction | 2 | Worker A | Pending |
+| [ ] TCC-preserving signing and DMG pipeline: stable signing identity, entitlements preserved, no re-sign after packaging, docs updated | 3 | Worker A | Pending |
+| [ ] Phase 5 QA gate: `cargo fmt --check`, `cargo clippy -D warnings`, Rust/Vitest/typecheck, bundle footprint and launch verification | 3 | Worker C | Pending |
