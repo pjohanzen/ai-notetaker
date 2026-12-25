@@ -3,8 +3,8 @@ active_lead: Opus 5.5 High
 standby_lead: Gemini Neon High
 worker_model: "@deepseek-v4.1-flash:opencode"
 current_branch: main
-last_green_commit: d88fd04
-current_cycle: Phase 5 Cycle 1
+last_green_commit: 9e61be7
+current_cycle: Phase 5 Cycle 2
 status: RUNNING
 locked_decisions:
   - 'STT Path A: Apple SpeechAnalyzer / SpeechTranscriber (SDK MacOSX27.2, Swift 6.4.2), compiled from src-tauri/swift/SpeechAnalyzerBridge.swift by build.rs, deployment target macOS 14.2, Speech.framework weak-linked; older macOS reports requires_macos26. No third-party Swift packages, no bundled weights.'
@@ -14,12 +14,8 @@ locked_decisions:
   - 'Signing scripts never create or change Keychain items; notarization runs only when its environment variables are set.'
   - 'Footprint ceilings and dependency rules from .agents/orchestration-prompt.md; Phase 1–4 decisions in docs/ARCHITECTURE.md stand.'
 in_flight_or_open_defects:
-  - '"Phase 5 Cycle 1A" (Apple Speech) on branch t3/phase5-cycle1-nextgen-stt'
-  - '"Phase 5 Cycle 1B" (diagnostics) on branch t3/phase5-cycle1-diagnostics-health'
-  - '"Phase 5 Cycle 1C" (packaging: icons, scripts/sign-local.sh, scripts/release-macos.sh, tauri.conf.json with dmg, README) on branch t3/phase5-cycle1-packaging-icons, at 3f9c351, with open ticket P5-A3-D1: sign-local.sh used find-identity -v, so an untrusted self-signed certificate looked missing; the fix is in progress.'
-  - 'The earlier "C1 Worker A1/A2" were duplicates and are cancelled.'
-  - 'No C1-D tickets from the Task 1 QA gate on d88fd04.'
-next_exact_action: 'Review and merge Cycle 1A, 1B and 1C (after P5-A3-D1 is fixed), then Cycle 2: Worker B (frontend: Settings → Transcription Apple Speech engine and asset UI, lazy Settings Health tab with the export button; owns src/components/, src/stores/, src/lib/) and Worker C (QA gate). Then Cycle 3: adversarial QA, npx tauri build --bundles app,dmg, footprint and live --mcp-stdio checks.'
+  - 'none open; Cycle 2 not yet started'
+next_exact_action: 'Cycle 2: Worker B (frontend, owns src/components/, src/stores/, src/lib/ and new tests): Settings → Transcription local-engine choice (Whisper or Apple Speech) with honest Apple Speech states (ready, asset_required with a Download button calling install_apple_speech_asset, requires_macos26, unavailable) and install feedback; a lazy Settings Health tab showing get_health_report as status pills, links to System Settings for denied permissions (existing openPrivacySettings), and an Export Redacted Diagnostics button calling export_redacted_diagnostics; usable at 820×700; entry JS < 115 kB gzip; 0 new npm packages. Worker C: QA gate plus WKWebView light and dark at 820 and 1280 px. Then Cycle 3: adversarial QA, npx tauri build --bundles app,dmg, footprint, RAM, live --mcp-stdio in a throwaway HOME.'
 handoff_log:
   - date: 2026-12-25
     from: Gemini Neon High

@@ -105,3 +105,32 @@
 - Review and merge Cycle 1A (Apple Speech), 1B (diagnostics) and 1C (packaging, after `P5-A3-D1` fix).
 - Cycle 2: Worker B (frontend: Settings → Transcription Apple Speech engine and asset UI, lazy Settings Health tab with export button) and Worker C (QA gate).
 - Cycle 3: adversarial QA, `npx tauri build --bundles app,dmg`, footprint and live `--mcp-stdio` checks; TCC-preserving signing/DMG verification.
+
+## Phase 5 Cycle 1 — Apple Speech, diagnostics, packaging (VERIFIED at `9e61be7`)
+
+| Worker | Scope | Branch / Tip | Model | Status |
+|---|---|---|---|---|
+| 1A (Apple Speech) | `SpeechTranscriber` live streaming and batch file transcription with asset install via `AssetInventory`; Swift bridge | `t3/phase5-cycle1-nextgen-stt` at `87a47c8` | DeepSeek V4.1 Flash 1214 High via opencode | Verified (merged in `6fadd00`) |
+| 1B (Diagnostics) | `get_health_report` and `export_redacted_diagnostics` with path/secret redaction policy and canary tests | `t3/phase5-cycle1-diagnostics-health` at `0272145` | DeepSeek V4.1 Flash 1214 High via opencode | Verified (merged in `9e61be7`) |
+| 1C (Packaging) | macOS icons, `scripts/sign-local.sh`, `scripts/release-macos.sh`, DMG target, README docs | `t3/phase5-cycle1-packaging-icons` at `18491bb` | DeepSeek V4.1 Flash 1214 High via opencode | Verified (merged in `958defe`) |
+| Worker C (QA and handoff) | Cycle 0 QA gate, orchestration prompt and handoff rules | `t3/phase5-cycle1-qa-sync` at `46d195b` | DeepSeek V4.1 Flash 1214 High via opencode | Verified (merged in `65fbf3c`) |
+
+- **Lead:** Gemini Neon High until its quota ran out, then Opus 5.5 High.
+- **Review findings fixed:**
+  - `P5-A3-D1`: untrusted self-signed identity looked missing in `sign-local.sh` (used `find-identity -v`); now detected correctly.
+  - `P5-A3-D2`: hardened-runtime note corrected/documented.
+  - `P5-1A-D1`: install test reserved real system speech assets; now ignored.
+  - `P5-1A-D2`: simpler blocking status.
+- **Cancelled duplicates:** two duplicate Cycle 1 workers were cancelled.
+
+### QA Gate Results — `9e61be7` (Phase 5 Cycle 1 Verified)
+
+- `cargo fmt --check`: pass (exit 0).
+- `cargo clippy --all-targets -- -D warnings`: pass (exit 0, no warnings; finished dev profile in 3m 49s).
+- `cargo test --lib`: **585 passed; 0 failed; 9 ignored** (exit 0, finished in 22.39s).
+- `npm run typecheck`: pass (exit 0, `tsc --noEmit` 0 errors).
+- `npx vitest run --maxWorkers=2`: **32 files passed, 268 tests passed, 0 failed** (exit 0, 97.39s); **0** React duplicate-key, act, or focus warnings (only jsdom's benign `Not implemented: HTMLMediaElement's load() method`). Environment note: the first two runs failed to start workers because most `node_modules` files in this iCloud Documents checkout were `dataless` (truncated reads); `npm ci --prefer-offline --no-audit --no-fund` restored them (109 packages, no manifest/lock change) and the clean full run passed.
+- `npm run build`: exit 0; entry `dist/assets/index-FokLhH3z.js` = `362.51 kB` raw / **`104.82 kB` gzip** (Vite report; `gzip -9` = 103,594 bytes), below the 115 kB gate. Entry grep: **0** `DOMPurify`, **0** `Lexer` hits.
+- Packaging scripts: `bash -n scripts/sign-local.sh scripts/release-macos.sh` exit 0; `./scripts/release-macos.sh --dry-run` exit 0 with no build; `SIGNING_IDENTITY="NoSuchCert123" ./scripts/sign-local.sh --check` exit 2 (identity not found, Keychain untouched).
+- `Speech.framework` weak linking: fresh `cargo build` binary `src-tauri/target.nosync/debug/ai-notetaker` (87,652,736 bytes) shows `cmd LC_LOAD_WEAK_DYLIB` for `/System/Library/Frameworks/Speech.framework/Versions/A/Speech`.
+- `grep -n 'features = \["full"\]\|bundled' src-tauri/Cargo.toml`: comment lines only (`16` and `26`); zero active `features = ["full"]` and zero bundled SQLite. `git diff --stat d88fd04..HEAD -- package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock`: empty — no new npm packages and no new crates.

@@ -57,16 +57,16 @@ SDK audit confirmed macOS 27.2.1 / `MacOSX27.2` / Swift 6.4.2, `SpeechTranscribe
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
 | [x] Cycle 0: SDK Path A contracts (`LocalSttEngine`, `AppleSpeechStatus`, `HealthReport`), weak-linked Swift bridge build setup, Apple Speech/Diagnostics/commands stubs, IPC types, architecture and roadmap docs | 0 | Worker A | Done |
-| [ ] Keep `Speech.framework` weak-linked and verify clean launch on macOS 14.2–25.x fallback (`requires_macos26`) | 1 | Worker A | Pending |
+| [ ] Keep `Speech.framework` weak-linked and verify clean launch on macOS 14.2–25.x fallback (`requires_macos26`) | 1 | Worker A | Partly done: weak link verified (`LC_LOAD_WEAK_DYLIB`); a live launch on macOS 14.2–25.x is WAITING ON EXTERNAL PARTY (needs an older Mac) |
 
 ### P1 — Core Functionality & Production Readiness
 
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
-| [ ] Implement `SpeechTranscriber` live streaming and batch file transcription, including asset install via `AssetInventory` | 1 | Worker A | Pending |
+| [x] Implement `SpeechTranscriber` live streaming and batch file transcription, including asset install via `AssetInventory` | 1 | Worker A | Done (`9e61be7`, verified C1 integration) |
 | [ ] Wire Settings → Transcription local engine choice and Apple Speech status/asset download UI | 1 | Worker B | Pending |
-| [ ] Implement `get_health_report` (permissions, audio devices, vault/inbox redacted paths, MCP location, SQLite integrity, STT status) | 2 | Worker A | Pending |
-| [ ] Implement `export_redacted_diagnostics` with path/secret redaction policy | 2 | Worker A | Pending |
+| [x] Implement `get_health_report` (permissions, audio devices, vault/inbox redacted paths, MCP location, SQLite integrity, STT status) | 2 | Worker A | Done (`9e61be7`, verified C1 integration) |
+| [x] Implement `export_redacted_diagnostics` with path/secret redaction policy | 2 | Worker A | Done (`9e61be7`, verified C1 integration) |
 
 ### P2 — UI/UX & Multi-Device / Window-Size Polish
 
@@ -79,6 +79,6 @@ SDK audit confirmed macOS 27.2.1 / `MacOSX27.2` / Swift 6.4.2, `SpeechTranscribe
 
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
-| [ ] Unit and integration tests for Apple Speech status codes, `RetranscribeEngine::AppleSpeech`, and Diagnostics redaction | 2 | Worker A | Pending |
-| [ ] TCC-preserving signing and DMG pipeline: stable signing identity, entitlements preserved, no re-sign after packaging, docs updated | 3 | Worker A | Pending |
+| [ ] Unit and integration tests for Apple Speech status codes, `RetranscribeEngine::AppleSpeech`, and Diagnostics redaction | 2 | Worker A | Partly done: Apple Speech and diagnostics canary tests (`9e61be7`); adversarial QA in Cycle 3 |
+| [ ] TCC-preserving signing and DMG pipeline: stable signing identity, entitlements preserved, no re-sign after packaging, docs updated | 3 | Worker A | Partly done: icons, sign-local.sh, release-macos.sh, dmg target (`9e61be7`); the release build and launch check are in Cycle 3 |
 | [ ] Phase 5 QA gate: `cargo fmt --check`, `cargo clippy -D warnings`, Rust/Vitest/typecheck, bundle footprint and launch verification | 3 | Worker C | Pending |
