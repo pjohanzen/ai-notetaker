@@ -389,6 +389,7 @@ mod tests {
                         space: None,
                         local_only,
                         audio_layout: layout,
+                        kind: Default::default(),
                     },
                 )
                 .unwrap();

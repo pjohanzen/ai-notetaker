@@ -204,6 +204,9 @@ pub fn open_privacy_settings(pane: PrivacyPane) -> AppResult<()> {
         PrivacyPane::Calendars => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
         }
+        PrivacyPane::Accessibility => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        }
     };
     let status = Command::new("/usr/bin/open")
         .arg(url)

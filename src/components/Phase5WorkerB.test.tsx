@@ -427,7 +427,7 @@ describe("Settings → Health", () => {
     expect(screen.queryByText(/State: waiting/)).toBeNull();
     expect(screen.getByText("Run the app from Applications.")).toBeTruthy();
     expect(screen.getByText("Running from a translocated copy.")).toBeTruthy();
-    expect(screen.getByText("Schema version: 5")).toBeTruthy();
+    expect(screen.getByText("Schema version: 6")).toBeTruthy();
     expect(screen.getByText("Integrity: ok")).toBeTruthy();
     expect(screen.getByText("Local-Only Private")).toBeTruthy();
     expect(screen.getByText("Apple Speech (on this Mac)")).toBeTruthy();

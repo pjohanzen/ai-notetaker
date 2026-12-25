@@ -270,6 +270,7 @@ impl Store {
             local_only,
             space: space.into_string(),
             audio_layout: options.audio_layout,
+            kind: options.kind,
         };
 
         let file_path = vault::create_meeting_file(&dir, now_local, &meeting)?;

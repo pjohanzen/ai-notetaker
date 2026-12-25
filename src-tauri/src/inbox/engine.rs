@@ -606,6 +606,7 @@ impl<H: Host> Engine<H> {
             space: Some(settings.inbox_space.clone()).filter(|space| !space.is_empty()),
             local_only: settings.inbox_local_only,
             audio_layout: AudioLayout::Mixed,
+            kind: Default::default(),
         };
         let meeting = match self
             .store

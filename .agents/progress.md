@@ -233,3 +233,10 @@
 
 - Open tickets: **none**. P5-C3A-D1 (P0) and P5-C3A-D2 (P1) fixed in `07910e7`; P5-C3A-D3 (P2) fixed in `01bf13d`; P5-C3A-D4 (P3) resolved by the Swift session registry in `01bf13d`; P5-C2-D1 fixed in `07910e7`.
 - No P0/P1 open; every Step 2 gate passed; `.app` 10.67 MiB < 12 MiB; entry JS 104.90 kB gzip < 115 kB; idle Rust 25.0 MB RSS / 30 MB footprint within 25–40 MB; live MCP and dev boot passed. `status: READY_TO_SHIP`. Externally blocked only: live launch on macOS 14.2–25.x, real Developer ID signing + notarization, live Apple Speech on macOS < 26.
+
+## Phase 6 Cycle 0 — Contracts, Migration 0006 & Stubs (Implemented on `t3/phase6-cycle0-contracts`)
+
+- **Lead transition:** Opus 5.5 High → Gemini Neon High on `809ff41`.
+- **Delivered:** `MeetingKind`/`CaptureMode` contracts, `0006_phase6_voice_memos.sql` + schema v6 settings KV keys, Commitments Hub / Voice Typing / Voice Memo stubs and command registration, IPC contract mirror, `.agents/handoff.md`, `.agents/roadmap.md`, `docs/ARCHITECTURE.md`.
+- **Verification:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --lib` (608 passed, 9 ignored), `npm run typecheck`, `npx vitest run --maxWorkers=2` (287 passed).
+- **Next:** Phase 6 Cycle 1 backend workers A1 (Commitments Hub), A2 (Quick Voice Memos), A3 (Voice Typing) plus frontend Worker B.

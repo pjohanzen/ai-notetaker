@@ -22,6 +22,10 @@ const PANE_LABELS: Record<PrivacyPane, { name: string; action: string }> = {
     name: "Calendar",
     action: "Open Calendar settings",
   },
+  accessibility: {
+    name: "Accessibility",
+    action: "Open Accessibility settings",
+  },
 };
 
 export function PermissionDialog({

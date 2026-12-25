@@ -190,6 +190,7 @@ pub(crate) async fn collect_health_report(
             installed_models,
             secrets_configured,
             generated_at: now_rfc3339(),
+            voice_typing: crate::dictation::health(&settings),
         };
         scrub_health_report(&mut report, &context);
         Ok(report)

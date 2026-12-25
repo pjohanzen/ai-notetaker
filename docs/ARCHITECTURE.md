@@ -453,3 +453,39 @@ package was added.
 
 TLS uses rustls with aws-lc. `ring` would save 0.5 MB, but rustls deprecated it because it
 has no post-quantum key exchange.
+
+## Phase 6 decisions
+
+**Schema v6 distinguishes voice memos from meetings.** `migrations/0006_phase6_voice_memos.sql`
+adds `meetings.kind` (`'meeting'` by default, checked against `'meeting'` and `'voice_memo'`) so
+existing rows stay full meetings. The Rust contract mirrors it as `MeetingKind`, and older IPC
+JSON without `kind` reads as a meeting. A quick voice memo is still a meeting row and vault
+`.md` file; only its capture mode and kind differ.
+
+**Quick Voice Memos are microphone-only.** `CaptureMode::MicOnly` records only the `Me` track
+(no system-audio tap), creates `meetings.kind = 'voice_memo'`, and defaults to
+`Settings.voice_memo_space` (validated through `SpacePath::parse`, empty for the vault folder
+itself). They share the normal transcript, notes and retention pipeline. Full meetings continue
+to use `CaptureMode::Meeting`.
+
+**The Commitments Hub is cross-meeting and lazy.** `list_commitments_hub` returns one page of
+`CommitmentHubItem`s joined with their meeting's title, created time, Space, Local-Only flag and
+audio presence, plus `total`, `open_count`, `done_count` and the distinct `owners` across the
+matching scope. Filters cover status, Space, owner, text query, limit and offset. The UI loads
+the hub on demand (Cmd+K command and its own view), never at startup; Local-Only meetings keep
+their privacy treatment wherever their commitments appear.
+
+**Voice Typing is strictly opt-in and Accessibility-isolated.** Voice Typing is off by default;
+`voice_typing_hotkey` defaults to `None`, so nothing registers until the user enables it.
+Status reads (`voice_typing_status`, `HealthReport.voice_typing`, diagnostics) use a no-prompt
+Accessibility check (`AXIsProcessTrusted`, stubbed false in Cycle 0) and never show the macOS
+Accessibility prompt. Only the explicit request command may prompt. With Accessibility granted,
+recognized text is pasted into the frontmost app; without it, the app reports
+`clipboard_fallback`, saves the existing pasteboard, writes the text, and restores the previous
+contents. Voice Typing reuses the local STT engines (`voice_typing_engine` follows
+`local_stt_engine` when null) and emits `voice-typing-status` events (`disabled`, `idle`,
+`listening`, `transcribing`) with `pasted`, `clipboard_fallback` and an optional message.
+
+**Cmd+K is a lazy Command Palette.** The palette is a separate on-demand frontend chunk so the
+startup entry keeps its 115 kB gzip budget. It reuses existing IPC commands for navigation,
+search, meeting actions and new Phase 6 actions rather than adding startup work.

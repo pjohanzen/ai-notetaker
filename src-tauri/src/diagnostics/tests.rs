@@ -294,6 +294,7 @@ fn build_fixture_health(
             embeddings: false,
         },
         generated_at: super::now_rfc3339(),
+        voice_typing: crate::dictation::health(&settings),
     };
     scrub_health_report(&mut report, context);
     report
@@ -366,7 +367,7 @@ fn diagnostics_bundle_never_leaks_store_identity_or_home_canaries() {
         );
     }
     assert_eq!(parsed["health"]["sqlite_integrity_ok"], true);
-    assert_eq!(parsed["health"]["db_schema_version"], 5);
+    assert_eq!(parsed["health"]["db_schema_version"], 6);
     assert_eq!(parsed["health"]["sqlite_integrity_summary"], "ok");
     assert_eq!(parsed["counts"]["meetings"], 1);
     assert_eq!(parsed["counts"]["spaces"], 1);

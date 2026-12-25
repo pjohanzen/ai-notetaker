@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use tempfile::TempDir;
 
 use super::*;
-use crate::contracts::{AudioLayout, DISCLOSURE_NOTICE_MAX_CHARS};
+use crate::contracts::{AudioLayout, DISCLOSURE_NOTICE_MAX_CHARS, MeetingKind};
 
 struct Env {
     root: TempDir,
@@ -115,6 +115,58 @@ fn migration_5_keeps_every_meeting_and_tells_recordings_from_imports() {
         };
         assert_eq!(meeting.audio_layout, expected, "{}", meeting.id);
     }
+}
+
+#[test]
+fn migration_6_defaults_existing_meetings_and_round_trips_voice_memo_kind() {
+    let root = TempDir::new().unwrap();
+    let db = root.path().join("db.sqlite3");
+    let audio = root.path().join("audio");
+    let vault = root.path().join("vault");
+    fs::create_dir_all(&vault).unwrap();
+    let conn = v4_database(&db, None);
+    conn.execute(
+        "INSERT INTO meetings (id, title, created_at, duration_sec, status, vault_path)
+         VALUES ('old', 'Before Phase 6', '2026-12-01T09:00:00Z', 60, 'ready', '/tmp/vault/old.md')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open(&db, &audio).unwrap();
+    let old = store
+        .list_meetings()
+        .unwrap()
+        .into_iter()
+        .find(|meeting| meeting.id == "old")
+        .unwrap();
+    assert_eq!(old.kind, MeetingKind::Meeting);
+
+    let mut settings = store.settings().unwrap();
+    settings.vault_path = Some(vault.to_string_lossy().into_owned());
+    store.save_settings(&settings).unwrap();
+    let memo = store
+        .create_meeting_in(
+            Some("Quick memo"),
+            MeetingStatus::Ready,
+            &NewMeeting {
+                kind: MeetingKind::VoiceMemo,
+                ..NewMeeting::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(memo.kind, MeetingKind::VoiceMemo);
+    assert_eq!(
+        store.meeting(&memo.id).unwrap().meeting.kind,
+        MeetingKind::VoiceMemo
+    );
+    drop(store);
+
+    let reopened = Store::open_read_only(&db).unwrap();
+    assert_eq!(
+        reopened.meeting(&memo.id).unwrap().meeting.kind,
+        MeetingKind::VoiceMemo
+    );
 }
 
 #[test]
@@ -224,6 +276,7 @@ fn a_meeting_goes_to_its_space_or_to_the_vault_folder_when_that_is_unusable() {
                     space: Some(space.into()),
                     local_only: false,
                     audio_layout: AudioLayout::MeOthers,
+                    kind: Default::default(),
                 },
             )
             .unwrap()

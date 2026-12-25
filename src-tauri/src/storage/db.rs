@@ -8,19 +8,20 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use crate::contracts::{
     AnchorDraft, AppError, AppResult, AudioLayout, AudioRetention, DEFAULT_DISCLOSURE_NOTICE,
     DISCLOSURE_NOTICE_MAX_CHARS, EmbeddingProviderKind, LlmProviderKind, LocalSttEngine, Meeting,
-    MeetingStatus, ModelId, NoteAnchor, PrivacyMode, STT_LANGUAGES, SegmentDraft, Settings, Track,
-    TranscriptSegment,
+    MeetingKind, MeetingStatus, ModelId, NoteAnchor, PrivacyMode, STT_LANGUAGES, SegmentDraft,
+    Settings, Track, TranscriptSegment, VoiceTypingMode,
 };
 
 use super::spaces::SpacePath;
 
 /// Applied in order; the database's `user_version` is how many it has.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("../../migrations/0001_init.sql"),
     include_str!("../../migrations/0002_phase2_memory_calendar.sql"),
     include_str!("../../migrations/0003_local_only_meetings.sql"),
     include_str!("../../migrations/0004_phase3_workflows.sql"),
     include_str!("../../migrations/0005_phase4_spaces_glossary_inbox.sql"),
+    include_str!("../../migrations/0006_phase6_voice_memos.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -54,6 +55,11 @@ const KEY_INBOX_PATH: &str = "inbox_path";
 const KEY_INBOX_SPACE: &str = "inbox_space";
 const KEY_INBOX_LOCAL_ONLY: &str = "inbox_local_only";
 const KEY_INBOX_AFTER_IMPORT: &str = "inbox_after_import";
+const KEY_VOICE_MEMO_SPACE: &str = "voice_memo_space";
+const KEY_VOICE_TYPING_ENABLED: &str = "voice_typing_enabled";
+const KEY_VOICE_TYPING_HOTKEY: &str = "voice_typing_hotkey";
+const KEY_VOICE_TYPING_MODE: &str = "voice_typing_mode";
+const KEY_VOICE_TYPING_ENGINE: &str = "voice_typing_engine";
 
 pub(crate) fn storage_err(err: impl std::fmt::Display) -> AppError {
     AppError::Storage(err.to_string())
@@ -156,6 +162,13 @@ pub(crate) fn status_from_str(value: &str) -> AppResult<MeetingStatus> {
         other => Err(AppError::Storage(format!(
             "Unknown meeting status in database: {other}"
         ))),
+    }
+}
+
+fn kind_to_str(kind: MeetingKind) -> &'static str {
+    match kind {
+        MeetingKind::Meeting => "meeting",
+        MeetingKind::VoiceMemo => "voice_memo",
     }
 }
 
@@ -331,6 +344,22 @@ pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
                     settings.inbox_after_import = action;
                 }
             }
+            // An invalid Space path falls back to the vault folder itself.
+            KEY_VOICE_MEMO_SPACE => {
+                if let Ok(space) = SpacePath::parse(&value) {
+                    settings.voice_memo_space = space.into_string();
+                }
+            }
+            KEY_VOICE_TYPING_ENABLED => settings.voice_typing_enabled = value.trim() == "true",
+            // An unknown shortcut registers nothing.
+            KEY_VOICE_TYPING_HOTKEY => settings.voice_typing_hotkey = setting_from_name(&value),
+            // An unreadable mode falls back to Toggle.
+            KEY_VOICE_TYPING_MODE => {
+                settings.voice_typing_mode =
+                    setting_from_name(&value).unwrap_or(VoiceTypingMode::Toggle);
+            }
+            // `None` follows `local_stt_engine`; an unreadable engine does too.
+            KEY_VOICE_TYPING_ENGINE => settings.voice_typing_engine = setting_from_name(&value),
             // Unknown keys are ignored so older/newer versions stay compatible.
             _ => {}
         }
@@ -422,6 +451,7 @@ pub(crate) fn normalize_and_validate_settings(
         audio_dir,
     )?;
     let inbox_space = SpacePath::parse(&settings.inbox_space)?.into_string();
+    let voice_memo_space = SpacePath::parse(&settings.voice_memo_space)?.into_string();
 
     Ok(Settings {
         vault_path,
@@ -451,6 +481,11 @@ pub(crate) fn normalize_and_validate_settings(
         inbox_space,
         inbox_local_only: settings.inbox_local_only,
         inbox_after_import: settings.inbox_after_import,
+        voice_memo_space,
+        voice_typing_enabled: settings.voice_typing_enabled,
+        voice_typing_hotkey: settings.voice_typing_hotkey,
+        voice_typing_mode: settings.voice_typing_mode,
+        voice_typing_engine: settings.voice_typing_engine,
     })
 }
 
@@ -549,6 +584,15 @@ pub(crate) fn write_settings(conn: &mut Connection, settings: &Settings) -> AppR
             KEY_INBOX_AFTER_IMPORT,
             setting_name(settings.inbox_after_import)?,
         ),
+        (KEY_VOICE_MEMO_SPACE, settings.voice_memo_space.clone()),
+        (
+            KEY_VOICE_TYPING_ENABLED,
+            settings.voice_typing_enabled.to_string(),
+        ),
+        (
+            KEY_VOICE_TYPING_MODE,
+            setting_name(settings.voice_typing_mode)?,
+        ),
     ] {
         set_or_delete(&tx, key, Some(&value))?;
     }
@@ -559,6 +603,10 @@ pub(crate) fn write_settings(conn: &mut Connection, settings: &Settings) -> AppR
     )?;
     let hotkey = settings.global_hotkey.map(setting_name).transpose()?;
     set_or_delete(&tx, KEY_GLOBAL_HOTKEY, hotkey.as_deref())?;
+    let voice_typing_hotkey = settings.voice_typing_hotkey.map(setting_name).transpose()?;
+    set_or_delete(&tx, KEY_VOICE_TYPING_HOTKEY, voice_typing_hotkey.as_deref())?;
+    let voice_typing_engine = settings.voice_typing_engine.map(setting_name).transpose()?;
+    set_or_delete(&tx, KEY_VOICE_TYPING_ENGINE, voice_typing_engine.as_deref())?;
     set_or_delete(&tx, KEY_STT_LANGUAGE, settings.stt_language.as_deref())?;
     set_or_delete(&tx, KEY_INBOX_PATH, settings.inbox_path.as_deref())?;
     tx.commit().map_err(storage_err)?;
@@ -616,6 +664,10 @@ fn meeting_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Meeting> {
             "me_others" => AudioLayout::MeOthers,
             _ => AudioLayout::Mixed,
         },
+        kind: match row.get_ref(11)?.as_str()? {
+            "voice_memo" => MeetingKind::VoiceMemo,
+            _ => MeetingKind::Meeting,
+        },
     })
 }
 
@@ -623,7 +675,7 @@ pub(crate) fn get_meeting(conn: &Connection, id: &str) -> AppResult<Meeting> {
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
-                    local_only, space, audio_layout
+                    local_only, space, audio_layout, kind
              FROM meetings WHERE id = ?1",
         )
         .map_err(storage_err)?;
@@ -637,7 +689,7 @@ pub(crate) fn list_meetings(conn: &Connection) -> AppResult<Vec<Meeting>> {
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
-                    local_only, space, audio_layout
+                    local_only, space, audio_layout, kind
              FROM meetings ORDER BY created_at DESC, id DESC",
         )
         .map_err(storage_err)?;
@@ -653,8 +705,8 @@ pub(crate) fn insert_meeting(conn: &Connection, meeting: &Meeting) -> AppResult<
     conn.prepare_cached(
         "INSERT INTO meetings
             (id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
-             local_only, space, audio_layout)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             local_only, space, audio_layout, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )
     .map_err(storage_err)?
     .execute(params![
@@ -672,6 +724,7 @@ pub(crate) fn insert_meeting(conn: &Connection, meeting: &Meeting) -> AppResult<
             AudioLayout::Mixed => "mixed",
             AudioLayout::MeOthers => "me_others",
         },
+        kind_to_str(meeting.kind),
     ])
     .map_err(storage_err)?;
     Ok(())
@@ -719,7 +772,7 @@ pub(crate) fn list_with_audio_expiry(conn: &Connection) -> AppResult<Vec<Meeting
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
-                    local_only, space, audio_layout
+                    local_only, space, audio_layout, kind
              FROM meetings WHERE audio_expires_at IS NOT NULL",
         )
         .map_err(storage_err)?;
@@ -735,7 +788,7 @@ pub(crate) fn list_interrupted_meetings(conn: &Connection) -> AppResult<Vec<Meet
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, title, created_at, duration_sec, audio_path, audio_expires_at, status, vault_path,
-                    local_only, space, audio_layout
+                    local_only, space, audio_layout, kind
              FROM meetings WHERE status IN ('recording', 'processing')",
         )
         .map_err(storage_err)?;

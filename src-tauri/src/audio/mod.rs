@@ -767,6 +767,7 @@ mod tests {
             CaptureConfig {
                 recording_path: path.clone(),
                 echo_suppression: Arc::new(AtomicBool::new(false)),
+                mode: crate::contracts::CaptureMode::Meeting,
             },
             CaptureOutputs {
                 mic_frames: mic_tx,
