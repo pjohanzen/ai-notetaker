@@ -10,7 +10,10 @@ pub mod redact;
 #[cfg(test)]
 mod tests;
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use chrono::{SecondsFormat, Utc};
 use tauri::{AppHandle, State};
@@ -99,21 +102,35 @@ pub async fn export_redacted_diagnostics(
             .set_file_name(&suggested_name)
             .add_filter("JSON", &["json"])
             .blocking_save_file();
-        let Some(file_path) = picked else {
-            return Ok(None);
-        };
-        let dest = file_path
-            .into_path()
-            .map_err(|err| AppError::Storage(format!("Could not use the chosen path: {err}")))?;
-        write_diagnostics_file(&dest, &payload)?;
-        let written_name = dest
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or(suggested_name);
-        Ok(Some(written_name))
+        let picked_path = picked
+            .map(|file_path| {
+                file_path.into_path().map_err(|err| {
+                    AppError::Storage(format!("Could not use the chosen path: {err}"))
+                })
+            })
+            .transpose()?;
+        save_diagnostics_to_picked(picked_path, &payload, &suggested_name)
     })
     .await
+}
+
+/// Writes the report to the path the Save panel returned, or does nothing when the panel was
+/// cancelled. Split from the dialog so the cancelled path can be tested without a window.
+fn save_diagnostics_to_picked(
+    picked: Option<PathBuf>,
+    payload: &str,
+    suggested_name: &str,
+) -> AppResult<Option<String>> {
+    let Some(dest) = picked else {
+        return Ok(None);
+    };
+    write_diagnostics_file(&dest, payload)?;
+    let written_name = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| suggested_name.to_owned());
+    Ok(Some(written_name))
 }
 
 /// Collects the live health report. Blocking SQLite, CoreAudio, Speech and identity checks all

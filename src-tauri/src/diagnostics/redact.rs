@@ -10,18 +10,24 @@ use std::path::PathBuf;
 /// Every spelling of the current user's home directory that diagnostics should redact,
 /// longest first so a shorter prefix can never collide with a longer one.
 pub fn collect_home_variants() -> Vec<String> {
+    home_variants_for(std::env::var_os("HOME").as_deref())
+}
+
+/// As [`collect_home_variants`], from an explicit `HOME` value so tests can cover a trailing
+/// slash and a symlink without changing the process environment.
+pub fn home_variants_for(home: Option<&std::ffi::OsStr>) -> Vec<String> {
     let mut variants: Vec<String> = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+    if let Some(home) = home.filter(|home| !home.is_empty()) {
         let raw = home.to_string_lossy().into_owned();
-        push_variant(&mut variants, &raw);
+        push_home_variant(&mut variants, &raw);
         let trimmed = raw.trim_end_matches('/');
-        push_variant(&mut variants, trimmed);
+        push_home_variant(&mut variants, trimmed);
         if !trimmed.is_empty()
             && let Ok(canonical) = std::fs::canonicalize(trimmed)
             && let Some(canonical) = canonical.to_str()
         {
-            push_variant(&mut variants, canonical);
-            push_variant(&mut variants, canonical.trim_end_matches('/'));
+            push_home_variant(&mut variants, canonical);
+            push_home_variant(&mut variants, canonical.trim_end_matches('/'));
         }
     }
     variants.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
@@ -29,9 +35,22 @@ pub fn collect_home_variants() -> Vec<String> {
     variants
 }
 
-fn push_variant(variants: &mut Vec<String>, variant: &str) {
-    if !variant.trim_end_matches('/').is_empty() {
-        variants.push(variant.to_owned());
+fn push_home_variant(variants: &mut Vec<String>, variant: &str) {
+    let trimmed = variant.trim_end_matches('/');
+    if !trimmed.is_empty() {
+        variants.push(trimmed.to_owned());
+    }
+    if trimmed.is_empty() || !trimmed.starts_with('/') {
+        return;
+    }
+    // macOS paths can be written through /private (for /tmp, /var and /etc, and for the
+    // /private spelling of a home). Add the counterpart so either spelling redacts cleanly.
+    if let Some(stripped) = trimmed.strip_prefix("/private/")
+        && !stripped.is_empty()
+    {
+        variants.push(format!("/{stripped}"));
+    } else if !trimmed.starts_with("/private/") {
+        variants.push(format!("/private{trimmed}"));
     }
 }
 
@@ -46,7 +65,7 @@ pub fn redact_home_path(path: &str, home_variants: &[String]) -> String {
     }
     let mut result = path.to_owned();
     for variant in normalized_home_variants(home_variants) {
-        result = replace_home_variant(&result, variant);
+        result = replace_home_variant(&result, &variant);
     }
     result
 }
@@ -61,21 +80,61 @@ pub fn scrub_home_text_with_variants(text: &str, home_variants: &[String]) -> St
     redact_home_path(text, home_variants)
 }
 
-fn normalized_home_variants(home_variants: &[String]) -> Vec<&str> {
-    let mut variants: Vec<&str> = home_variants
-        .iter()
-        .map(|variant| variant.trim_end_matches('/'))
-        .filter(|variant| !variant.is_empty() && *variant != "/")
-        .collect();
+fn normalized_home_variants(home_variants: &[String]) -> Vec<String> {
+    let mut variants: Vec<String> = Vec::new();
+    for variant in home_variants {
+        let base = variant.trim_end_matches('/');
+        if base.is_empty() || base == "/" {
+            continue;
+        }
+        push_candidate(&mut variants, base.to_owned());
+        if base.starts_with('/') {
+            if let Some(stripped) = base.strip_prefix("/private/") {
+                push_candidate(&mut variants, format!("/{stripped}"));
+            } else if !base.starts_with("/private/") {
+                push_candidate(&mut variants, format!("/private{base}"));
+            }
+        }
+        // A home path can also appear percent-encoded in a file URL or an error message.
+        if let Some(encoded) = percent_encode(base, true) {
+            push_candidate(&mut variants, encoded);
+        }
+        if let Some(encoded) = percent_encode(base, false) {
+            push_candidate(&mut variants, encoded);
+        }
+    }
     variants.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
     variants.dedup();
     variants
 }
 
+fn push_candidate(variants: &mut Vec<String>, candidate: String) {
+    if !variants.contains(&candidate) {
+        variants.push(candidate);
+    }
+}
+
+/// Percent-encodes everything except RFC 3986 unreserved bytes, keeping `/` when asked.
+/// Returns `None` when the input needs no encoding.
+fn percent_encode(input: &str, keep_slashes: bool) -> Option<String> {
+    let mut encoded = String::with_capacity(input.len());
+    let mut changed = false;
+    for byte in input.bytes() {
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+        if unreserved || (keep_slashes && byte == b'/') {
+            encoded.push(char::from(byte));
+        } else {
+            changed = true;
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    changed.then_some(encoded)
+}
+
 fn replace_home_variant(input: &str, variant: &str) -> String {
     let mut output = String::with_capacity(input.len());
     let mut rest = input;
-    while let Some(position) = rest.find(variant) {
+    while let Some(position) = find_ignore_ascii_case(rest, variant) {
         let end = position + variant.len();
         let boundary_ok = rest[end..]
             .chars()
@@ -85,7 +144,7 @@ fn replace_home_variant(input: &str, variant: &str) -> String {
         if boundary_ok {
             output.push('~');
         } else {
-            output.push_str(variant);
+            output.push_str(&rest[position..end]);
         }
         rest = &rest[end..];
     }
@@ -226,6 +285,12 @@ fn replace_terms(input: &str, terms: &[String], replacement: &str) -> String {
     let mut result = input.to_owned();
     for term in terms {
         result = replace_term(&result, term, replacement);
+        if let Some(encoded) = percent_encode(term, true) {
+            result = replace_term(&result, &encoded, replacement);
+        }
+        if let Some(encoded) = percent_encode(term, false) {
+            result = replace_term(&result, &encoded, replacement);
+        }
     }
     result
 }
