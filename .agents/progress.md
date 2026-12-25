@@ -79,3 +79,29 @@
 ### Remaining Backlog
 
 - None — all P0–P3 items in `.agents/roadmap.md` are complete and verified.
+
+## Phase 5 Cycle 0 QA and lead change
+
+- **Lead change (2026-12-25):** Gemini Neon High → Opus 5.5 High. Reason: "Antigravity quota reached after the Phase 5 Cycle 0 merge (`d88fd04`); the Cycle 0 QA gate had not run". Gemini Neon High remains standby lead; Opus 5.5 High is active lead.
+- **Worker model:** `@deepseek-v4.1-flash:opencode` (DeepSeek V4.1 Flash 1214 High), `isolation: worktree`.
+- **Partial gate by the previous lead passed:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo check --tests`, contracts and privacy tests, `npm run typecheck`, and `Speech.framework` weak-linked. The full gate below is the complete record.
+- **Task 1 setup:** `src-tauri/target.nosync` cloned with `cp -Rpc`; the `cp -Rpc` of `node_modules` stalled on iCloud-dataless files, so `node_modules` was installed with `npm ci --prefer-offline --no-audit --no-fund` (109 packages, no manifest/lock changes).
+
+### QA Gate Results — `d88fd04` (Phase 5 Cycle 0 Verified)
+
+- `cargo fmt --check`: pass (exit 0).
+- `cargo clippy --all-targets -- -D warnings`: pass (exit 0, no warnings; finished dev profile in 2m 03s).
+- `cargo test --lib`: **571 passed; 0 failed; 7 ignored** (exit 0, finished in 24.74s).
+- `npm run typecheck`: pass (exit 0, `tsc --noEmit` 0 errors).
+- `npx vitest run --maxWorkers=2`: **32 files passed, 268 tests passed, 0 failed** (exit 0, 70.69s); **0** React duplicate-key, act, or focus warnings (only jsdom's benign `Not implemented: HTMLMediaElement's load() method`). An initial run under host load average ~230 saw 1 timeout failure in `src/stores/notesModel.qa.test.ts` ("QA-3: randomized event-order model for typed notes", 30000ms timeout); the isolated file passed 1/1 in 8.29s and the clean full rerun passed 32/32, 268/268.
+- `npm run build`: exit 0; entry `dist/assets/index-FokLhH3z.js` = `362.51 kB` raw / **`104.82 kB` gzip** (Vite report; `gzip -9` = 103,594 bytes), below the 115 kB gate. Entry grep: **0** `DOMPurify`, **0** `Lexer`, **0** `purify` hits; the only `marked` hits are UI strings (`marked at`, `Marked line at`). `DOMPurify` (4) and `Lexer` (5) remain in lazy `citations-C0MvoEwr.js` (`103.07 kB` / `35.05 kB` gzip).
+- `Speech.framework` weak linking: fresh `cargo test --lib` binary `src-tauri/target.nosync/debug/build/ai-notetaker/3fa2eef1734f9075/out/ai_notetaker_lib-3fa2eef1734f9075` (63,641,664 bytes, built 16:28) shows `cmd LC_LOAD_WEAK_DYLIB` for `/System/Library/Frameworks/Speech.framework/Versions/A/Speech` (14 `LC_LOAD_WEAK_DYLIB` load commands). `otool -L` reports Speech as `(…, weak)`; `libswift*` weak-linked lines: AVFoundation, CoreAudio, CoreFoundation, CoreImage, CoreMIDI, Darwin, IOKit, Metal, ObjectiveC, QuartzCore, UniformTypeIdentifiers, XPC, simd; non-weak: `libswiftCore`, `libswiftDispatch`, `libswift_Concurrency`.
+- `grep -n 'features = \["full"\]\|bundled' src-tauri/Cargo.toml`: comment lines only (`16` and `26`); zero active `features = ["full"]` and zero bundled SQLite.
+- Defect tickets from Task 1: **none** (`C1-D1`… none). The initial Vitest timeout was a load-induced flake, not a code defect (isolated and full reruns passed).
+- **Cycle 0 status: VERIFIED** (`d88fd04`, all checks passed). Lead handoff written to `.agents/handoff.md` with `status: RUNNING`; Cycle 1 workers 1A, 1B and 1C are in flight, with open packaging ticket `P5-A3-D1` (`sign-local.sh` `find-identity -v`) being fixed.
+
+### Phase 5 Cycle 1 Next Items (from lead handoff)
+
+- Review and merge Cycle 1A (Apple Speech), 1B (diagnostics) and 1C (packaging, after `P5-A3-D1` fix).
+- Cycle 2: Worker B (frontend: Settings → Transcription Apple Speech engine and asset UI, lazy Settings Health tab with export button) and Worker C (QA gate).
+- Cycle 3: adversarial QA, `npx tauri build --bundles app,dmg`, footprint and live `--mcp-stdio` checks; TCC-preserving signing/DMG verification.
