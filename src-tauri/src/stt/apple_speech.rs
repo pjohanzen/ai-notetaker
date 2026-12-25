@@ -1,21 +1,51 @@
 //! Apple Speech (`SpeechAnalyzer` / `SpeechTranscriber`) on-device transcription.
 //!
-//! Availability comes from the Swift bridge in `swift/SpeechAnalyzerBridge.swift`, which is
-//! weak-linked so older macOS versions still launch. Transcription itself is stubbed for now.
+//! The Swift bridge in `swift/SpeechAnalyzerBridge.swift` is weak-linked so older macOS versions
+//! still launch. Every operation checks honest availability first and owns a RAII guard around
+//! the Swift session handle, so dropping the future on cancellation always cancels and frees it.
 
-use std::ffi::{CString, c_char};
+use std::{
+    collections::VecDeque,
+    ffi::{CStr, CString, c_char, c_void},
+    sync::{Arc, Mutex},
+};
 
 use tokio::sync::mpsc;
 
-use crate::contracts::{
-    AppError, AppResult, AppleSpeechAvailability, AppleSpeechStatus, AudioFrame, BoxFuture,
-    SegmentDraft, SttBatchRequest, SttEvent, SttProvider, SttStreamRequest,
+use crate::{
+    audio::{
+        GatedRecording,
+        reader::{Channel, RecordingReader},
+    },
+    contracts::{
+        AppError, AppResult, AppleSpeechAvailability, AppleSpeechStatus, AudioFrame, AudioLayout,
+        BoxFuture, FRAME_CHANNEL_CAPACITY, STT_EVENT_CHANNEL_CAPACITY, STT_SAMPLE_RATE_HZ,
+        SegmentDraft, SttBatchRequest, SttConnection, SttEvent, SttHints, SttProvider,
+        SttStatusEvent, SttStreamRequest, Track,
+    },
 };
+
+use super::clock::StreamClock;
 
 const STATUS_READY: i32 = 0;
 const STATUS_ASSET_REQUIRED: i32 = 1;
 const STATUS_REQUIRES_MACOS_26: i32 = 2;
 const STATUS_UNAVAILABLE: i32 = 3;
+
+const SAMPLES_PER_MS: usize = (STT_SAMPLE_RATE_HZ / 1_000) as usize;
+const ERROR_BUFFER_LEN: usize = 512;
+/// Safe bound on glossary terms passed to `AnalysisContext.contextualStrings[.general]`.
+const MAX_CONTEXT_TERMS: usize = 100;
+/// Safe bound on each term; Apple Speech gets a clean, finite context list.
+const MAX_CONTEXT_TERM_CHARS: usize = 120;
+
+type SpeechResultCallback = extern "C" fn(
+    context: *mut c_void,
+    text: *const c_char,
+    start_seconds: f64,
+    duration_seconds: f64,
+    is_final: i32,
+);
 
 unsafe extern "C" {
     fn ai_notetaker_speech_analyzer_status(
@@ -23,6 +53,38 @@ unsafe extern "C" {
         installed_count_out: *mut u32,
         locale_installed_out: *mut bool,
     ) -> i32;
+
+    fn ai_notetaker_speech_analyzer_install_asset(
+        language: *const c_char,
+        error_buffer: *mut c_char,
+        error_buffer_len: i32,
+    ) -> i32;
+
+    fn ai_notetaker_speech_analyzer_stream_start(
+        language: *const c_char,
+        terms: *const *const c_char,
+        term_count: i32,
+        context: *mut c_void,
+        on_result: Option<SpeechResultCallback>,
+        error_buffer: *mut c_char,
+        error_buffer_len: i32,
+    ) -> *mut c_void;
+
+    fn ai_notetaker_speech_analyzer_stream_push(
+        handle: *mut c_void,
+        samples: *const i16,
+        sample_count: i32,
+        error_buffer: *mut c_char,
+        error_buffer_len: i32,
+    ) -> i32;
+
+    fn ai_notetaker_speech_analyzer_stream_finish(
+        handle: *mut c_void,
+        error_buffer: *mut c_char,
+        error_buffer_len: i32,
+    ) -> i32;
+
+    fn ai_notetaker_speech_analyzer_stream_cancel(handle: *mut c_void);
 }
 
 /// Checks whether Apple Speech can transcribe for `language` on this Mac.
@@ -72,40 +134,1028 @@ pub fn status(language: Option<&str>) -> AppleSpeechStatus {
     }
 }
 
-/// Downloads the Apple Speech model for `language`. Not implemented yet.
-pub async fn install_asset(language: Option<&str>) -> AppResult<AppleSpeechStatus> {
-    let _ = language;
-    Err(AppError::NotImplemented(
-        "Downloading the Apple Speech model is not implemented yet.".to_owned(),
-    ))
+fn error_message(buffer: &[c_char], fallback: &str) -> String {
+    if buffer.first().copied().unwrap_or(0) == 0 {
+        return fallback.to_owned();
+    }
+    // SAFETY: Swift always NUL-terminates the text inside `buffer`.
+    let raw = unsafe { CStr::from_ptr(buffer.as_ptr()) };
+    let text = raw.to_string_lossy().trim().to_owned();
+    if text.is_empty() {
+        fallback.to_owned()
+    } else {
+        text
+    }
 }
 
-/// Apple Speech through `SpeechAnalyzer`. Not implemented yet.
+fn ensure_apple_speech_ready(language: Option<&str>) -> AppResult<()> {
+    let status = status(language);
+    match status.availability {
+        AppleSpeechAvailability::Ready => Ok(()),
+        AppleSpeechAvailability::AssetRequired => Err(AppError::ModelMissing(status.message)),
+        AppleSpeechAvailability::RequiresMacos26 | AppleSpeechAvailability::Unavailable => {
+            Err(AppError::LocalModel(status.message))
+        }
+    }
+}
+
+/// Downloads the Apple Speech model for `language`. Only called explicitly from Settings.
+pub async fn install_asset(language: Option<&str>) -> AppResult<AppleSpeechStatus> {
+    if language.is_some_and(|code| code.contains('\0')) {
+        return Err(AppError::InvalidInput(
+            "That transcription language is not supported.".into(),
+        ));
+    }
+    let language_owned = language.map(str::to_owned);
+    let installed = tokio::task::spawn_blocking(move || -> AppResult<()> {
+        let c_language = language_owned
+            .as_deref()
+            .and_then(|code| CString::new(code).ok());
+        let language_ptr = c_language
+            .as_ref()
+            .map_or(std::ptr::null(), |code| code.as_ptr());
+        let mut error_buffer = [0 as c_char; ERROR_BUFFER_LEN];
+        // SAFETY: The language pointer is null or a valid C string, and the error buffer is
+        // writable for its full length during the call.
+        let code = unsafe {
+            ai_notetaker_speech_analyzer_install_asset(
+                language_ptr,
+                error_buffer.as_mut_ptr(),
+                error_buffer.len() as i32,
+            )
+        };
+        if code == STATUS_READY {
+            Ok(())
+        } else {
+            let fallback = if code == STATUS_REQUIRES_MACOS_26 {
+                "Apple Speech requires macOS 26 or later."
+            } else {
+                "Could not install the Apple Speech model."
+            };
+            Err(AppError::LocalModel(error_message(&error_buffer, fallback)))
+        }
+    })
+    .await
+    .map_err(|error| {
+        AppError::LocalModel(format!("Apple Speech installation task stopped: {error}"))
+    })?;
+    installed?;
+    Ok(status(language))
+}
+
+/// Keeps the glossary useful and bounded before handing terms to Apple's `AnalysisContext`.
+fn prepare_context_terms(terms: &[String]) -> Vec<String> {
+    let mut selected = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in terms {
+        let term = raw.trim();
+        if term.is_empty() || term.chars().any(char::is_control) {
+            continue;
+        }
+        if term.chars().count() > MAX_CONTEXT_TERM_CHARS {
+            continue;
+        }
+        if !seen.insert(term.to_lowercase()) {
+            continue;
+        }
+        selected.push(term.to_owned());
+        if selected.len() >= MAX_CONTEXT_TERMS {
+            break;
+        }
+    }
+    selected
+}
+
+struct RawSpeechResult {
+    text: String,
+    start_seconds: f64,
+    duration_seconds: f64,
+    is_final: bool,
+}
+
+struct SpeechCallbackContext {
+    sender: mpsc::Sender<RawSpeechResult>,
+    overflow: Mutex<VecDeque<RawSpeechResult>>,
+}
+
+impl SpeechCallbackContext {
+    fn new(sender: mpsc::Sender<RawSpeechResult>) -> Self {
+        Self {
+            sender,
+            overflow: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn deliver(&self, result: RawSpeechResult) {
+        if let Ok(mut queue) = self.overflow.lock()
+            && !queue.is_empty()
+        {
+            if result.is_final {
+                queue.push_back(result);
+            }
+            return;
+        }
+        match self.sender.try_send(result) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(result)) => {
+                if result.is_final
+                    && let Ok(mut queue) = self.overflow.lock()
+                {
+                    queue.push_back(result);
+                }
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
+        }
+    }
+
+    fn take_overflow(&self) -> Vec<RawSpeechResult> {
+        self.overflow
+            .lock()
+            .map(|mut queue| queue.drain(..).collect())
+            .unwrap_or_default()
+    }
+}
+
+extern "C" fn collect_speech_result(
+    context: *mut c_void,
+    text: *const c_char,
+    start_seconds: f64,
+    duration_seconds: f64,
+    is_final: i32,
+) {
+    if context.is_null() || text.is_null() {
+        return;
+    }
+    // SAFETY: Swift calls this only while the session handle is alive, and `cancel`
+    // synchronizes with in-flight callbacks before the owning `Arc` is dropped.
+    let context = unsafe { &*(context as *const SpeechCallbackContext) };
+    // SAFETY: Swift passes a valid NUL-terminated UTF-8 string for the duration of the call.
+    let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    context.deliver(RawSpeechResult {
+        text: text.to_owned(),
+        start_seconds,
+        duration_seconds,
+        is_final: is_final != 0,
+    });
+}
+
+struct SwiftSpeechSession {
+    handle: *mut c_void,
+    context: Arc<SpeechCallbackContext>,
+}
+
+// SAFETY: The Swift session locks its shared state; Rust calls push/finish serially from the
+// owning task and `Drop` cancels the handle before the callback context can go away.
+unsafe impl Send for SwiftSpeechSession {}
+
+impl SwiftSpeechSession {
+    fn start(
+        language: Option<&str>,
+        terms: &[String],
+        context: Arc<SpeechCallbackContext>,
+    ) -> AppResult<Self> {
+        let c_language = language.map(CString::new).transpose().map_err(|_| {
+            AppError::InvalidInput("That transcription language is not supported.".into())
+        })?;
+        let c_terms: Vec<CString> = terms
+            .iter()
+            .filter_map(|term| CString::new(term.as_str()).ok())
+            .collect();
+        let term_ptrs: Vec<*const c_char> = c_terms.iter().map(|term| term.as_ptr()).collect();
+        let mut error_buffer = [0 as c_char; ERROR_BUFFER_LEN];
+        let context_ptr = Arc::as_ptr(&context) as *mut c_void;
+        // SAFETY: Every pointer is valid for the duration of the call, the callback context
+        // outlives the handle through `self.context`, and the returned handle is owned here.
+        let handle = unsafe {
+            ai_notetaker_speech_analyzer_stream_start(
+                c_language
+                    .as_ref()
+                    .map_or(std::ptr::null(), |code| code.as_ptr()),
+                if term_ptrs.is_empty() {
+                    std::ptr::null()
+                } else {
+                    term_ptrs.as_ptr()
+                },
+                i32::try_from(term_ptrs.len()).unwrap_or(i32::MAX),
+                context_ptr,
+                Some(collect_speech_result),
+                error_buffer.as_mut_ptr(),
+                error_buffer.len() as i32,
+            )
+        };
+        if handle.is_null() {
+            let message = error_message(&error_buffer, "Could not start Apple Speech on this Mac.");
+            return Err(AppError::LocalModel(message));
+        }
+        Ok(Self { handle, context })
+    }
+
+    fn push(&mut self, samples: &[i16]) -> AppResult<()> {
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let count = i32::try_from(samples.len()).map_err(|_| {
+            AppError::LocalModel("The audio chunk is too large for Apple Speech.".into())
+        })?;
+        let mut error_buffer = [0 as c_char; ERROR_BUFFER_LEN];
+        // SAFETY: `handle` is owned and live until `Drop`, and `samples` is valid for the call.
+        let status = unsafe {
+            ai_notetaker_speech_analyzer_stream_push(
+                self.handle,
+                samples.as_ptr(),
+                count,
+                error_buffer.as_mut_ptr(),
+                error_buffer.len() as i32,
+            )
+        };
+        if status == STATUS_READY {
+            Ok(())
+        } else {
+            Err(AppError::LocalModel(error_message(
+                &error_buffer,
+                "Apple Speech could not process audio.",
+            )))
+        }
+    }
+
+    fn finish(self) -> AppResult<()> {
+        let mut error_buffer = [0 as c_char; ERROR_BUFFER_LEN];
+        // SAFETY: `handle` is owned and live until this function returns; `Drop` cancels it.
+        let status = unsafe {
+            ai_notetaker_speech_analyzer_stream_finish(
+                self.handle,
+                error_buffer.as_mut_ptr(),
+                error_buffer.len() as i32,
+            )
+        };
+        if status == STATUS_READY {
+            Ok(())
+        } else {
+            Err(AppError::LocalModel(error_message(
+                &error_buffer,
+                "Apple Speech could not finish transcription.",
+            )))
+        }
+    }
+}
+
+impl Drop for SwiftSpeechSession {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: The handle came from `stream_start` and is cancelled exactly once here.
+            // `self.context` is still alive during `Drop`, and Swift's cancel synchronizes
+            // with in-flight callbacks before returning.
+            unsafe {
+                ai_notetaker_speech_analyzer_stream_cancel(self.handle);
+            }
+            self.handle = std::ptr::null_mut();
+        }
+        let _ = &self.context;
+    }
+}
+
+fn speaker_label(track: Track) -> &'static str {
+    match track {
+        Track::Me => "Me",
+        Track::Others => "Others",
+    }
+}
+
+fn segment_from_result(
+    result: RawSpeechResult,
+    clock: &StreamClock,
+    track: Track,
+) -> Option<SegmentDraft> {
+    let text = result.text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let start_seconds = if result.start_seconds.is_finite() && result.start_seconds > 0.0 {
+        result.start_seconds
+    } else {
+        0.0
+    };
+    let duration_seconds = if result.duration_seconds.is_finite() && result.duration_seconds > 0.0 {
+        result.duration_seconds
+    } else {
+        0.0
+    };
+    let start_ms = clock.map_start_sec(start_seconds);
+    let end_ms = clock
+        .map_end_sec(start_seconds + duration_seconds)
+        .max(start_ms);
+    Some(SegmentDraft {
+        track,
+        speaker_label: speaker_label(track).to_owned(),
+        start_ms,
+        end_ms,
+        text: text.to_owned(),
+        is_final: result.is_final,
+    })
+}
+
+async fn deliver_speech_result(
+    raw: RawSpeechResult,
+    clock: &StreamClock,
+    track: Track,
+    events: &mpsc::Sender<SttEvent>,
+) -> bool {
+    let Some(segment) = segment_from_result(raw, clock, track) else {
+        return true;
+    };
+    events.send(SttEvent::Segment(segment)).await.is_ok()
+}
+
+async fn emit_status(
+    events: &mpsc::Sender<SttEvent>,
+    track: Track,
+    connection: SttConnection,
+    message: Option<String>,
+) -> bool {
+    events
+        .send(SttEvent::Status(SttStatusEvent {
+            track,
+            connection,
+            message,
+        }))
+        .await
+        .is_ok()
+}
+
+/// Apple Speech through `SpeechAnalyzer`. Holds no network client.
 #[derive(Debug, Default)]
 pub struct AppleSpeechProvider;
 
 impl SttProvider for AppleSpeechProvider {
     fn stream<'a>(
         &'a self,
-        _request: SttStreamRequest,
-        _frames: mpsc::Receiver<AudioFrame>,
-        _events: mpsc::Sender<SttEvent>,
+        request: SttStreamRequest,
+        frames: mpsc::Receiver<AudioFrame>,
+        events: mpsc::Sender<SttEvent>,
     ) -> BoxFuture<'a, AppResult<()>> {
-        Box::pin(async {
-            Err(AppError::NotImplemented(
-                "Apple Speech transcription is not implemented yet.".to_owned(),
-            ))
-        })
+        Box::pin(run_stream(request, frames, events))
     }
 
     fn transcribe_file<'a>(
         &'a self,
-        _request: SttBatchRequest,
+        request: SttBatchRequest,
     ) -> BoxFuture<'a, AppResult<Vec<SegmentDraft>>> {
-        Box::pin(async {
-            Err(AppError::NotImplemented(
-                "Apple Speech transcription is not implemented yet.".to_owned(),
-            ))
-        })
+        Box::pin(transcribe_file(request))
+    }
+}
+
+async fn run_stream(
+    request: SttStreamRequest,
+    mut frames: mpsc::Receiver<AudioFrame>,
+    events: mpsc::Sender<SttEvent>,
+) -> AppResult<()> {
+    ensure_apple_speech_ready(request.hints.language.as_deref())?;
+
+    let track = request.track;
+    if !emit_status(&events, track, SttConnection::Connecting, None).await {
+        return Ok(());
+    }
+
+    let terms = prepare_context_terms(&request.hints.terms);
+    let (bridge_tx, mut bridge_rx) = mpsc::channel::<RawSpeechResult>(STT_EVENT_CHANNEL_CAPACITY);
+    let context = Arc::new(SpeechCallbackContext::new(bridge_tx));
+    let mut session = SwiftSpeechSession::start(
+        request.hints.language.as_deref(),
+        &terms,
+        Arc::clone(&context),
+    )?;
+
+    if !emit_status(&events, track, SttConnection::Live, None).await {
+        return Ok(());
+    }
+
+    let mut clock = StreamClock::default();
+    let mut bridge_open = true;
+
+    loop {
+        while let Ok(raw) = bridge_rx.try_recv() {
+            if !deliver_speech_result(raw, &clock, track, &events).await {
+                return Ok(());
+            }
+        }
+        for raw in context.take_overflow() {
+            if !deliver_speech_result(raw, &clock, track, &events).await {
+                return Ok(());
+            }
+        }
+
+        tokio::select! {
+            maybe_frame = frames.recv() => {
+                match maybe_frame {
+                    Some(frame) => {
+                        if frame.samples.is_empty() {
+                            continue;
+                        }
+                        clock.record_frame(frame.start_ms, frame.samples.len());
+                        session.push(&frame.samples)?;
+                    }
+                    None => break,
+                }
+            }
+            maybe_result = bridge_rx.recv(), if bridge_open => {
+                match maybe_result {
+                    Some(raw) => {
+                        if !deliver_speech_result(raw, &clock, track, &events).await {
+                            return Ok(());
+                        }
+                    }
+                    None => {
+                        bridge_open = false;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut finish_task = tokio::task::spawn_blocking(move || session.finish());
+    let finish_result = loop {
+        while let Ok(raw) = bridge_rx.try_recv() {
+            if !deliver_speech_result(raw, &clock, track, &events).await {
+                return Ok(());
+            }
+        }
+        for raw in context.take_overflow() {
+            if !deliver_speech_result(raw, &clock, track, &events).await {
+                return Ok(());
+            }
+        }
+        tokio::select! {
+            maybe_result = bridge_rx.recv(), if bridge_open => {
+                match maybe_result {
+                    Some(raw) => {
+                        if !deliver_speech_result(raw, &clock, track, &events).await {
+                            return Ok(());
+                        }
+                    }
+                    None => {
+                        bridge_open = false;
+                    }
+                }
+            }
+            joined = &mut finish_task => break joined,
+        }
+    };
+
+    while let Ok(raw) = bridge_rx.try_recv() {
+        if !deliver_speech_result(raw, &clock, track, &events).await {
+            return Ok(());
+        }
+    }
+    for raw in context.take_overflow() {
+        if !deliver_speech_result(raw, &clock, track, &events).await {
+            return Ok(());
+        }
+    }
+
+    match finish_result {
+        Ok(result) => result?,
+        Err(error) => {
+            return Err(AppError::LocalModel(format!(
+                "Apple Speech finish task stopped: {error}"
+            )));
+        }
+    }
+
+    let _ = emit_status(&events, track, SttConnection::Closed, None).await;
+    Ok(())
+}
+
+async fn transcribe_file(request: SttBatchRequest) -> AppResult<Vec<SegmentDraft>> {
+    ensure_apple_speech_ready(request.hints.language.as_deref())?;
+    if !request.audio_path.exists() {
+        return Err(AppError::NotFound(
+            "The audio file to transcribe could not be found.".into(),
+        ));
+    }
+
+    match request.layout {
+        AudioLayout::Mixed => {
+            let mut reader = RecordingReader::open(&request.audio_path)?;
+            let duration_ms = reader.duration_ms();
+            let samples = reader.read(0, duration_ms, Channel::Mix)?;
+            let pcm = to_pcm(&samples);
+            transcribe_pcm(Track::Others, request.hints, pcm).await
+        }
+        AudioLayout::MeOthers => {
+            let mut me_reader = RecordingReader::open(&request.audio_path)?;
+            let duration_ms = me_reader.duration_ms();
+            let mut others_reader = RecordingReader::open(&request.audio_path)?;
+            let others_samples = others_reader.read(0, duration_ms, Channel::Others)?;
+
+            let me_samples = if request.echo_suppression {
+                let mut me = RecordingReader::open(&request.audio_path)?;
+                let mut others = RecordingReader::open(&request.audio_path)?;
+                let mut gated = GatedRecording::new(|from: usize, count: usize| {
+                    let start_ms = samples_to_ms(from);
+                    let len_ms = samples_to_ms(count);
+                    Ok((
+                        to_pcm(&me.read(start_ms, len_ms, Channel::Me)?),
+                        to_pcm(&others.read(start_ms, len_ms, Channel::Others)?),
+                    ))
+                });
+                let gated_i16 = gated.samples(0, ms_to_samples(duration_ms))?;
+                gated_i16
+                    .into_iter()
+                    .map(|sample| f32::from(sample) / 32_768.0)
+                    .collect::<Vec<f32>>()
+            } else {
+                me_reader.read(0, duration_ms, Channel::Me)?
+            };
+
+            let me_segments =
+                transcribe_pcm(Track::Me, request.hints.clone(), to_pcm(&me_samples)).await?;
+            let others_segments =
+                transcribe_pcm(Track::Others, request.hints, to_pcm(&others_samples)).await?;
+
+            let mut segments = me_segments;
+            segments.extend(others_segments);
+            // Stable: at the same moment, the user's words come first.
+            segments.sort_by_key(|segment| segment.start_ms);
+            Ok(segments)
+        }
+    }
+}
+
+/// Feeds decoded 16 kHz mono PCM through the live streaming path and returns only final segments.
+async fn transcribe_pcm(
+    track: Track,
+    hints: SttHints,
+    samples: Vec<i16>,
+) -> AppResult<Vec<SegmentDraft>> {
+    if samples.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let (frames_tx, frames_rx) = mpsc::channel::<AudioFrame>(FRAME_CHANNEL_CAPACITY);
+    let (events_tx, mut events_rx) = mpsc::channel::<SttEvent>(STT_EVENT_CHANNEL_CAPACITY);
+    let provider = AppleSpeechProvider;
+    let stream = provider.stream(
+        SttStreamRequest {
+            api_key: None,
+            model: String::new(),
+            track,
+            diarize: false,
+            hints,
+        },
+        frames_rx,
+        events_tx,
+    );
+
+    let chunk_samples = (STT_SAMPLE_RATE_HZ as usize) / 10;
+    let chunk_ms = (chunk_samples as i64 * 1_000) / i64::from(STT_SAMPLE_RATE_HZ);
+    let producer = tokio::spawn(async move {
+        for (index, chunk) in samples.chunks(chunk_samples).enumerate() {
+            let start_ms = i64::try_from(index)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(chunk_ms);
+            if frames_tx
+                .send(AudioFrame {
+                    start_ms,
+                    samples: chunk.to_vec(),
+                })
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let collector = tokio::spawn(async move {
+        let mut segments = Vec::new();
+        while let Some(event) = events_rx.recv().await {
+            if let SttEvent::Segment(segment) = event
+                && segment.is_final
+            {
+                segments.push(segment);
+            }
+        }
+        segments
+    });
+
+    let stream_result = stream.await;
+    let _ = producer.await;
+    let mut segments = collector.await.map_err(|error| {
+        AppError::LocalModel(format!("Apple Speech result task stopped: {error}"))
+    })?;
+    stream_result?;
+    segments.sort_by_key(|segment| segment.start_ms);
+    Ok(segments)
+}
+
+fn ms_to_samples(ms: i64) -> usize {
+    if ms <= 0 {
+        return 0;
+    }
+    usize::try_from(ms.saturating_mul(SAMPLES_PER_MS as i64)).unwrap_or(usize::MAX)
+}
+
+fn samples_to_ms(samples: usize) -> i64 {
+    i64::try_from(samples / SAMPLES_PER_MS).unwrap_or(i64::MAX)
+}
+
+fn to_pcm(samples: &[f32]) -> Vec<i16> {
+    samples
+        .iter()
+        .map(|&sample| (sample * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, process::Command, time::Duration};
+
+    use super::*;
+
+    fn host_major_version() -> Option<u32> {
+        let output = Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let version = String::from_utf8(output.stdout).ok()?;
+        version
+            .trim()
+            .split('.')
+            .next()
+            .and_then(|major| major.parse::<u32>().ok())
+    }
+
+    fn write_test_wav(path: &Path, sample_rate: u32, channels: u16, samples: &[i16]) {
+        let bytes_per_sample = 2_u32;
+        let data_len = u32::try_from(samples.len() * 2).unwrap();
+        let byte_rate = sample_rate * u32::from(channels) * bytes_per_sample;
+        let block_align = channels * bytes_per_sample as u16;
+        let mut out = Vec::with_capacity(44 + samples.len() * 2);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16_u32.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&16_u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        for sample in samples {
+            out.extend_from_slice(&sample.to_le_bytes());
+        }
+        std::fs::write(path, out).unwrap();
+    }
+
+    fn tone_samples(seconds: f64, frequency: f64, amplitude: f64) -> Vec<i16> {
+        let rate = f64::from(STT_SAMPLE_RATE_HZ);
+        let count = (rate * seconds) as usize;
+        (0..count)
+            .map(|index| {
+                let phase = 2.0 * std::f64::consts::PI * frequency * index as f64 / rate;
+                (amplitude * phase.sin() * 32_767.0) as i16
+            })
+            .collect()
+    }
+
+    #[test]
+    fn status_reports_honest_availability() {
+        let english = status(Some("en"));
+        let current = status(None);
+        for report in [&english, &current] {
+            assert!(!report.message.is_empty());
+            match report.availability {
+                AppleSpeechAvailability::Ready => {
+                    assert!(report.locale_installed || report.installed_locales > 0);
+                }
+                AppleSpeechAvailability::AssetRequired => {}
+                AppleSpeechAvailability::RequiresMacos26 => {
+                    assert_eq!(report.installed_locales, 0);
+                }
+                AppleSpeechAvailability::Unavailable => {}
+            }
+        }
+        if host_major_version().is_some_and(|major| major >= 26) {
+            assert!(matches!(
+                english.availability,
+                AppleSpeechAvailability::Ready | AppleSpeechAvailability::AssetRequired
+            ));
+            assert!(matches!(
+                current.availability,
+                AppleSpeechAvailability::Ready | AppleSpeechAvailability::AssetRequired
+            ));
+            assert!(english.installed_locales > 0);
+            assert!(current.installed_locales > 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn installing_an_already_present_asset_reports_ready() {
+        if status(Some("en")).availability != AppleSpeechAvailability::Ready {
+            return;
+        }
+        let updated = tokio::time::timeout(Duration::from_secs(10), install_asset(Some("en")))
+            .await
+            .expect("install_asset timed out")
+            .unwrap();
+        assert_eq!(updated.availability, AppleSpeechAvailability::Ready);
+        assert!(updated.locale_installed || updated.installed_locales > 0);
+    }
+
+    #[test]
+    fn context_terms_are_trimmed_deduplicated_and_bounded() {
+        let raw = vec![
+            "  Acme  ".to_owned(),
+            String::new(),
+            "   ".to_owned(),
+            "acme".to_owned(),
+            "bad\0term".to_owned(),
+            "line\nbreak".to_owned(),
+            "Zed".to_owned(),
+        ];
+        assert_eq!(
+            prepare_context_terms(&raw),
+            vec!["Acme".to_owned(), "Zed".to_owned()]
+        );
+
+        let too_long = "a".repeat(MAX_CONTEXT_TERM_CHARS + 1);
+        let mut input = vec![too_long];
+        input.extend((0..MAX_CONTEXT_TERMS + 20).map(|index| format!("term-{index}")));
+        let prepared = prepare_context_terms(&input);
+        assert_eq!(prepared.len(), MAX_CONTEXT_TERMS);
+        assert_eq!(prepared[0], "term-0");
+        assert!(
+            prepared
+                .iter()
+                .all(|term| term.chars().count() <= MAX_CONTEXT_TERM_CHARS)
+        );
+
+        let exact = "b".repeat(MAX_CONTEXT_TERM_CHARS);
+        assert_eq!(
+            prepare_context_terms(std::slice::from_ref(&exact)),
+            vec![exact]
+        );
+    }
+
+    #[test]
+    fn maps_stream_timestamps_through_clock_across_silence_gaps() {
+        let mut clock = StreamClock::default();
+        clock.record_frame(0, 16_000);
+        clock.record_frame(6_000, 16_000);
+
+        let first = segment_from_result(
+            RawSpeechResult {
+                text: "  Hello  ".into(),
+                start_seconds: 0.25,
+                duration_seconds: 0.5,
+                is_final: false,
+            },
+            &clock,
+            Track::Me,
+        )
+        .unwrap();
+        assert_eq!((first.start_ms, first.end_ms), (250, 750));
+        assert_eq!(first.speaker_label, "Me");
+        assert_eq!(first.track, Track::Me);
+        assert_eq!(first.text, "Hello");
+        assert!(!first.is_final);
+
+        let second = segment_from_result(
+            RawSpeechResult {
+                text: "There".into(),
+                start_seconds: 1.2,
+                duration_seconds: 0.3,
+                is_final: true,
+            },
+            &clock,
+            Track::Others,
+        )
+        .unwrap();
+        assert_eq!((second.start_ms, second.end_ms), (6_200, 6_500));
+        assert_eq!(second.speaker_label, "Others");
+        assert_eq!(second.track, Track::Others);
+        assert!(second.is_final);
+
+        assert!(
+            segment_from_result(
+                RawSpeechResult {
+                    text: "   ".into(),
+                    start_seconds: 0.5,
+                    duration_seconds: 0.1,
+                    is_final: true,
+                },
+                &clock,
+                Track::Me,
+            )
+            .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_with_immediately_closed_empty_frames_finishes_cleanly() {
+        let availability = status(Some("en")).availability;
+        let (frames, frames_rx) = mpsc::channel(1);
+        drop(frames);
+        let (events_tx, mut events_rx) = mpsc::channel(32);
+        let result = tokio::time::timeout(
+            Duration::from_secs(30),
+            AppleSpeechProvider.stream(
+                SttStreamRequest {
+                    api_key: None,
+                    model: String::new(),
+                    track: Track::Me,
+                    diarize: false,
+                    hints: SttHints {
+                        language: Some("en".into()),
+                        terms: vec!["Acme".into(), "Zed".into()],
+                    },
+                },
+                frames_rx,
+                events_tx,
+            ),
+        )
+        .await
+        .expect("stream timed out");
+
+        let mut connections = Vec::new();
+        let mut segments = Vec::new();
+        while let Some(event) = events_rx.recv().await {
+            match event {
+                SttEvent::Status(status) => connections.push(status.connection),
+                SttEvent::Segment(segment) => segments.push(segment),
+            }
+        }
+
+        match availability {
+            AppleSpeechAvailability::Ready => {
+                result.expect("empty stream should complete");
+                assert_eq!(
+                    connections,
+                    vec![
+                        SttConnection::Connecting,
+                        SttConnection::Live,
+                        SttConnection::Closed
+                    ]
+                );
+                assert!(segments.is_empty());
+            }
+            AppleSpeechAvailability::AssetRequired => {
+                assert!(matches!(result, Err(AppError::ModelMissing(_))));
+            }
+            AppleSpeechAvailability::RequiresMacos26 | AppleSpeechAvailability::Unavailable => {
+                assert!(matches!(result, Err(AppError::LocalModel(_))));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn transcribe_file_handles_tiny_synthetic_audio() {
+        let availability = status(Some("en")).availability;
+        let dir = tempfile::tempdir().unwrap();
+        let provider = AppleSpeechProvider;
+        let hints = || SttHints {
+            language: Some("en".into()),
+            terms: vec!["Acme".into(), "  Acme  ".into(), String::new()],
+        };
+
+        let mono_path = dir.path().join("tone.wav");
+        write_test_wav(
+            &mono_path,
+            STT_SAMPLE_RATE_HZ,
+            1,
+            &tone_samples(0.5, 440.0, 0.2),
+        );
+        let mixed = tokio::time::timeout(
+            Duration::from_secs(45),
+            provider.transcribe_file(SttBatchRequest {
+                api_key: None,
+                model: String::new(),
+                audio_path: mono_path,
+                hints: hints(),
+                layout: AudioLayout::Mixed,
+                echo_suppression: false,
+            }),
+        )
+        .await
+        .expect("mixed transcribe_file timed out");
+
+        match availability {
+            AppleSpeechAvailability::Ready => {
+                let segments = mixed.expect("mixed WAV should transcribe cleanly");
+                assert!(segments.iter().all(|segment| {
+                    segment.is_final
+                        && segment.track == Track::Others
+                        && segment.speaker_label == "Others"
+                }));
+                assert!(
+                    segments
+                        .windows(2)
+                        .all(|window| window[0].start_ms <= window[1].start_ms)
+                );
+            }
+            AppleSpeechAvailability::AssetRequired => {
+                assert!(matches!(mixed, Err(AppError::ModelMissing(_))));
+                return;
+            }
+            AppleSpeechAvailability::RequiresMacos26 | AppleSpeechAvailability::Unavailable => {
+                assert!(matches!(mixed, Err(AppError::LocalModel(_))));
+                return;
+            }
+        }
+
+        let left = tone_samples(0.5, 440.0, 0.2);
+        let right = tone_samples(0.5, 880.0, 0.15);
+        let mut stereo = Vec::with_capacity(left.len() * 2);
+        for (me, others) in left.iter().zip(&right) {
+            stereo.push(*me);
+            stereo.push(*others);
+        }
+        let stereo_path = dir.path().join("stereo.wav");
+        write_test_wav(&stereo_path, STT_SAMPLE_RATE_HZ, 2, &stereo);
+        let stereo_result = tokio::time::timeout(
+            Duration::from_secs(60),
+            provider.transcribe_file(SttBatchRequest {
+                api_key: None,
+                model: String::new(),
+                audio_path: stereo_path,
+                hints: hints(),
+                layout: AudioLayout::MeOthers,
+                echo_suppression: true,
+            }),
+        )
+        .await
+        .expect("stereo transcribe_file timed out")
+        .expect("stereo WAV should transcribe cleanly");
+        assert!(stereo_result.iter().all(|segment| {
+            segment.is_final
+                && match segment.track {
+                    Track::Me => segment.speaker_label == "Me",
+                    Track::Others => segment.speaker_label == "Others",
+                }
+        }));
+        assert!(
+            stereo_result
+                .windows(2)
+                .all(|window| window[0].start_ms <= window[1].start_ms)
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires macOS 26 and NOTETAKER_TEST_APPLE_SPEECH_WAV"]
+    async fn live_apple_speech_transcribes_synthetic_speech_wav() {
+        let status = status(Some("en"));
+        assert_eq!(
+            status.availability,
+            AppleSpeechAvailability::Ready,
+            "Apple Speech English model must already be installed: {}",
+            status.message
+        );
+        let Some(path) =
+            std::env::var_os("NOTETAKER_TEST_APPLE_SPEECH_WAV").map(std::path::PathBuf::from)
+        else {
+            panic!("set NOTETAKER_TEST_APPLE_SPEECH_WAV to a 16 kHz mono WAV file");
+        };
+        let provider = AppleSpeechProvider;
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            provider.transcribe_file(SttBatchRequest {
+                api_key: None,
+                model: String::new(),
+                audio_path: path,
+                hints: SttHints {
+                    language: Some("en".into()),
+                    terms: vec!["Thursday".into()],
+                },
+                layout: AudioLayout::Mixed,
+                echo_suppression: false,
+            }),
+        )
+        .await;
+        let segments = match result {
+            Ok(Ok(segments)) => segments,
+            Ok(Err(error)) => panic!("live Apple Speech transcription failed: {error}"),
+            Err(_) => panic!("live Apple Speech transcription timed out"),
+        };
+        let transcript = segments
+            .iter()
+            .map(|segment| segment.text.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        eprintln!("live Apple Speech transcript: {transcript}");
+        assert!(
+            !transcript.trim().is_empty(),
+            "expected a non-empty transcript"
+        );
     }
 }
