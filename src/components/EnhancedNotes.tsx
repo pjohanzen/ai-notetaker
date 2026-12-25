@@ -34,7 +34,17 @@ const BLOCK_TAGS = new Set([
   "HR",
 ]);
 
-function extractPlainText(node: Node): string {
+interface PlainTextSegment {
+  text: string;
+  preserveWhitespace: boolean;
+}
+
+interface PlainTextLine {
+  text: string;
+  preserveWhitespace: boolean;
+}
+
+function extractPreText(node: Node): string {
   let out = "";
   for (const child of node.childNodes) {
     if (child.nodeType === Node.TEXT_NODE) {
@@ -43,22 +53,95 @@ function extractPlainText(node: Node): string {
       const el = child as Element;
       if (el.tagName === "BR") {
         out += "\n";
-        continue;
+      } else {
+        out += extractPreText(el);
       }
-      const isBlock = BLOCK_TAGS.has(el.tagName);
-      if (isBlock) out += "\n";
-      out += extractPlainText(el);
-      if (isBlock) out += "\n";
     }
   }
   return out;
 }
 
+function collectPlainTextSegments(node: Node, out: PlainTextSegment[]): void {
+  for (const child of node.childNodes) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      out.push({ text: child.textContent ?? "", preserveWhitespace: false });
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      const el = child as Element;
+      if (el.tagName === "BR") {
+        out.push({ text: "\n", preserveWhitespace: false });
+        continue;
+      }
+      if (el.tagName === "PRE") {
+        // Preformatted blocks keep their exact spacing, tabs, and line breaks.
+        out.push({ text: "\n", preserveWhitespace: false });
+        out.push({ text: extractPreText(el), preserveWhitespace: true });
+        out.push({ text: "\n", preserveWhitespace: false });
+        continue;
+      }
+      const isBlock = BLOCK_TAGS.has(el.tagName);
+      if (isBlock) out.push({ text: "\n", preserveWhitespace: false });
+      collectPlainTextSegments(el, out);
+      if (isBlock) out.push({ text: "\n", preserveWhitespace: false });
+    }
+  }
+}
+
+function segmentsToLines(segments: readonly PlainTextSegment[]): PlainTextLine[] {
+  const lines: PlainTextLine[] = [];
+  let current = "";
+  let currentPreserve = false;
+  for (const segment of segments) {
+    for (const ch of segment.text) {
+      if (ch === "\n") {
+        lines.push({
+          text: current,
+          preserveWhitespace: currentPreserve || segment.preserveWhitespace,
+        });
+        current = "";
+        currentPreserve = false;
+      } else {
+        current += ch;
+        if (segment.preserveWhitespace) currentPreserve = true;
+      }
+    }
+  }
+  lines.push({ text: current, preserveWhitespace: currentPreserve });
+  return lines;
+}
+
 function fragmentToPlainText(root: Node): string {
-  const lines = extractPlainText(root)
-    .split("\n")
-    .map((line) => line.replace(/[ \t]+/g, " ").trim());
-  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const segments: PlainTextSegment[] = [];
+  collectPlainTextSegments(root, segments);
+
+  const normalized = segmentsToLines(segments).map((line) =>
+    line.preserveWhitespace
+      ? line
+      : { ...line, text: line.text.replace(/[ \t]+/g, " ").trim() },
+  );
+
+  const collapsed: PlainTextLine[] = [];
+  let blankNonPreRun = 0;
+  for (const line of normalized) {
+    const isBlankNonPre = !line.preserveWhitespace && line.text === "";
+    if (isBlankNonPre) {
+      blankNonPreRun += 1;
+      if (blankNonPreRun > 1) continue;
+    } else {
+      blankNonPreRun = 0;
+    }
+    collapsed.push(line);
+  }
+
+  while (collapsed.length > 0 && !collapsed[0]!.preserveWhitespace && collapsed[0]!.text === "") {
+    collapsed.shift();
+  }
+  while (collapsed.length > 0) {
+    const last = collapsed[collapsed.length - 1]!;
+    if (last.preserveWhitespace || last.text !== "") break;
+    collapsed.pop();
+  }
+
+  return collapsed.map((line) => line.text).join("\n");
 }
 
 export function EnhancedNotes() {

@@ -27,6 +27,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 
 import { useAppStore } from "../stores/appStore";
 import { AppShell } from "./AppShell";
+import { BASE_SETTINGS, makeMeeting } from "./testSupport";
 
 describe("AppShell states", () => {
   beforeEach(() => {
@@ -248,5 +249,58 @@ describe("AppShell states", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.queryByText("Stale hit")).toBeNull();
     expect(screen.getAllByText("Latest hit").length).toBeGreaterThan(0);
+  });
+
+  it("moves selection and focus across note-view tabs with arrow, Home, and End keys", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_settings") return BASE_SETTINGS;
+      if (cmd === "secrets_status") {
+        return { deepgram: true, anthropic: true, openai_compatible: false, embeddings: false };
+      }
+      if (cmd === "get_permissions") return { microphone: "granted", system_audio: "granted" };
+      if (cmd === "list_meetings") return [];
+      if (cmd === "recording_state") return { meeting_id: null, elapsed_ms: 0 };
+      return undefined;
+    });
+    useAppStore.setState({
+      bootstrapped: true,
+      settings: BASE_SETTINGS,
+      activeMeeting: makeMeeting("m1"),
+      activeMeetingId: "m1",
+      activeTab: "notes",
+    });
+
+    render(<AppShell />);
+    const tablist = await screen.findByRole("tablist", { name: "Note views" });
+    const tab = (id: string) => document.getElementById(`tab-${id}`) as HTMLElement;
+    const tabIds = ["notes", "enhanced", "commitments", "recipes"] as const;
+    const expectActive = (id: (typeof tabIds)[number]) => {
+      for (const tabId of tabIds) {
+        expect(tab(tabId).getAttribute("aria-selected")).toBe(String(tabId === id));
+      }
+      expect(document.activeElement).toBe(tab(id));
+    };
+
+    tab("notes").focus();
+    expectActive("notes");
+
+    fireEvent.keyDown(tablist, { key: "ArrowRight" });
+    expectActive("enhanced");
+    fireEvent.keyDown(tablist, { key: "ArrowRight" });
+    expectActive("commitments");
+    fireEvent.keyDown(tablist, { key: "ArrowRight" });
+    expectActive("recipes");
+    fireEvent.keyDown(tablist, { key: "ArrowRight" });
+    expectActive("notes");
+
+    fireEvent.keyDown(tablist, { key: "ArrowLeft" });
+    expectActive("recipes");
+    fireEvent.keyDown(tablist, { key: "ArrowLeft" });
+    expectActive("commitments");
+
+    fireEvent.keyDown(tablist, { key: "End" });
+    expectActive("recipes");
+    fireEvent.keyDown(tablist, { key: "Home" });
+    expectActive("notes");
   });
 });
