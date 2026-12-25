@@ -55,11 +55,75 @@ npm run tauri dev            # run the app
 npm run typecheck            # TypeScript checks
 npm test                     # Vitest suite
 (cd src-tauri && cargo test) # Rust test suite
-npx tauri build --bundles app
+./scripts/release-macos.sh   # build .app + .dmg (see Packaging below)
 ```
 
-The release build is written to `src-tauri/target/release/bundle/macos/AI Notetaker.app`.
-No model weights are bundled; download local models from Settings when needed.
+The release builds are written to `src-tauri/target.nosync/release/bundle/`
+(`macos/AI Notetaker.app` and `dmg/*.dmg`). No model weights are bundled; download local
+models from Settings when needed.
+
+## Release packaging, local TCC-preserving signing and `/Applications` install
+
+Release builds produce `AI Notetaker.app` and a `.dmg` installer under
+`src-tauri/target.nosync/release/bundle/` (`macos/` and `dmg/`).
+
+```sh
+./scripts/release-macos.sh --dry-run   # pre-flight checks + readiness report, no build
+./scripts/release-macos.sh             # build .app + .dmg, report sizes and SHA-256 sums
+```
+
+`release-macos.sh` loads the workspace Rust toolchain (`scripts/env.sh`), runs pre-flight
+checks (Node, npm, Cargo, `swiftc`, `src-tauri/entitlements.plist`,
+`src-tauri/icons/icon.icns`, and iCloud-dataless files in `node_modules`), then runs
+`npx tauri build --bundles app,dmg`. Without credentials it leaves the local ad-hoc signed
+build (`signingIdentity: "-"`) in place. When the build finishes it prints `.app` and `.dmg`
+sizes in MiB plus `shasum -a 256` checksums for the `.dmg` and the main executable inside
+the `.app`.
+
+**TCC-preserving local signing.** macOS keys Microphone, System Audio, and Calendar
+permissions (TCC) to the app's code signature and location. Ad-hoc signatures change on every
+rebuild, so macOS treats each rebuild as a new app and asks again. Create a local
+code-signing certificate once in **Keychain Access** (Certificate Assistant → Create a
+Certificate…; name `AI Notetaker Local Dev`, Identity Type Self Signed Root, Certificate
+Type Code Signing, keychain `login`), then sign local builds with:
+
+```sh
+./scripts/sign-local.sh --check        # verify the identity exists (read-only)
+./scripts/sign-local.sh                # codesign + verify the built .app
+```
+
+`sign-local.sh` never creates, imports, or trusts certificates and never writes to the
+Keychain; it only reads `security find-identity -v -p codesigning`. If the identity is
+missing it prints the exact Keychain Access steps and exits with status `2` without changing
+anything. Set `SIGNING_IDENTITY="My Local Cert"` to use another identity, and pass an
+optional `.app` path to sign a specific bundle.
+
+Install the signed app to `/Applications`:
+
+```sh
+rm -rf "/Applications/AI Notetaker.app"
+cp -R "src-tauri/target.nosync/release/bundle/macos/AI Notetaker.app" "/Applications/AI Notetaker.app"
+open "/Applications/AI Notetaker.app"
+```
+
+Keeping the same signing identity **and** installing at `/Applications/AI Notetaker.app`
+preserves Microphone, System Audio, and Calendar grants across rebuilds, and keeps MCP
+`--mcp-stdio` paths stable at
+`/Applications/AI Notetaker.app/Contents/MacOS/ai-notetaker`.
+
+**Optional Developer ID signing and notarization.** Export credentials in the environment
+before running `scripts/release-macos.sh`; never commit them.
+
+- `APPLE_SIGNING_IDENTITY` — Developer ID Application identity. Tauri is invoked with
+  `--config '{"bundle":{"macOS":{"signingIdentity":null}}}'` so it uses this variable instead
+  of the hardcoded `"-"`; the script verifies the signed `.app` and signs the `.dmg` if it is
+  not already signed.
+- `APPLE_NOTARY_PROFILE` — `notarytool` Keychain profile (preferred), **or** all three of
+  `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_SPECIFIC_PASSWORD`.
+- When a notarization mode is configured, the script runs
+  `xcrun notarytool submit <dmg> … --wait` and `xcrun stapler staple <dmg>`. Otherwise it
+  logs that Developer ID signing/notarization was skipped and points to `sign-local.sh`.
+  `--dry-run` reports the active mode without building, signing, or notarizing.
 
 ## Connect an MCP client
 
@@ -92,10 +156,13 @@ Settings → Integrations if you want them visible.
   Calendar.app already has, and event notes are never stored.
 - **Signing:** local builds are ad-hoc signed (`signingIdentity: "-"`) with the audio-input
   and calendar entitlements; they are not Developer ID signed or notarized. Because TCC
-  keys permissions to the app's signature, macOS may ask for permissions again after a
-  rebuild. Distribution to other Macs requires your own Developer ID signing and
-  notarization. Move the `.app` to Applications before using MCP, since App Translocation
-  changes its path.
+  keys permissions to the app's signature, use `scripts/sign-local.sh` with a stable local
+  identity and install to `/Applications/AI Notetaker.app` so Microphone, System Audio, and
+  Calendar grants survive rebuilds. Distribution to other Macs requires your own Developer
+  ID signing and notarization via the environment variables in
+  [Release packaging](#release-packaging-local-tcc-preserving-signing-and-applications-install).
+  Move the `.app` to Applications before using MCP, since App Translocation changes its
+  path.
 - **iCloud folders:** `*.nosync/`, `node_modules/`, and build outputs are gitignored so
   iCloud Drive does not upload them. If the repository lives under iCloud Drive (for
   example `~/Documents`), iCloud can evict local copies of `node_modules` or build files to
