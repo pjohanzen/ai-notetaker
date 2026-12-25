@@ -64,7 +64,7 @@ SDK audit confirmed macOS 27.2.1 / `MacOSX27.2` / Swift 6.4.2, `SpeechTranscribe
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
 | [x] Implement `SpeechTranscriber` live streaming and batch file transcription, including asset install via `AssetInventory` | 1 | Worker A | Done (`9e61be7`, verified C1 integration) |
-| [ ] Wire Settings → Transcription local engine choice and Apple Speech status/asset download UI | 1 | Worker B | Pending |
+| [x] Wire Settings → Transcription local engine choice and Apple Speech status/asset download UI | 2 | Worker B | Done (`036e7cc`, `efaca91`, merged in `5a0e13b`; verified Worker C) |
 | [x] Implement `get_health_report` (permissions, audio devices, vault/inbox redacted paths, MCP location, SQLite integrity, STT status) | 2 | Worker A | Done (`9e61be7`, verified C1 integration) |
 | [x] Implement `export_redacted_diagnostics` with path/secret redaction policy | 2 | Worker A | Done (`9e61be7`, verified C1 integration) |
 
@@ -72,8 +72,8 @@ SDK audit confirmed macOS 27.2.1 / `MacOSX27.2` / Swift 6.4.2, `SpeechTranscribe
 
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
-| [ ] Diagnostics/Health panel in Settings with copy/export redacted report, usable at `820×700` | 2 | Worker B | Pending |
-| [ ] Apple Speech availability states (`ready`, `asset_required`, `requires_macos26`, `unavailable`) and install action feedback in the UI | 1 | Worker B | Pending |
+| [x] Diagnostics/Health panel in Settings with copy/export redacted report, usable at `820×700` | 2 | Worker B | Done (`036e7cc`, `efaca91`, merged in `5a0e13b`; verified Worker C at 820/1280 light and dark) |
+| [x] Apple Speech availability states (`ready`, `asset_required`, `requires_macos26`, `unavailable`) and install action feedback in the UI | 1 | Worker B | Done (`036e7cc`, `efaca91`, merged in `5a0e13b`; verified Worker C) |
 
 ### P3 — Performance, Tests & Documentation
 
@@ -82,3 +82,4 @@ SDK audit confirmed macOS 27.2.1 / `MacOSX27.2` / Swift 6.4.2, `SpeechTranscribe
 | [ ] Unit and integration tests for Apple Speech status codes, `RetranscribeEngine::AppleSpeech`, and Diagnostics redaction | 2 | Worker A | Partly done: Apple Speech and diagnostics canary tests (`9e61be7`); adversarial QA in Cycle 3 |
 | [ ] TCC-preserving signing and DMG pipeline: stable signing identity, entitlements preserved, no re-sign after packaging, docs updated | 3 | Worker A | Partly done: icons, sign-local.sh, release-macos.sh, dmg target (`9e61be7`); the release build and launch check are in Cycle 3 |
 | [ ] Phase 5 QA gate: `cargo fmt --check`, `cargo clippy -D warnings`, Rust/Vitest/typecheck, bundle footprint and launch verification | 3 | Worker C | Pending |
+| [ ] Health tab: scroll the `Saved <file>` export confirmation into view so it is not clipped under the pinned footer (ticket P5-C2-D1, P3) | 3 | Worker B | Open |

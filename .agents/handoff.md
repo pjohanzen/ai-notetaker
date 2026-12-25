@@ -3,8 +3,8 @@ active_lead: Opus 5.5 High
 standby_lead: Gemini Neon High
 worker_model: "@deepseek-v4.1-flash:opencode"
 current_branch: main
-last_green_commit: 9e61be7
-current_cycle: Phase 5 Cycle 2
+last_green_commit: 5a0e13b
+current_cycle: Phase 5 Cycle 3
 status: RUNNING
 locked_decisions:
   - 'STT Path A: Apple SpeechAnalyzer / SpeechTranscriber (SDK MacOSX27.2, Swift 6.4.2), compiled from src-tauri/swift/SpeechAnalyzerBridge.swift by build.rs, deployment target macOS 14.2, Speech.framework weak-linked; older macOS reports requires_macos26. No third-party Swift packages, no bundled weights.'
@@ -14,8 +14,8 @@ locked_decisions:
   - 'Signing scripts never create or change Keychain items; notarization runs only when its environment variables are set.'
   - 'Footprint ceilings and dependency rules from .agents/orchestration-prompt.md; Phase 1–4 decisions in docs/ARCHITECTURE.md stand.'
 in_flight_or_open_defects:
-  - 'none open; Cycle 2 not yet started'
-next_exact_action: 'Cycle 2: Worker B (frontend, owns src/components/, src/stores/, src/lib/ and new tests): Settings → Transcription local-engine choice (Whisper or Apple Speech) with honest Apple Speech states (ready, asset_required with a Download button calling install_apple_speech_asset, requires_macos26, unavailable) and install feedback; a lazy Settings Health tab showing get_health_report as status pills, links to System Settings for denied permissions (existing openPrivacySettings), and an Export Redacted Diagnostics button calling export_redacted_diagnostics; usable at 820×700; entry JS < 115 kB gzip; 0 new npm packages. Worker C: QA gate plus WKWebView light and dark at 820 and 1280 px. Then Cycle 3: adversarial QA, npx tauri build --bundles app,dmg, footprint, RAM, live --mcp-stdio in a throwaway HOME.'
+  - 'P5-C2-D1 (P3, open, UI polish): src/components/SettingsHealthTab.tsx — after clicking "Export redacted diagnostics", the "Saved <file>" status line is inserted below the fold at 820×700 and 1280×800 (light/dark), showing only its top sliver above the pinned footer until scrolled; export itself succeeds. Evidence: .toolchain.nosync/qa-tools/look/out5/x-health-bottom-export-*.png'
+next_exact_action: 'Cycle 3: adversarial QA (redaction canaries, Apple Speech gating, Local-Only privacy lock, scripts); npx tauri build --bundles app,dmg; .app/.dmg size, startup vs lazy JS, idle Rust and WebKit RAM, live --mcp-stdio in a throwaway HOME, tauri dev --no-watch clean boot/exit; then docs/STATUS.md and READY_TO_SHIP.'
 handoff_log:
   - date: 2026-12-25
     from: Gemini Neon High
