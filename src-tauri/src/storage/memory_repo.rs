@@ -174,22 +174,19 @@ fn meeting_has_audio(
     }
 }
 
+/// Applies the same folded, stored-spelling Space scope as the MCP tools: exact whole-name
+/// matches, case/Unicode-folded, and no LIKE wildcards even when a Space name has `%`, `_` or
+/// `\` in it.
 fn push_hub_space_filter(
     sql: &mut String,
     args: &mut Vec<rusqlite::types::Value>,
-    space: Option<&SpacePath>,
+    spaces_json: Option<&str>,
 ) {
-    let Some(space) = space else {
+    let Some(spaces) = spaces_json else {
         return;
     };
-    if space.is_root() {
-        sql.push_str(" AND m.space = ''");
-        return;
-    }
-    let raw = space.as_str();
-    sql.push_str(" AND (m.space = ? OR m.space LIKE ? ESCAPE '\\')");
-    args.push(raw.to_owned().into());
-    args.push(format!("{}/%", escape_like(raw)).into());
+    sql.push_str(" AND m.space IN (SELECT value FROM json_each(?))");
+    args.push(spaces.to_owned().into());
 }
 
 fn now_rfc3339() -> String {
@@ -403,6 +400,7 @@ impl Store {
             Some(raw) if raw.trim().is_empty() => Some(SpacePath::default()),
             Some(raw) => Some(SpacePath::parse(raw)?),
         };
+        let spaces_json = scope_json(&conn, space_scope.as_ref())?;
 
         let mut base_sql = String::from(
             " FROM commitments c
@@ -410,7 +408,7 @@ impl Store {
               WHERE 1 = 1",
         );
         let mut base_args: Vec<rusqlite::types::Value> = Vec::new();
-        push_hub_space_filter(&mut base_sql, &mut base_args, space_scope.as_ref());
+        push_hub_space_filter(&mut base_sql, &mut base_args, spaces_json.as_deref());
 
         if let Some(owner) = filter
             .owner
@@ -465,7 +463,7 @@ impl Store {
              WHERE c.owner IS NOT NULL",
         );
         let mut owners_args = Vec::new();
-        push_hub_space_filter(&mut owners_sql, &mut owners_args, space_scope.as_ref());
+        push_hub_space_filter(&mut owners_sql, &mut owners_args, spaces_json.as_deref());
         let mut owners_stmt = conn.prepare(&owners_sql).map_err(storage_err)?;
         let owner_rows = owners_stmt
             .query_map(params_from_iter(owners_args), |row| row.get::<_, String>(0))
@@ -1710,5 +1708,337 @@ mod hub_tests {
                 .any(|text| text.to_lowercase().contains("proposal"))
         );
         assert!(!texts.contains("Draft spec"));
+    }
+
+    #[test]
+    fn hub_like_filters_escape_wildcards_backslashes_and_sql_injection() {
+        let env = HubEnv::new();
+        let meeting = env.meeting("Injection Review", "", false);
+        let create = |owner: &str, text: &str, due_hint: Option<&str>| {
+            env.store
+                .create_commitment(&meeting.id, &draft(Some(owner), text, due_hint, None))
+                .unwrap()
+        };
+        let percent = create("P%Owner", "Literal 50% off", Some("by Monday"));
+        let underscore = create("U_Owner", "Literal a_b", Some("next_week"));
+        let backslash = create("B\\Owner", "Literal a\\b", Some("by Friday"));
+        let _plain_percent = create("PxOwner", "Literal 50x off", None);
+        let _plain_underscore = create("UxOwner", "Literal axb", None);
+        let _plain_backslash = create("BxOwner", "Literal axb path", None);
+
+        let expect = |filter: CommitmentHubFilter| -> Vec<String> {
+            let page = env.hub(&filter);
+            page.items.into_iter().map(|item| item.id).collect()
+        };
+
+        assert_eq!(
+            expect(CommitmentHubFilter {
+                query: Some("%".into()),
+                ..Default::default()
+            }),
+            vec![percent.id.clone()]
+        );
+        assert_eq!(
+            expect(CommitmentHubFilter {
+                query: Some("_".into()),
+                ..Default::default()
+            }),
+            vec![underscore.id.clone()]
+        );
+        assert_eq!(
+            expect(CommitmentHubFilter {
+                query: Some("\\".into()),
+                ..Default::default()
+            }),
+            vec![backslash.id.clone()]
+        );
+        assert_eq!(
+            expect(CommitmentHubFilter {
+                query: Some("50%".into()),
+                ..Default::default()
+            }),
+            vec![percent.id.clone()]
+        );
+        assert_eq!(
+            expect(CommitmentHubFilter {
+                query: Some("a_b".into()),
+                ..Default::default()
+            }),
+            vec![underscore.id.clone()]
+        );
+        assert_eq!(
+            expect(CommitmentHubFilter {
+                owner: Some("%".into()),
+                ..Default::default()
+            }),
+            vec![percent.id.clone()]
+        );
+        assert_eq!(
+            expect(CommitmentHubFilter {
+                owner: Some("u_".into()),
+                ..Default::default()
+            }),
+            vec![underscore.id.clone()]
+        );
+        assert_eq!(
+            expect(CommitmentHubFilter {
+                owner: Some("\\".into()),
+                ..Default::default()
+            }),
+            vec![backslash.id.clone()]
+        );
+
+        for payload in [
+            "%' OR '1'='1",
+            "' OR 1=1 --",
+            "\"; DROP TABLE commitments; --",
+            "%') OR 1=1 --",
+        ] {
+            for filter in [
+                CommitmentHubFilter {
+                    query: Some(payload.into()),
+                    ..Default::default()
+                },
+                CommitmentHubFilter {
+                    owner: Some(payload.into()),
+                    ..Default::default()
+                },
+            ] {
+                let page = env.hub(&filter);
+                assert_eq!(page.total, 0, "{payload}");
+                assert!(page.items.is_empty(), "{payload}");
+            }
+        }
+
+        let injection_space = env.hub(&CommitmentHubFilter {
+            space: Some("x' OR 1=1 --".into()),
+            ..Default::default()
+        });
+        assert_eq!(injection_space.total, 0);
+        assert!(injection_space.items.is_empty());
+        assert_eq!(env.hub(&CommitmentHubFilter::default()).total, 6);
+    }
+
+    #[test]
+    fn hub_clamps_limits_and_handles_extreme_offsets() {
+        let env = HubEnv::new();
+        let meeting = env.meeting("Bulk", "", false);
+        let drafts: Vec<CommitmentDraft> = (0..205)
+            .map(|index| {
+                draft(
+                    None,
+                    &format!("Bulk item {index}"),
+                    None,
+                    Some(i64::from(index)),
+                )
+            })
+            .collect();
+        env.store
+            .replace_extracted_commitments(&meeting.id, &drafts)
+            .unwrap();
+
+        let default_page = env.hub(&CommitmentHubFilter::default());
+        assert_eq!(default_page.items.len(), 100);
+        assert_eq!(default_page.total, 205);
+
+        let zero_limit = env.hub(&CommitmentHubFilter {
+            limit: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(zero_limit.items.len(), 1);
+        assert_eq!(zero_limit.total, 205);
+
+        for (limit, expected) in [(1, 1), (200, 200), (201, 200), (9999, 200), (u32::MAX, 200)] {
+            let page = env.hub(&CommitmentHubFilter {
+                limit: Some(limit),
+                ..Default::default()
+            });
+            assert_eq!(page.items.len(), expected, "limit={limit}");
+            assert_eq!(page.total, 205, "limit={limit}");
+            assert_eq!(page.open_count, 205, "limit={limit}");
+        }
+
+        let last_page = env.hub(&CommitmentHubFilter {
+            offset: Some(204),
+            limit: Some(10),
+            ..Default::default()
+        });
+        assert_eq!(last_page.items.len(), 1);
+        assert_eq!(last_page.total, 205);
+
+        for offset in [205, 9999, u32::MAX] {
+            let page = env.hub(&CommitmentHubFilter {
+                offset: Some(offset),
+                ..Default::default()
+            });
+            assert!(page.items.is_empty(), "offset={offset}");
+            assert_eq!(page.total, 205, "offset={offset}");
+            assert_eq!(page.open_count, 205, "offset={offset}");
+        }
+    }
+
+    #[test]
+    fn hub_space_filter_rejects_unsafe_paths_and_escapes_like_wildcards() {
+        let env = HubEnv::new();
+        let literal = env.meeting("Literal", "Work/a_%", false);
+        let longer = env.meeting("Longer", "Work/a_% 2", false);
+        let wild = env.meeting("Wild", "Work/abc", false);
+        let deep = env.meeting("Deep", "Work/a_%/Deep", false);
+        let literal_c = env.commitment(&literal.id, None, "literal");
+        let longer_c = env.commitment(&longer.id, None, "longer");
+        let wild_c = env.commitment(&wild.id, None, "wild");
+        let deep_c = env.commitment(&deep.id, None, "deep");
+
+        let page = env.hub(&CommitmentHubFilter {
+            space: Some("Work/a_%".into()),
+            ..Default::default()
+        });
+        let mut ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+        ids.sort_unstable();
+        let mut expected = vec![literal_c.id.as_str(), deep_c.id.as_str()];
+        expected.sort_unstable();
+        assert_eq!(ids, expected);
+        assert_eq!(page.total, 2);
+        assert!(page.items.iter().all(|item| item.id != longer_c.id));
+        assert!(page.items.iter().all(|item| item.id != wild_c.id));
+
+        // Space scope follows the rest of the app: case-folded and matching nested folders,
+        // while still using whole names and literal wildcard characters.
+        let folded = env.hub(&CommitmentHubFilter {
+            space: Some("WORK/A_%".into()),
+            ..Default::default()
+        });
+        let mut folded_ids: Vec<&str> = folded.items.iter().map(|item| item.id.as_str()).collect();
+        folded_ids.sort_unstable();
+        assert_eq!(folded_ids, expected);
+        assert_eq!(folded.total, 2);
+        assert!(folded.owners.is_empty());
+
+        for bad in [
+            "../x", "a\\b", ".hidden", "/etc", "a//b", "a/", ".", "..", "a/../b",
+        ] {
+            let error = env
+                .store
+                .list_commitments_hub(&CommitmentHubFilter {
+                    space: Some(bad.into()),
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert!(
+                matches!(error, AppError::InvalidInput(_)),
+                "{bad}: {error:?}"
+            );
+        }
+        assert_eq!(
+            env.store
+                .list_commitments_hub(&CommitmentHubFilter::default())
+                .unwrap()
+                .total,
+            4
+        );
+    }
+
+    #[test]
+    fn hub_tombstones_persist_for_delete_and_edit_across_reopen_and_extractions() {
+        let root = TempDir::new().unwrap();
+        let vault = root.path().join("vault");
+        let audio = root.path().join("audio");
+        let db = root.path().join("data/db.sqlite3");
+        fs::create_dir_all(&vault).unwrap();
+        fs::create_dir_all(&audio).unwrap();
+        let store = Store::open_with_trasher(&db, &audio, Box::new(|_| Ok(()))).unwrap();
+        store
+            .save_settings(&Settings {
+                vault_path: Some(vault.to_string_lossy().into_owned()),
+                ..Settings::default()
+            })
+            .unwrap();
+        let meeting = store
+            .create_meeting(Some("Planning"), MeetingStatus::Ready)
+            .unwrap();
+        store
+            .replace_extracted_commitments(
+                &meeting.id,
+                &[
+                    draft(Some("Alice"), "Send proposal.", None, None),
+                    draft(None, "Draft spec", None, None),
+                    draft(Some("Carol"), "Keep item", None, None),
+                ],
+            )
+            .unwrap();
+        let initial = store
+            .list_commitments_hub(&CommitmentHubFilter::default())
+            .unwrap();
+        assert_eq!(initial.total, 3);
+        let deleted = initial
+            .items
+            .iter()
+            .find(|item| item.text == "Send proposal.")
+            .unwrap();
+        let edited = initial
+            .items
+            .iter()
+            .find(|item| item.text == "Draft spec")
+            .unwrap();
+        store.delete_commitment(&deleted.id).unwrap();
+        store
+            .update_commitment(
+                &edited.id,
+                &draft(Some("Bob"), "Draft final spec", Some("Tuesday"), Some(500)),
+            )
+            .unwrap();
+
+        store
+            .replace_extracted_commitments(
+                &meeting.id,
+                &[
+                    draft(None, "  SEND   proposal!!! ", None, None),
+                    draft(None, "  DRAFT\tSPEC... ", None, None),
+                    draft(None, "Draft final spec", None, None),
+                    draft(None, "Keep   item.", None, None),
+                    draft(None, "Brand new", None, None),
+                ],
+            )
+            .unwrap();
+        let after_replace = store
+            .list_commitments_hub(&CommitmentHubFilter::default())
+            .unwrap();
+        let texts: HashSet<&str> = after_replace
+            .items
+            .iter()
+            .map(|item| item.text.as_str())
+            .collect();
+        assert_eq!(after_replace.total, 3);
+        assert!(texts.contains("Draft final spec"));
+        assert!(texts.contains("Brand new"));
+        assert!(texts.contains("Keep   item."));
+        assert!(!texts.contains("Send proposal."));
+        assert!(!texts.contains("Draft spec"));
+        assert!(!texts.contains("Draft final spec."));
+
+        // Delete the edited user-owned commitment too, then reopen SQLite.
+        let edited_now = after_replace
+            .items
+            .iter()
+            .find(|item| item.text == "Draft final spec")
+            .unwrap();
+        store.delete_commitment(&edited_now.id).unwrap();
+        drop(store);
+        let reopened = Store::open_with_trasher(&db, &audio, Box::new(|_| Ok(()))).unwrap();
+        reopened
+            .replace_extracted_commitments(
+                &meeting.id,
+                &[
+                    draft(None, "send proposal", None, None),
+                    draft(None, "draft spec", None, None),
+                    draft(None, "DRAFT FINAL SPEC!", None, None),
+                ],
+            )
+            .unwrap();
+        let final_page = reopened
+            .list_commitments_hub(&CommitmentHubFilter::default())
+            .unwrap();
+        assert!(final_page.items.is_empty(), "{:?}", final_page.items);
+        assert_eq!(final_page.total, 0);
     }
 }

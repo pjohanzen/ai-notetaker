@@ -26,7 +26,8 @@ use crate::{
         AppError, AppResult, AppleSpeechAvailability, AudioFrame, FRAME_CHANNEL_CAPACITY,
         LocalSttEngine, PermissionState, STT_EVENT_CHANNEL_CAPACITY, SegmentDraft, Settings,
         SttEvent, SttHints, SttProvider, SttStreamRequest, Track, VoiceTypingEvent,
-        VoiceTypingHealth, VoiceTypingHealthStatus, VoiceTypingMode, VoiceTypingState, event,
+        VoiceTypingHealth, VoiceTypingHealthStatus, VoiceTypingHotkey, VoiceTypingMode,
+        VoiceTypingState, event,
     },
     detect, stt,
 };
@@ -78,6 +79,25 @@ impl Default for DictationInner {
     }
 }
 
+impl DictationInner {
+    /// Enters `Listening` with `stop_tx`. When a Hold release arrived during startup, the saved
+    /// stop signal fires immediately so the burst stops instead of waiting for its 60 s cap.
+    fn enter_listening(&mut self, stop_tx: oneshot::Sender<()>) -> bool {
+        self.starting = false;
+        self.state = VoiceTypingState::Listening;
+        self.stop_tx = Some(stop_tx);
+        if self.stop_while_starting {
+            self.stop_while_starting = false;
+            if let Some(tx) = self.stop_tx.take() {
+                let _ = tx.send(());
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Managed state for the Voice Typing controller.
 #[derive(Default)]
 pub struct Dictation {
@@ -114,6 +134,15 @@ pub fn effective_engine(settings: &Settings) -> LocalSttEngine {
     settings
         .voice_typing_engine
         .unwrap_or(settings.local_stt_engine)
+}
+
+/// The Voice Typing shortcut to register for these settings. Nothing registers unless the user
+/// enabled Voice Typing and chose a key.
+pub fn registered_hotkey(settings: &Settings) -> Option<VoiceTypingHotkey> {
+    settings
+        .voice_typing_enabled
+        .then_some(settings.voice_typing_hotkey)
+        .flatten()
 }
 
 /// Pure health computation with an injectable trust probe. The disabled path never calls the
@@ -333,15 +362,7 @@ async fn start_reserved(
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     {
         let mut inner = dictation.lock();
-        inner.starting = false;
-        inner.state = VoiceTypingState::Listening;
-        inner.stop_tx = Some(stop_tx);
-        if inner.stop_while_starting {
-            inner.stop_while_starting = false;
-            if let Some(tx) = inner.stop_tx.take() {
-                let _ = tx.send(());
-            }
-        }
+        inner.enter_listening(stop_tx);
     }
     crate::tray::refresh(app);
     emit_status(

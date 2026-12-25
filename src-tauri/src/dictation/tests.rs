@@ -1,21 +1,34 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    fs,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+};
 
 use objc2::rc::Retained;
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypeString};
 use objc2_foundation::NSString;
+use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 use super::{
-    Dictation, HotkeyAction, MAX_DICTATION_DURATION, effective_engine, health_with_trust,
-    hold_release_while_starting, hotkey_action, transcribe_burst,
+    Dictation, HotkeyAction, MAX_DICTATION_DURATION, effective_engine, health, health_with_trust,
+    hold_release_while_starting, hotkey_action, open_local_provider, registered_hotkey,
+    transcribe_burst,
 };
 use crate::{
+    agenda::Agenda,
+    commands::AppState,
     contracts::{
-        AppResult, AudioFrame, BoxFuture, LocalSttEngine, PrivacyMode, SegmentDraft, Settings,
-        SttBatchRequest, SttEvent, SttHints, SttProvider, SttStreamRequest, Track,
-        VoiceTypingHealthStatus, VoiceTypingHotkey, VoiceTypingMode, VoiceTypingState,
+        AppError, AppResult, AudioFrame, BoxFuture, LocalSttEngine, ModelId, PrivacyMode,
+        SegmentDraft, Settings, SttBatchRequest, SttEvent, SttHints, SttProvider, SttStreamRequest,
+        Track, VoiceTypingHealthStatus, VoiceTypingHotkey, VoiceTypingMode, VoiceTypingState,
     },
-    dictation::paste::{restore_pasteboard_if_unchanged, snapshot_pasteboard, write_dictated_text},
+    dictation::paste::{
+        restore_pasteboard_if_unchanged, snapshot_pasteboard, write_clipboard_fallback,
+        write_dictated_text,
+    },
+    helper::{HelperKind, ModelHelper},
+    storage::Store,
+    stt::models::ModelStore,
 };
 
 /// A private pasteboard: the general one is the user's clipboard.
@@ -133,6 +146,68 @@ fn clipboard_fallback_leaves_dictated_text_on_the_pasteboard() {
     pasteboard.clearContents();
 }
 
+#[test]
+fn accessibility_denied_clipboard_fallback_preserves_dictated_text() {
+    let pasteboard = private_pasteboard();
+    write_original(&pasteboard, "<p>previous</p>", "previous clipboard");
+    let dictated = "dictated fallback 🎙️\nline two — café 日本語";
+    let change_count = write_clipboard_fallback(&pasteboard, dictated).unwrap();
+    assert_eq!(change_count, pasteboard.changeCount());
+    assert_eq!(
+        read_pasteboard(&pasteboard),
+        (None, Some(dictated.to_owned()))
+    );
+    pasteboard.clearContents();
+}
+
+#[test]
+fn snapshot_restore_round_trips_unicode_multiline_emoji_and_html() {
+    let pasteboard = private_pasteboard();
+    let original_plain = "line one\nline two\t😀 café 日本語 👩‍👩‍👧‍👦";
+    let original_html = "<p>line one<br>line two 😀 <b>café</b> 日本語</p>";
+    write_original(&pasteboard, original_html, original_plain);
+    let snapshot = snapshot_pasteboard(&pasteboard);
+    assert_eq!(snapshot.string.as_deref(), Some(original_plain));
+    assert_eq!(snapshot.html.as_deref(), Some(original_html));
+
+    let dictated = "dictated text 🎙️\nsecond line — café 👩‍👩‍👧‍👦";
+    let change_count = write_dictated_text(&pasteboard, dictated).unwrap();
+    assert_eq!(
+        read_pasteboard(&pasteboard),
+        (None, Some(dictated.to_owned()))
+    );
+    assert!(restore_pasteboard_if_unchanged(
+        &pasteboard,
+        change_count,
+        &snapshot
+    ));
+    assert_eq!(
+        read_pasteboard(&pasteboard),
+        (
+            Some(original_html.to_owned()),
+            Some(original_plain.to_owned())
+        )
+    );
+    pasteboard.clearContents();
+}
+
+#[test]
+fn restore_does_not_clobber_any_other_pasteboard_write() {
+    let pasteboard = private_pasteboard();
+    write_original(&pasteboard, "<p>original</p>", "original plain");
+    let snapshot = snapshot_pasteboard(&pasteboard);
+    let change_count = write_dictated_text(&pasteboard, "dictated text").unwrap();
+    // Even clearing to an empty pasteboard moves changeCount and must win over restore.
+    pasteboard.clearContents();
+    assert!(!restore_pasteboard_if_unchanged(
+        &pasteboard,
+        change_count,
+        &snapshot
+    ));
+    assert_eq!(read_pasteboard(&pasteboard), (None, None));
+    pasteboard.clearContents();
+}
+
 struct FakeProvider {
     seen: Arc<Mutex<Option<SttStreamRequest>>>,
 }
@@ -229,6 +304,48 @@ fn health_with_trust_never_probes_when_disabled() {
 }
 
 #[test]
+fn default_settings_disable_voice_typing_without_probing_or_registering() {
+    let settings = Settings::default();
+    assert!(!settings.voice_typing_enabled);
+    assert_eq!(settings.voice_typing_hotkey, None);
+    assert_eq!(registered_hotkey(&settings), None);
+
+    let health = health(&settings);
+    assert!(!health.enabled);
+    assert!(!health.accessibility_granted);
+    assert_eq!(health.status, VoiceTypingHealthStatus::Disabled);
+    assert_eq!(health.hotkey, None);
+
+    // The real public health path and the injectable probe path both skip the probe while off.
+    let _ = health_with_trust(&settings, || {
+        panic!("Settings::default() must never call the Accessibility trust probe")
+    });
+    let disabled_with_hotkey = Settings {
+        voice_typing_enabled: false,
+        voice_typing_hotkey: Some(VoiceTypingHotkey::CtrlOptionD),
+        ..settings.clone()
+    };
+    assert_eq!(registered_hotkey(&disabled_with_hotkey), None);
+
+    let enabled_without_key = Settings {
+        voice_typing_enabled: true,
+        voice_typing_hotkey: None,
+        ..settings.clone()
+    };
+    assert_eq!(registered_hotkey(&enabled_without_key), None);
+
+    let enabled_with_key = Settings {
+        voice_typing_enabled: true,
+        voice_typing_hotkey: Some(VoiceTypingHotkey::CtrlOptionD),
+        ..settings
+    };
+    assert_eq!(
+        registered_hotkey(&enabled_with_key),
+        Some(VoiceTypingHotkey::CtrlOptionD)
+    );
+}
+
+#[test]
 fn health_with_trust_reports_ready_and_clipboard_fallback() {
     let mut settings = Settings {
         voice_typing_enabled: true,
@@ -285,6 +402,69 @@ fn effective_engine_only_resolves_to_local_engines_even_in_cloud_fast() {
                 LocalSttEngine::Whisper | LocalSttEngine::AppleSpeech
             ));
         }
+    }
+}
+
+#[test]
+fn open_local_provider_never_opens_cloud_or_deepgram_in_cloud_fast() {
+    let root = TempDir::new().unwrap();
+    let audio_dir = root.path().join("audio");
+    fs::create_dir_all(&audio_dir).unwrap();
+    let store = Store::open(&root.path().join("db.sqlite3"), &audio_dir).unwrap();
+    let state = AppState {
+        store: Arc::new(store),
+        audio_dir,
+        session: tokio::sync::Mutex::new(None),
+        models: Arc::new(ModelStore::new(root.path().join("models"))),
+        whisper: Arc::new(ModelHelper::new(HelperKind::Whisper)),
+        voice: Arc::new(ModelHelper::new(HelperKind::Voice)),
+        agenda: Agenda::default(),
+        insights: tokio::sync::Mutex::new(()),
+        echo_suppression: Arc::new(AtomicBool::new(false)),
+        retranscribing: tokio::sync::Mutex::new(None),
+    };
+
+    let whisper_settings = Settings {
+        privacy_mode: PrivacyMode::CloudFast,
+        local_stt_engine: LocalSttEngine::Whisper,
+        whisper_model: ModelId::WhisperBase,
+        voice_typing_enabled: true,
+        voice_typing_engine: None,
+        ..Settings::default()
+    };
+    match open_local_provider(&whisper_settings, &state) {
+        Err(AppError::ModelMissing(message)) => {
+            assert!(
+                message.contains("Whisper"),
+                "Whisper settings must resolve to the local Whisper provider: {message}"
+            );
+        }
+        Ok(_) => panic!("an uninstalled Whisper model should be ModelMissing, not a provider"),
+        Err(other) => panic!("Whisper settings reached a non-local path: {other}"),
+    }
+
+    let apple_settings = Settings {
+        local_stt_engine: LocalSttEngine::AppleSpeech,
+        voice_typing_enabled: true,
+        voice_typing_engine: Some(LocalSttEngine::AppleSpeech),
+        ..whisper_settings
+    };
+    match open_local_provider(&apple_settings, &state) {
+        Ok(_) => {}
+        Err(AppError::ModelMissing(_) | AppError::LocalModel(_)) => {}
+        Err(other) => panic!("Apple Speech settings reached a non-local path: {other}"),
+    }
+
+    // Both local engine choices resolve to local engines regardless of Cloud Fast mode.
+    for engine in [LocalSttEngine::Whisper, LocalSttEngine::AppleSpeech] {
+        let settings = Settings {
+            privacy_mode: PrivacyMode::CloudFast,
+            voice_typing_enabled: true,
+            voice_typing_engine: Some(engine),
+            local_stt_engine: engine,
+            ..Settings::default()
+        };
+        assert_eq!(effective_engine(&settings), engine);
     }
 }
 
@@ -357,6 +537,37 @@ fn hold_release_while_starting_sets_stop_while_starting() {
         hotkey_action(VoiceTypingMode::Hold, false, inner.state, inner.starting),
         HotkeyAction::Stop
     );
+}
+
+#[tokio::test]
+async fn hold_release_while_starting_stops_immediately_not_at_the_sixty_second_cap() {
+    let dictation = Dictation::default();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    {
+        let mut inner = dictation.lock();
+        inner.state = VoiceTypingState::Idle;
+        inner.starting = true;
+        assert!(hold_release_while_starting(
+            VoiceTypingMode::Hold,
+            false,
+            &mut inner
+        ));
+        assert!(inner.enter_listening(stop_tx));
+        assert!(!inner.starting);
+        assert_eq!(inner.state, VoiceTypingState::Listening);
+        assert!(!inner.stop_while_starting);
+        assert!(inner.stop_tx.is_none());
+    }
+
+    // Mirrors run_burst's select: the already-sent stop wins over the 60 s cap.
+    let started = std::time::Instant::now();
+    tokio::select! {
+        outcome = &mut stop_rx => assert!(outcome.is_ok()),
+        _ = tokio::time::sleep(MAX_DICTATION_DURATION) => {
+            panic!("Hold quick-release stuck in Listening until the 60 s cap")
+        }
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
 
 #[test]

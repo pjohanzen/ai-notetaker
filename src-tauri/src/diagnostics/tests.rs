@@ -1066,6 +1066,143 @@ fn voice_memo_and_dictation_canaries_never_reach_redacted_diagnostics() {
 }
 
 #[test]
+fn adversarial_voice_memo_commitments_glossary_webhooks_and_home_path_variants_never_leak() {
+    let env = CanaryEnv::new();
+    insert_canaries(&env.store);
+    let memo = env
+        .store
+        .create_meeting_in(
+            Some(CANARY_VOICE_MEMO_TITLE),
+            MeetingStatus::Ready,
+            &NewMeeting {
+                local_only: true,
+                kind: MeetingKind::VoiceMemo,
+                ..NewMeeting::default()
+            },
+        )
+        .unwrap();
+    env.store
+        .save_raw_notes(
+            &memo.id,
+            &format!("{CANARY_RAW_NOTE} {CANARY_DICTATION}"),
+            &[],
+        )
+        .unwrap();
+    env.store
+        .insert_segments(
+            &memo.id,
+            &[SegmentDraft {
+                track: Track::Me,
+                speaker_label: "You".to_owned(),
+                start_ms: 0,
+                end_ms: 1_200,
+                text: format!("{CANARY_TRANSCRIPT} {CANARY_DICTATION}"),
+                is_final: true,
+            }],
+        )
+        .unwrap();
+    env.store
+        .create_commitment(
+            &memo.id,
+            &CommitmentDraft {
+                owner: Some("Canary Owner".to_owned()),
+                text: format!("{CANARY_COMMITMENT_TEXT} {CANARY_DICTATION}"),
+                due_hint: Some("by Friday".to_owned()),
+                timestamp_ms: Some(1_200),
+            },
+        )
+        .unwrap();
+
+    let mixed_private_home = "/PrIvAtE/Users/CaNaRyUsEr";
+    let encoded_home = "%2FUSERS%2FCANARYUSER%2FVault";
+    let encoded_private = "%2fprivate%2fusers%2fcanaryuser%2fInbox";
+    env.store
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_path', ?1)",
+                rusqlite::params![format!("{mixed_private_home}/Vault")],
+            )
+            .map_err(storage_error)?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('inbox_path', ?1)",
+                rusqlite::params![format!("{mixed_private_home}/Inbox")],
+            )
+            .map_err(storage_error)?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('voice_memo_space', ?1)",
+                rusqlite::params!["Canary/Voice Memos"],
+            )
+            .map_err(storage_error)?;
+            Ok(())
+        })
+        .unwrap();
+
+    let context = canary_context();
+    let exe_path = Path::new(
+        "/PRIVATE/Users/CanaryUser/Applications/AI Notetaker.app/Contents/MacOS/ai-notetaker",
+    );
+    let mut report = build_fixture_health(&env, &context, exe_path);
+    report.sqlite_integrity_summary = format!(
+        "corrupt at {mixed_private_home}/Vault, {encoded_home}, {encoded_private}, {CANARY_HOME}/Vault."
+    );
+    report.app_version = format!("1.0 {mixed_private_home} {encoded_home}");
+    report.macos_version = format!("26.0 {encoded_private} {CANARY_ACCOUNT_NAME}");
+    report.mcp.warning = Some(format!(
+        "warning {mixed_private_home}/Vault {encoded_home} {CANARY_HOST}"
+    ));
+    report.audio_devices.default_input =
+        Some(format!("{CANARY_DEVICE} {mixed_private_home}/Vault"));
+    report.audio_devices.default_output = Some(encoded_private.to_owned());
+    report.apple_speech.message = format!(
+        "{CANARY_ACCOUNT_NAME} on {CANARY_HOST} at {mixed_private_home} {encoded_home} {encoded_private}"
+    );
+    report.voice_typing = crate::dictation::health(&env.store.settings().unwrap());
+
+    let counts = redacted_counts(&env.store).unwrap();
+    assert_eq!(counts.meetings, 2);
+    assert_eq!(counts.open_commitments, 2);
+    assert_eq!(counts.glossary_terms, 1);
+    assert_eq!(counts.webhooks, 1);
+
+    let json = build_redacted_diagnostics_json_with_context(report, counts, &context).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["health"]["vault"]["redacted_path"], "~/Vault");
+    assert_eq!(parsed["health"]["inbox"]["redacted_path"], "~/Inbox");
+    assert_eq!(
+        parsed["health"]["mcp"]["redacted_binary_path"],
+        "~/Applications/AI Notetaker.app/Contents/MacOS/ai-notetaker"
+    );
+
+    let lower = json.to_ascii_lowercase();
+    for canary in ALL_CANARIES.into_iter().chain([
+        CANARY_VOICE_MEMO_TITLE,
+        CANARY_COMMITMENT_TEXT,
+        CANARY_DICTATION,
+        CANARY_SPACE_NAME,
+    ]) {
+        assert!(
+            !json.contains(canary),
+            "canary leaked into diagnostics: {canary}\n{json}"
+        );
+    }
+    for forbidden in [
+        "canary",
+        "/users/",
+        "/private/users/",
+        "%2fusers%2f",
+        "%2fprivate%2fusers",
+        CANARY_HOME,
+        CANARY_ACCOUNT_NAME,
+        CANARY_HOST,
+    ] {
+        assert!(
+            !lower.contains(&forbidden.to_ascii_lowercase()),
+            "forbidden {forbidden:?} leaked: {json}"
+        );
+    }
+}
+
+#[test]
 fn cancelled_save_dialog_writes_nothing_and_a_picked_path_writes_once() {
     let dir = TempDir::new().unwrap();
     let payload = "{\"schema_version\":1}\n";

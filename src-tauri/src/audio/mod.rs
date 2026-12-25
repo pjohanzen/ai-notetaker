@@ -62,6 +62,12 @@ pub struct Capture {
     worker: Option<JoinHandle<AppResult<CaptureSummary>>>,
 }
 
+/// Whether this capture mode opens the system-audio process tap. Only full meetings do; a
+/// voice memo is microphone-only and never touches `SystemTapSource`.
+fn uses_system_tap(mode: CaptureMode) -> bool {
+    matches!(mode, CaptureMode::Meeting)
+}
+
 impl Capture {
     /// Starts the configured tracks. A full meeting records both; a voice memo records the
     /// microphone only and never touches the system-audio tap.
@@ -85,71 +91,68 @@ impl Capture {
         let worker_stop = Arc::clone(&stop_flag);
         let worker_elapsed = Arc::clone(&elapsed_ms);
 
-        let worker = match mode {
-            CaptureMode::Meeting => {
-                let system = SystemTapSource::open()?;
-                let sys_state = TrackState::new(Track::Others, t0_ns, system.format.sample_rate)?;
-                let bleed = BleedGate::new(BleedGateConfig::default(), echo_suppression);
-                thread::Builder::new()
-                    .name("audio-capture".into())
-                    .spawn(move || {
-                        run_worker(
-                            recording_path,
-                            t0_ns,
-                            writer,
-                            device_listener,
-                            mic,
-                            system,
-                            mic_state,
-                            sys_state,
-                            bleed,
-                            outputs,
-                            worker_stop,
-                            worker_elapsed,
-                        )
-                    })
-                    .map_err(|error| {
-                        AppError::Audio(format!("Could not spawn audio worker thread: {error}"))
-                    })?
-            }
-            CaptureMode::MicOnly => {
-                let CaptureOutputs {
-                    mic_frames,
-                    system_frames,
-                    on_level,
-                    on_warning,
-                } = outputs;
-                // Mic-only mode never records or streams system audio. Drop the sender now so
-                // any downstream receiver ends immediately.
-                drop(system_frames);
-                let outputs = MicOnlyOutputs {
-                    mic_frames,
-                    on_level,
-                    on_warning,
-                };
-                // There is no `Others` track to gate against, so the speaker-bleed gate stays off.
-                let bleed =
-                    BleedGate::new(BleedGateConfig::default(), Arc::new(AtomicBool::new(false)));
-                thread::Builder::new()
-                    .name("audio-capture".into())
-                    .spawn(move || {
-                        run_mic_only_worker(
-                            recording_path,
-                            t0_ns,
-                            writer,
-                            device_listener,
-                            mic,
-                            mic_state,
-                            bleed,
-                            outputs,
-                            worker_stop,
-                            worker_elapsed,
-                        )
-                    })
-                    .map_err(|error| {
-                        AppError::Audio(format!("Could not spawn audio worker thread: {error}"))
-                    })?
-            }
+        let worker = if uses_system_tap(mode) {
+            let system = SystemTapSource::open()?;
+            let sys_state = TrackState::new(Track::Others, t0_ns, system.format.sample_rate)?;
+            let bleed = BleedGate::new(BleedGateConfig::default(), echo_suppression);
+            thread::Builder::new()
+                .name("audio-capture".into())
+                .spawn(move || {
+                    run_worker(
+                        recording_path,
+                        t0_ns,
+                        writer,
+                        device_listener,
+                        mic,
+                        system,
+                        mic_state,
+                        sys_state,
+                        bleed,
+                        outputs,
+                        worker_stop,
+                        worker_elapsed,
+                    )
+                })
+                .map_err(|error| {
+                    AppError::Audio(format!("Could not spawn audio worker thread: {error}"))
+                })?
+        } else {
+            let CaptureOutputs {
+                mic_frames,
+                system_frames,
+                on_level,
+                on_warning,
+            } = outputs;
+            // Mic-only mode never records or streams system audio. Drop the sender now so
+            // any downstream receiver ends immediately.
+            drop(system_frames);
+            let outputs = MicOnlyOutputs {
+                mic_frames,
+                on_level,
+                on_warning,
+            };
+            // There is no `Others` track to gate against, so the speaker-bleed gate stays off.
+            let bleed =
+                BleedGate::new(BleedGateConfig::default(), Arc::new(AtomicBool::new(false)));
+            thread::Builder::new()
+                .name("audio-capture".into())
+                .spawn(move || {
+                    run_mic_only_worker(
+                        recording_path,
+                        t0_ns,
+                        writer,
+                        device_listener,
+                        mic,
+                        mic_state,
+                        bleed,
+                        outputs,
+                        worker_stop,
+                        worker_elapsed,
+                    )
+                })
+                .map_err(|error| {
+                    AppError::Audio(format!("Could not spawn audio worker thread: {error}"))
+                })?
         };
 
         Ok(Self {
@@ -1271,6 +1274,13 @@ mod tests {
                 | crate::contracts::PermissionState::NotDetermined
                 | crate::contracts::PermissionState::Unknown
         ));
+    }
+
+    #[test]
+    fn mic_only_never_selects_the_system_tap_path() {
+        assert!(!uses_system_tap(CaptureMode::MicOnly));
+        assert!(uses_system_tap(CaptureMode::Meeting));
+        assert_eq!(CaptureMode::default(), CaptureMode::Meeting);
     }
 
     #[test]

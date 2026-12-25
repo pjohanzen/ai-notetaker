@@ -131,7 +131,7 @@ async fn on_main_thread<T: Send + 'static>(
         .map_err(|_| AppError::Storage(PASTEBOARD_ERROR.into()))?
 }
 
-fn write_clipboard_fallback(pasteboard: &NSPasteboard, text: &str) -> AppResult<isize> {
+pub(super) fn write_clipboard_fallback(pasteboard: &NSPasteboard, text: &str) -> AppResult<isize> {
     write_dictated_text(pasteboard, text)
 }
 
