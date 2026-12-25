@@ -37,3 +37,27 @@
 - P2: Add `Home`/`End` keyboard navigation to `AppShell` main and rail tablists (currently ArrowLeft/ArrowRight only).
 - P2: Sticky `Save settings`/`Cancel` footer in `SettingsDialog` and sticky action bar in `SpacesDialog` so actions stay reachable on compact `820×700` viewports with the scrollable `Dialog` body.
 - P3: Remaining `Dialog` scroll/focus behavior unit tests.
+
+## Cycle 2 — Focus Trap, Pinned Dialog Footers, Tablist Home/End & `<pre>` Clipboard (VERIFIED & COMPLETE at `797da12`)
+
+| Worker | Scope | Files | Status |
+|---|---|---|---|
+| Worker B1 (Focus Trap & Pinned Dialog Footers) | Keep `onClose` in a ref so inline callbacks no longer re-run the `useFocusTrap` effect; add a pinned `Dialog` `footer` slot and move `SettingsDialog` / `SpacesDialog` actions into it | `src/hooks/useFocusTrap.ts`, `src/hooks/useFocusTrap.test.tsx`, `src/components/Dialog.tsx`, `src/components/SettingsDialog.tsx`, `src/components/SpacesDialog.tsx` | Verified (merged in `797da12` via `84f619c`) |
+| Worker B2 (Tablist Navigation & `<pre>` Clipboard) | Add `Home`/`End` alongside ArrowLeft/ArrowRight on the `AppShell` Note views tablist; preserve `<pre>` indentation/whitespace in `EnhancedNotes` `fragmentToPlainText` | `src/components/AppShell.tsx`, `src/components/AppShell.test.tsx`, `src/components/EnhancedNotes.tsx`, `src/components/EnhancedNotes.test.tsx` | Verified (merged in `797da12` via `0216dec`) |
+| Worker C (QA / Verification Gate) | Independent re-run of the full gate on `797da12` | (verification only) | PASS |
+
+### QA Gate Results — `797da12` (Cycle 2 Verified)
+
+- `npm run typecheck`: pass (exit 0, `tsc --noEmit` 0 errors).
+- `npx vitest run --maxWorkers=2`: **31 files passed, 262 tests passed, 0 failed** (exit 0, 21.34s); **0** React duplicate-key, act, or focus warnings (only jsdom's benign `Not implemented: HTMLMediaElement's load() method`). An initial run under a host load average of ~100 saw 2 lazy-chunk timeout flakes in `dialogsAndKeyboard.qa4.test.tsx`; the isolated file passed 16/16 and the clean full rerun passed 31/31, 262/262.
+- `npm run build`: entry `dist/assets/index-CSdZ9b4w.js` = `362.26 kB` raw / **`104.72 kB` gzip** (Vite report; `gzip -9` = 103,499 bytes), below the 115 kB gate. Entry grep: **0** `DOMPurify`/`purify`/`lexer` hits; the 2 `marked` hits are UI strings only (`marked at`, `Marked line at`). `DOMPurify`/`Lexer`/`marked` remain in lazy `citations-CJ2YOzTT.js` (`103.07 kB` / `35.05 kB` gzip); all other lazy chunks remain split out of the entry.
+- `cargo fmt --check`: pass (exit 0).
+- `cargo clippy --all-targets -- -D warnings`: pass (exit 0, no warnings).
+- `cargo test --lib`: **565 passed; 0 failed; 7 ignored** (572 run, exit 0).
+- Security/style greps on `useFocusTrap.ts`, `Dialog.tsx`, `SettingsDialog.tsx`, `SpacesDialog.tsx`, `AppShell.tsx`, `EnhancedNotes.tsx`: zero `shadow-`, `gradient`, `uppercase`, raw hex colors, `@ts-ignore`/`@ts-expect-error`, or `any`. `src-tauri/Cargo.toml`: no `features = ["full"]`, no bundled SQLite (comment lines only). Secrets: only test-fixture strings `sk-ant-test-key` / `sk-ant-test` in `src-tauri/src/llm/client.rs` `mod tests`; none in `src/`.
+- Regression audit: `useFocusTrap` deps are `[containerRef, active]`, `onCloseRef.current` updates each render and is called on Escape, `trapStack` push/topmost check/splice cleanup + focus restore intact; `Dialog` footer slot is outside the scrollable body (`shrink-0 border-t`), `SettingsDialog` Save uses `form="settings-form"`, `SpacesDialog` New Space form submits from the footer; `AppShell` Home/End/Arrow keys cycle `TAB_ORDER` and focus `tab-<id>` without pulling lazy chunks into the entry; `EnhancedNotes` `extractPreText` + preserved-line segments keep `<pre>` indentation while `stripProvenanceFromFragment` + `fragmentToPlainText` still strip citation buttons from HTML and plain text.
+
+### Remaining Backlog
+
+- P1: Audit and harden `export/`, `webhooks/`, and `recipes/` error paths and edge cases.
+- P3: Additional unit tests for `Dialog` scroll/layout behavior (focus-trap unit tests landed in Cycle 2).
