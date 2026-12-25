@@ -105,9 +105,9 @@ Vitest tests. Phase 6 adds zero Rust crates and zero npm packages, keeps startup
 
 | Item | Cycle | Owner | Status |
 |---|---|---|---|
-| [ ] Cross-meeting Commitments Hub query (`list_commitments_hub`: status/space/owner/query filters, pagination, totals, open/done counts, owners, Local-Only scope) with unit tests | 1 | Worker A1 | Pending |
-| [ ] Quick Voice Memo mic-only capture (`start_voice_memo`, `CaptureMode::MicOnly`, `meetings.kind = voice_memo`, `voice_memo_space` default, vault and pipeline reuse) with tests | 1 | Worker A2 | Pending |
-| [ ] Opt-in Local Voice Typing (Accessibility check without prompting, explicit prompt, hotkey registration only when enabled, clipboard save/restore/fallback, local STT reuse, `voice-typing-status` events) with tests | 1 | Worker A3 | Pending |
+| [x] Cross-meeting Commitments Hub query (`list_commitments_hub`: status/space/owner/query filters, pagination, totals, open/done counts, owners, Local-Only scope) with unit tests | 1 | Worker A1 | Done (`78a89c2`, merged `285be47`; verified in Cycle 1 integration `c536cc8`) |
+| [x] Quick Voice Memo mic-only capture (`start_voice_memo`, `CaptureMode::MicOnly`, `meetings.kind = voice_memo`, `voice_memo_space` default, vault and pipeline reuse) with tests | 1 | Worker A2 | Done (`d806d5a`, merged `dcf9b71`; verified in Cycle 1 integration `c536cc8`) |
+| [x] Opt-in Local Voice Typing (Accessibility check without prompting, explicit prompt, hotkey registration only when enabled, clipboard save/restore/fallback, local STT reuse, `voice-typing-status` events) with tests | 1 | Worker A3 | Done (`ab7f8a2`, merged `ab82668`; verified in Cycle 1 integration `c536cc8`) |
 | [ ] Wire Voice Typing apply-runtime-settings lifecycle (hotkey/engine on save, stop on quit, no prompt at startup) | 2 | Worker A3 | Pending |
 | [ ] Commitments Hub UI and quick status updates wired to `listCommitmentsHub` | 2 | Worker B | Pending |
 | [ ] Quick Voice Memo capture UI and Voice Typing opt-in settings/status UI | 2 | Worker B | Pending |

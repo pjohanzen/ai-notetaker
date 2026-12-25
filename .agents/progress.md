@@ -240,3 +240,23 @@
 - **Delivered:** `MeetingKind`/`CaptureMode` contracts, `0006_phase6_voice_memos.sql` + schema v6 settings KV keys, Commitments Hub / Voice Typing / Voice Memo stubs and command registration, IPC contract mirror, `.agents/handoff.md`, `.agents/roadmap.md`, `docs/ARCHITECTURE.md`.
 - **Verification:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --lib` (608 passed, 9 ignored), `npm run typecheck`, `npx vitest run --maxWorkers=2` (287 passed).
 - **Next:** Phase 6 Cycle 1 backend workers A1 (Commitments Hub), A2 (Quick Voice Memos), A3 (Voice Typing) plus frontend Worker B.
+
+## Phase 6 Cycle 1 — Backend Integration & Universal QA Gate (VERIFIED at `c536cc8`)
+
+- **Merged on `main` (`49c3510`, Cycle 0):** `--no-ff` merges of `78a89c2` (Worker A1: Commitments Hub query, merge `285be47`), `d806d5a` (Worker A2: Quick Voice Memo mic-only capture & tray, merge `dcf9b71`), and `ab7f8a2` (Worker A3: Opt-in Local Voice Typing & Diagnostics, merge `ab82668`); all clean, no conflicts.
+- **Integration wiring (`c536cc8b8ca4c6d96b4a91119913e9f639693ab9`):**
+  - `lib.rs` setup wires `audio::start_mic_stream` through `Dictation::set_mic_starter` via `dictation::MicStreamBurst`; `RunEvent::Exit` calls `dictation.shutdown()`. Removed the stale `#[allow]` attributes.
+  - `dictation/mod.rs`: Hold-mode quick release sets `stop_while_starting` while `starting == true`, and `start_reserved` fires `stop_tx.send(())` immediately on reaching `Listening`; `DeliveryOutcome::ClipboardFallback` reports `pasted: Some(false)`; state transitions refresh the tray.
+  - `tray/hotkey.rs`: `VoiceTypingHotkey` presets use `Code::KeyD` via `voice_typing_modifiers/hotkey/symbols/register_error`, with unit tests proving `KeyD != KeyR`, unique ids, and zero media keys.
+  - `tray/mod.rs`: `Hotkeys.voice_typing` + `Tray.voice_typing_hotkey_id`; `set_voice_typing_hotkey` registers only when enabled and unregisters cleanly; `on_hotkey` dispatches both Pressed and Released for Voice Typing to `dictation::handle_hotkey` (recording hotkey keeps its 500 ms debounce); tray title shows `Listening…` / `Transcribing…` while not recording.
+  - `commands.rs` `save_settings`: registers/unregisters the Voice Typing hotkey before saving and rolls back both shortcuts on failure.
+  - `mcp/tools.rs` untouched: `list_commitments` `local_only = 1` filtering intact; all 21 MCP tests pass.
+- **QA gate on `c536cc8`:**
+  - `cargo fmt --check`: pass.
+  - `cargo clippy --all-targets -- -D warnings`: pass (0 warnings).
+  - `cargo test --lib`: **637 passed; 0 failed; 9 ignored**.
+  - `npm run typecheck`: pass (0 errors).
+  - `npx vitest run --maxWorkers=2`: **33 files passed, 287 tests passed, 0 failed**; 0 React duplicate-key/act/focus warnings (only the benign jsdom `HTMLMediaElement` load note).
+  - `npm run build`: pass; entry `dist/assets/index-BPfRqd0s.js` = `363.07 kB` raw / **`104.99 kB` gzip** (Vite; `gzip -9` = 103,748 bytes), below the 115 kB entry budget. Entry chunk has 0 `DOMPurify`/`purify`/`Lexer` hits; the single `marked` hit is the UI announcement string `"${t} marked at ..."` (no `marked` library code).
+  - Dependency invariants: `git diff 49c3510 -- src-tauri/Cargo.toml src-tauri/Cargo.lock package.json package-lock.json` empty (zero new crates, zero new npm packages).
+- **Next:** Cycle 2 frontend workers B1 & B2; review and merge, then run Cycle 2 QA & visual check.
