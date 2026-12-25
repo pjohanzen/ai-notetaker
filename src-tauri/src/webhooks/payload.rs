@@ -202,6 +202,7 @@ mod tests {
                 local_only: false,
                 space: String::new(),
                 audio_layout: Default::default(),
+                kind: Default::default(),
             },
             enhanced_origins: Vec::new(),
             raw_notes: "SECRET RAW NOTE TEXT".into(),

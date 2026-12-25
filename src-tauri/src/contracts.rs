@@ -127,6 +127,15 @@ pub enum MeetingStatus {
     Failed,
 }
 
+/// Whether a meeting is a full meeting or a quick microphone-only voice memo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingKind {
+    #[default]
+    Meeting,
+    VoiceMemo,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meeting {
     pub id: String,
@@ -146,6 +155,9 @@ pub struct Meeting {
     /// parts. Empty for a meeting in the vault folder itself.
     pub space: String,
     pub audio_layout: AudioLayout,
+    /// Full meeting (default) or quick microphone-only voice memo.
+    #[serde(default)]
+    pub kind: MeetingKind,
 }
 
 /// What a meeting's audio file holds.
@@ -377,6 +389,21 @@ pub struct Settings {
     pub inbox_local_only: bool,
     #[serde(default)]
     pub inbox_after_import: InboxAfterImport,
+    /// The Space quick voice memos go to. Empty for the vault folder itself.
+    #[serde(default)]
+    pub voice_memo_space: String,
+    /// Opt-in local Voice Typing. Off by default; nothing registers while off.
+    #[serde(default)]
+    pub voice_typing_enabled: bool,
+    /// Global shortcut for Voice Typing. `None`, the default, registers nothing.
+    #[serde(default)]
+    pub voice_typing_hotkey: Option<VoiceTypingHotkey>,
+    /// Toggle to start/stop, or hold to talk while pressed.
+    #[serde(default)]
+    pub voice_typing_mode: VoiceTypingMode,
+    /// Local engine for Voice Typing. `None` follows `local_stt_engine`.
+    #[serde(default)]
+    pub voice_typing_engine: Option<LocalSttEngine>,
 }
 
 fn default_on() -> bool {
@@ -445,6 +472,11 @@ impl Default for Settings {
             inbox_space: String::new(),
             inbox_local_only: false,
             inbox_after_import: InboxAfterImport::Leave,
+            voice_memo_space: String::new(),
+            voice_typing_enabled: false,
+            voice_typing_hotkey: None,
+            voice_typing_mode: VoiceTypingMode::Toggle,
+            voice_typing_engine: None,
         }
     }
 }
@@ -493,6 +525,7 @@ pub enum PrivacyPane {
     Microphone,
     SystemAudio,
     Calendars,
+    Accessibility,
 }
 
 // ------------------------------------------------------------------- audio
@@ -506,12 +539,22 @@ pub struct AudioFrame {
     pub samples: Vec<i16>,
 }
 
+/// How capture runs: a full meeting with system audio, or a microphone-only voice memo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaptureMode {
+    #[default]
+    Meeting,
+    MicOnly,
+}
+
 pub struct CaptureConfig {
     /// Where to write the stereo AAC `.m4a`: left is `Me`, right is `Others`.
     pub recording_path: PathBuf,
     /// The speaker-bleed gate, read while recording so it can be switched mid-call. It changes
     /// only the `mic_frames`, never the recording or the level meter.
     pub echo_suppression: Arc<AtomicBool>,
+    /// Full meeting or microphone-only voice memo.
+    pub mode: CaptureMode,
 }
 
 /// Where capture delivers its output. Nothing here may block the audio path: use
@@ -767,6 +810,46 @@ pub struct CommitmentDraft {
 pub struct CommitmentFilter {
     pub meeting_id: Option<String>,
     pub status: Option<CommitmentStatus>,
+}
+
+/// Filters for the cross-meeting Commitments Hub.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct CommitmentHubFilter {
+    pub status: Option<CommitmentStatus>,
+    pub space: Option<String>,
+    pub owner: Option<String>,
+    pub query: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// One commitment in the cross-meeting hub, with its meeting metadata for context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommitmentHubItem {
+    pub id: String,
+    pub meeting_id: String,
+    pub meeting_title: String,
+    pub meeting_created_at: String,
+    pub meeting_space: String,
+    pub meeting_local_only: bool,
+    pub meeting_has_audio: bool,
+    pub owner: Option<String>,
+    pub text: String,
+    pub status: CommitmentStatus,
+    pub due_hint: Option<String>,
+    pub timestamp_ms: Option<i64>,
+    pub created_at: String,
+}
+
+/// One page of the Commitments Hub, with totals across every matching commitment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommitmentHubPage {
+    pub items: Vec<CommitmentHubItem>,
+    pub total: u32,
+    pub open_count: u32,
+    pub done_count: u32,
+    pub owners: Vec<String>,
 }
 
 // ---------------------------------------------------------------- speakers
@@ -1457,6 +1540,8 @@ pub struct NewMeeting {
     /// Makes it Local-Only even in Cloud Fast. It can never make it less private.
     pub local_only: bool,
     pub audio_layout: AudioLayout,
+    /// Full meeting (default) or quick microphone-only voice memo.
+    pub kind: MeetingKind,
 }
 
 // ----------------------------------------------------------------- glossary
@@ -1570,6 +1655,80 @@ pub struct QuitFlush {
     pub token: u32,
 }
 
+// ------------------------------------------------------------- voice typing
+
+/// Global shortcuts for opt-in Voice Typing. Like [`HotkeyPreset`], letter keys with modifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceTypingHotkey {
+    /// ⌃⌥D
+    CtrlOptionD,
+    /// ⌃⌥⌘D
+    CtrlOptionCmdD,
+    /// ⌥⇧⌘D
+    OptionShiftCmdD,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceTypingMode {
+    /// Press once to start listening, again to stop.
+    #[default]
+    Toggle,
+    /// Listen only while the shortcut is held down.
+    Hold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceTypingState {
+    Disabled,
+    Idle,
+    Listening,
+    Transcribing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceTypingHealthStatus {
+    Disabled,
+    Ready,
+    /// Accessibility is not granted, so text goes to the clipboard instead of being pasted.
+    ClipboardFallback,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceTypingHealth {
+    pub enabled: bool,
+    pub accessibility_granted: bool,
+    pub status: VoiceTypingHealthStatus,
+    pub engine: LocalSttEngine,
+    pub hotkey: Option<VoiceTypingHotkey>,
+    pub mode: VoiceTypingMode,
+}
+
+impl Default for VoiceTypingHealth {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            accessibility_granted: false,
+            status: VoiceTypingHealthStatus::Disabled,
+            engine: LocalSttEngine::Whisper,
+            hotkey: None,
+            mode: VoiceTypingMode::Toggle,
+        }
+    }
+}
+
+/// Payload of `voice-typing-status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VoiceTypingEvent {
+    pub state: VoiceTypingState,
+    pub pasted: Option<bool>,
+    pub clipboard_fallback: bool,
+    pub message: Option<String>,
+}
+
 // ------------------------------------------------------------------- health
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1629,6 +1788,8 @@ pub struct HealthReport {
     pub installed_models: Vec<ModelId>,
     pub secrets_configured: SecretsStatus,
     pub generated_at: String,
+    #[serde(default)]
+    pub voice_typing: VoiceTypingHealth,
 }
 
 // ------------------------------------------------------------------ events
@@ -1678,6 +1839,8 @@ pub mod event {
     pub const MEETING_ADDED: &str = "meeting-added";
     /// No payload. The folders of the vault, or what is in them, changed outside the window.
     pub const SPACES_CHANGED: &str = "spaces-changed";
+    /// Payload: [`super::VoiceTypingEvent`].
+    pub const VOICE_TYPING_STATUS: &str = "voice-typing-status";
 }
 
 /// Peaks are linear, 0.0 to 1.0, over the interval since the previous event.
@@ -1898,6 +2061,11 @@ mod tests {
             "inbox_local_only",
             "inbox_after_import",
             "local_stt_engine",
+            "voice_memo_space",
+            "voice_typing_enabled",
+            "voice_typing_hotkey",
+            "voice_typing_mode",
+            "voice_typing_engine",
         ] {
             object.remove(key);
         }
@@ -1909,6 +2077,11 @@ mod tests {
         assert_eq!(settings, Settings::default());
         assert!(!settings.echo_suppression && !settings.inbox_enabled);
         assert_eq!(settings.local_stt_engine, LocalSttEngine::Whisper);
+        assert_eq!(settings.voice_memo_space, "");
+        assert!(!settings.voice_typing_enabled);
+        assert_eq!(settings.voice_typing_hotkey, None);
+        assert_eq!(settings.voice_typing_mode, VoiceTypingMode::Toggle);
+        assert_eq!(settings.voice_typing_engine, None);
     }
 
     #[test]
@@ -1961,6 +2134,76 @@ mod tests {
             serde_json::to_value(RetranscribeEngine::AppleSpeech).unwrap(),
             serde_json::json!({"kind": "apple_speech"})
         );
+    }
+
+    #[test]
+    fn phase6_names_match_the_typescript_contract() {
+        let name = |value: serde_json::Value| value.as_str().unwrap().to_owned();
+        for (value, expected) in [
+            (serde_json::to_value(MeetingKind::Meeting), "meeting"),
+            (serde_json::to_value(MeetingKind::VoiceMemo), "voice_memo"),
+            (
+                serde_json::to_value(VoiceTypingHotkey::CtrlOptionD),
+                "ctrl_option_d",
+            ),
+            (
+                serde_json::to_value(VoiceTypingHotkey::CtrlOptionCmdD),
+                "ctrl_option_cmd_d",
+            ),
+            (
+                serde_json::to_value(VoiceTypingHotkey::OptionShiftCmdD),
+                "option_shift_cmd_d",
+            ),
+            (serde_json::to_value(VoiceTypingMode::Toggle), "toggle"),
+            (serde_json::to_value(VoiceTypingMode::Hold), "hold"),
+            (serde_json::to_value(VoiceTypingState::Disabled), "disabled"),
+            (serde_json::to_value(VoiceTypingState::Idle), "idle"),
+            (
+                serde_json::to_value(VoiceTypingState::Listening),
+                "listening",
+            ),
+            (
+                serde_json::to_value(VoiceTypingState::Transcribing),
+                "transcribing",
+            ),
+            (
+                serde_json::to_value(VoiceTypingHealthStatus::Disabled),
+                "disabled",
+            ),
+            (
+                serde_json::to_value(VoiceTypingHealthStatus::Ready),
+                "ready",
+            ),
+            (
+                serde_json::to_value(VoiceTypingHealthStatus::ClipboardFallback),
+                "clipboard_fallback",
+            ),
+        ] {
+            assert_eq!(name(value.unwrap()), expected);
+        }
+        assert_eq!(event::VOICE_TYPING_STATUS, "voice-typing-status");
+        let pane: PrivacyPane = serde_json::from_str("\"accessibility\"").unwrap();
+        assert_eq!(pane, PrivacyPane::Accessibility);
+        // Older meeting JSON without `kind` reads as a full meeting.
+        let mut meeting = serde_json::to_value(Meeting {
+            id: "m1".into(),
+            title: "Sync".into(),
+            created_at: "2026-12-25T09:00:00Z".into(),
+            duration_sec: 60,
+            audio_path: None,
+            audio_expires_at: None,
+            status: MeetingStatus::Ready,
+            vault_path: "/vault/m1.md".into(),
+            local_only: false,
+            space: String::new(),
+            audio_layout: AudioLayout::Mixed,
+            kind: MeetingKind::VoiceMemo,
+        })
+        .unwrap();
+        assert_eq!(meeting["kind"], "voice_memo");
+        meeting.as_object_mut().unwrap().remove("kind");
+        let parsed: Meeting = serde_json::from_value(meeting).unwrap();
+        assert_eq!(parsed.kind, MeetingKind::Meeting);
     }
 
     #[test]

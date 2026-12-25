@@ -80,6 +80,7 @@ fn sample_detail() -> MeetingDetail {
             local_only: false,
             space: String::new(),
             audio_layout: Default::default(),
+            kind: Default::default(),
         },
         raw_notes: String::new(),
         enhanced_notes: None,

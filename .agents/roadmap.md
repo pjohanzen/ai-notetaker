@@ -86,3 +86,46 @@ SDK audit confirmed macOS 27.2.1 / `MacOSX27.2` / Swift 6.4.2, `SpeechTranscribe
 | [x] TCC-preserving signing and DMG pipeline: stable signing identity, entitlements preserved, no re-sign after packaging, docs updated | 3 | Worker A | Done: icons, `sign-local.sh`, `release-macos.sh`, DMG target (`9e61be7`); release `.app` and `.dmg` built and verified at `01bf13d`. Real Developer ID signing and notarization WAITING ON EXTERNAL PARTY (requires Apple credentials) |
 | [x] Phase 5 QA gate: `cargo fmt --check`, `cargo clippy -D warnings`, Rust/Vitest/typecheck, bundle footprint and launch verification | 3 | Worker C | Done (`01bf13d`, final audit commit): 606 Rust / 287 Vitest, 104.90 kB gzip entry, 10.67 MiB `.app`, 25.0 MB RSS / 30 MB footprint idle, live MCP and dev boot pass |
 | [x] Health tab: scroll the `Saved <file>` export confirmation into view so it is not clipped under the pinned footer (ticket P5-C2-D1, P3) | 3 | Worker B | Done (`76a1ba5`, merged in `07910e7`, verified Worker C) |
+
+## Phase 6 — All-Day Utility: Cmd+K, Commitments Hub, Quick Voice Memos & Opt-In Voice Typing
+
+Baseline: **Phase 5 shipped at `809ff41`** — schema v5, `606` Rust tests (9 ignored), `287`
+Vitest tests. Phase 6 adds zero Rust crates and zero npm packages, keeps startup JavaScript under
+115 kB gzip, and never adds an unsolicited Accessibility prompt.
+
+### P0 — Stability & Build Health
+
+| Item | Cycle | Owner | Status |
+|---|---|---|---|
+| [x] Cycle 0: Phase 6 contracts (`MeetingKind`, `CaptureMode`, Commitments Hub, Voice Typing, Phase 6 `Settings`/`HealthReport`), migration `0006_phase6_voice_memos.sql`, dictation/hub/voice-memo stubs, IPC types, architecture and roadmap docs | 0 | Worker A | Done |
+| [ ] Keep `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --lib`, `npm run typecheck`, `npx vitest run --maxWorkers=2` and `npm run build` green after every merge | 1–3 | Worker C | Pending |
+| [ ] Verify zero new Rust crates and zero new npm packages at each cycle checkpoint | 1–3 | Worker C | Pending |
+
+### P1 — Core Functionality & Production Readiness
+
+| Item | Cycle | Owner | Status |
+|---|---|---|---|
+| [ ] Cross-meeting Commitments Hub query (`list_commitments_hub`: status/space/owner/query filters, pagination, totals, open/done counts, owners, Local-Only scope) with unit tests | 1 | Worker A1 | Pending |
+| [ ] Quick Voice Memo mic-only capture (`start_voice_memo`, `CaptureMode::MicOnly`, `meetings.kind = voice_memo`, `voice_memo_space` default, vault and pipeline reuse) with tests | 1 | Worker A2 | Pending |
+| [ ] Opt-in Local Voice Typing (Accessibility check without prompting, explicit prompt, hotkey registration only when enabled, clipboard save/restore/fallback, local STT reuse, `voice-typing-status` events) with tests | 1 | Worker A3 | Pending |
+| [ ] Wire Voice Typing apply-runtime-settings lifecycle (hotkey/engine on save, stop on quit, no prompt at startup) | 2 | Worker A3 | Pending |
+| [ ] Commitments Hub UI and quick status updates wired to `listCommitmentsHub` | 2 | Worker B | Pending |
+| [ ] Quick Voice Memo capture UI and Voice Typing opt-in settings/status UI | 2 | Worker B | Pending |
+| [ ] Lazy `Cmd+K` Command Palette across navigation, search, meetings and actions | 2 | Worker B | Pending |
+| [ ] Phase 6 QA gate and final audit | 3 | Worker C | Pending |
+
+### P2 — UI/UX & Multi-Device / Window-Size Polish
+
+| Item | Cycle | Owner | Status |
+|---|---|---|---|
+| [ ] Command Palette and Commitments Hub usable at `820×700` with full keyboard navigation and focus trap | 2 | Worker B | Pending |
+| [ ] Voice Typing status and clipboard fallback explained clearly; never an unsolicited Accessibility prompt | 2 | Worker B | Pending |
+| [ ] Health tab shows Voice Typing enabled/accessibility/engine/hotkey/mode without triggering prompts | 2 | Worker B | Pending |
+
+### P3 — Performance, Tests & Documentation
+
+| Item | Cycle | Owner | Status |
+|---|---|---|---|
+| [ ] Startup JavaScript entry stays under 115 kB gzip with lazy Cmd+K and Commitments Hub chunks | 1–3 | Worker C | Pending |
+| [ ] Unit and integration tests for Commitments Hub filters/counts, voice memo migration/kind round-trip, Voice Typing health/events and shortcut isolation | 1–2 | Workers A1/A2/A3/B | Pending |
+| [ ] Update README/architecture docs for Phase 6 and record final metrics in roadmap/progress | 3 | Worker C | Pending |

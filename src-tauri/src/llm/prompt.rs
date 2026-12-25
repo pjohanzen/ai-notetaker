@@ -153,6 +153,7 @@ mod tests {
             local_only: false,
             space: String::new(),
             audio_layout: Default::default(),
+            kind: Default::default(),
         }
     }
 

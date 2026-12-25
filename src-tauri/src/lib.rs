@@ -6,6 +6,7 @@ pub mod contracts;
 mod copilot;
 mod detect;
 pub mod diagnostics;
+pub mod dictation;
 mod export;
 pub mod helper;
 mod importer;
@@ -124,6 +125,8 @@ pub fn run() {
             app.manage(copilot::CopilotHub::default());
             app.manage(tray::Tray::default());
             app.manage(detect::Detector::default());
+            #[allow(clippy::default_constructed_unit_structs)]
+            app.manage(dictation::Dictation::default());
             app.manage(inbox::Inbox);
             app.manage(quit::QuitGate);
             insights::index_backlog(app.handle());
@@ -183,6 +186,7 @@ pub fn run() {
             commands::open_privacy_settings,
             commands::recording_state,
             commands::start_recording,
+            commands::start_voice_memo,
             commands::stop_recording,
             commands::import_audio,
             commands::enhance_notes,
@@ -193,6 +197,10 @@ pub fn run() {
             commands::install_apple_speech_asset,
             diagnostics::get_health_report,
             diagnostics::export_redacted_diagnostics,
+            dictation::voice_typing_status,
+            dictation::request_accessibility_permission,
+            dictation::start_voice_typing,
+            dictation::stop_voice_typing,
             commands::list_models,
             commands::download_model,
             commands::cancel_model_download,
@@ -201,6 +209,7 @@ pub fn run() {
             insights::memory_status,
             insights::update_memory,
             insights::list_commitments,
+            insights::list_commitments_hub,
             insights::create_commitment,
             insights::update_commitment,
             insights::set_commitment_status,

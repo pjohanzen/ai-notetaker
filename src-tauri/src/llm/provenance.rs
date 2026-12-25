@@ -613,6 +613,7 @@ mod tests {
                 local_only: false,
                 space: String::new(),
                 audio_layout: Default::default(),
+                kind: Default::default(),
             },
             raw_notes: raw_notes.into(),
             enhanced_notes: None,

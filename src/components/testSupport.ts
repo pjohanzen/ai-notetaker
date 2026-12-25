@@ -69,7 +69,7 @@ export function makeHealthReport(overrides: Partial<HealthReport> = {}): HealthR
   return {
     app_version: "0.1.0",
     macos_version: "26.0",
-    db_schema_version: 5,
+    db_schema_version: 6,
     sqlite_integrity_ok: true,
     sqlite_integrity_summary: "ok",
     permissions: { microphone: "granted", system_audio: "granted", calendars: "granted" },

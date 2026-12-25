@@ -395,6 +395,13 @@ pub async fn start_recording(
     start_recording_now(&app, title, event_id, space).await
 }
 
+/// Starts a quick microphone-only voice memo. Implemented in Phase 6 Cycle 1.
+#[tauri::command]
+pub async fn start_voice_memo(app: AppHandle, space: Option<String>) -> AppResult<Meeting> {
+    let _ = (app, space);
+    Err(AppError::NotImplemented("start_voice_memo".into()))
+}
+
 #[tauri::command]
 pub async fn stop_recording(app: AppHandle) -> AppResult<Meeting> {
     stop_recording_now(&app).await
@@ -508,6 +515,7 @@ pub(crate) async fn start_recording_now(
             space,
             local_only: false,
             audio_layout: AudioLayout::MeOthers,
+            kind: Default::default(),
         },
     )?;
     if let Some(event) = &event

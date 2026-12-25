@@ -19,6 +19,8 @@ export const MATCH_END = "\uE001";
 
 export type Track = "me" | "others";
 export type MeetingStatus = "recording" | "processing" | "ready" | "failed";
+/** "meeting" is a full meeting; "voice_memo" is a quick microphone-only memo. */
+export type MeetingKind = "meeting" | "voice_memo";
 
 export interface Meeting {
   id: string;
@@ -39,6 +41,8 @@ export interface Meeting {
   space: string;
   /** "me_others" for a recording, where the two sides are kept apart; "mixed" for an import. */
   audio_layout: "mixed" | "me_others";
+  /** Full meeting (default when absent) or quick microphone-only voice memo. */
+  kind?: MeetingKind;
 }
 
 export interface TranscriptSegment {
@@ -144,6 +148,16 @@ export interface Settings {
   inbox_after_import: "leave" | "move_to_imported";
   /** Settings → Transcription. Which local engine Local-Only mode uses. Optional for older fixtures. */
   local_stt_engine?: LocalSttEngine;
+  /** Settings → Voice Memos. The Space quick voice memos go to. "" for the vault folder itself. */
+  voice_memo_space?: string;
+  /** Settings → Voice Typing. Off by default; nothing registers while off. */
+  voice_typing_enabled?: boolean;
+  /** Settings → Voice Typing. `null`, the default, registers nothing. */
+  voice_typing_hotkey?: VoiceTypingHotkey | null;
+  /** Settings → Voice Typing. Toggle to start/stop, or hold to talk while pressed. */
+  voice_typing_mode?: VoiceTypingMode;
+  /** Settings → Voice Typing. `null` follows `local_stt_engine`. */
+  voice_typing_engine?: LocalSttEngine | null;
 }
 
 export const DISCLOSURE_NOTICE_MAX_CHARS = 500;
@@ -193,6 +207,33 @@ export const HOTKEY_PRESET_LABELS: Record<HotkeyPreset, string> = {
   option_shift_cmd_r: "⌥⇧⌘R",
 };
 
+/** Opt-in Voice Typing shortcuts. `null` registers nothing. */
+export type VoiceTypingHotkey = "ctrl_option_d" | "ctrl_option_cmd_d" | "option_shift_cmd_d";
+export const VOICE_TYPING_HOTKEY_LABELS: Record<VoiceTypingHotkey, string> = {
+  ctrl_option_d: "⌃⌥D",
+  ctrl_option_cmd_d: "⌃⌥⌘D",
+  option_shift_cmd_d: "⌥⇧⌘D",
+};
+export type VoiceTypingMode = "toggle" | "hold";
+export type VoiceTypingState = "disabled" | "idle" | "listening" | "transcribing";
+export type VoiceTypingHealthStatus = "disabled" | "ready" | "clipboard_fallback";
+
+export interface VoiceTypingHealth {
+  enabled: boolean;
+  accessibility_granted: boolean;
+  status: VoiceTypingHealthStatus;
+  engine: LocalSttEngine;
+  hotkey: VoiceTypingHotkey | null;
+  mode: VoiceTypingMode;
+}
+
+export interface VoiceTypingEvent {
+  state: VoiceTypingState;
+  pasted: boolean | null;
+  clipboard_fallback: boolean;
+  message: string | null;
+}
+
 /** Settings → People. How alike two stretches of speech must sound to be one person. */
 export type VoiceStrictness = "strict" | "balanced" | "relaxed";
 /** The grouping threshold each preset uses, for display. Matching moves by the same 0.06. */
@@ -227,7 +268,7 @@ export type SecretId = "deepgram" | "anthropic" | "openai_compatible" | "embeddi
 export type SecretsStatus = Record<SecretId, boolean>;
 
 export type PermissionState = "granted" | "denied" | "not_determined" | "unknown";
-export type PrivacyPane = "microphone" | "system_audio" | "calendars";
+export type PrivacyPane = "microphone" | "system_audio" | "calendars" | "accessibility";
 
 export interface PermissionReport {
   microphone: PermissionState;
@@ -345,6 +386,42 @@ export interface Commitment extends CommitmentDraft {
 export interface CommitmentFilter {
   meeting_id?: string;
   status?: CommitmentStatus;
+}
+
+/** Filters for the cross-meeting Commitments Hub. */
+export interface CommitmentHubFilter {
+  status?: CommitmentStatus;
+  space?: string;
+  owner?: string;
+  query?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/** One commitment in the cross-meeting hub, with its meeting metadata for context. */
+export interface CommitmentHubItem {
+  id: string;
+  meeting_id: string;
+  meeting_title: string;
+  meeting_created_at: string;
+  meeting_space: string;
+  meeting_local_only: boolean;
+  meeting_has_audio: boolean;
+  owner: string | null;
+  text: string;
+  status: CommitmentStatus;
+  due_hint: string | null;
+  timestamp_ms: number | null;
+  created_at: string;
+}
+
+/** One page of the Commitments Hub, with totals across every matching commitment. */
+export interface CommitmentHubPage {
+  items: CommitmentHubItem[];
+  total: number;
+  open_count: number;
+  done_count: number;
+  owners: string[];
 }
 
 // ---------------------------------------------------------------- speakers
@@ -768,6 +845,8 @@ export interface HealthReport {
   installed_models: ModelId[];
   secrets_configured: SecretsStatus;
   generated_at: string;
+  /** Optional for older fixtures; never prompts for Accessibility. */
+  voice_typing?: VoiceTypingHealth;
 }
 
 export interface InboxStatus {
@@ -876,6 +955,9 @@ export const api = {
     space: string | null = null,
   ) => invoke<Meeting>("start_recording", { title, eventId, space }),
   stopRecording: () => invoke<Meeting>("stop_recording"),
+  /** Starts a quick microphone-only voice memo. `space`: null uses `voice_memo_space`. */
+  startVoiceMemo: (space: string | null = null) =>
+    invoke<Meeting>("start_voice_memo", { space }),
 
   /** Resolves once the meeting exists; `import-progress` events report the rest. */
   importAudio: (path: string, space: string | null = null) =>
@@ -901,6 +983,11 @@ export const api = {
   getHealthReport: () => invoke<HealthReport>("get_health_report"),
   exportRedactedDiagnostics: () => invoke<string | null>("export_redacted_diagnostics"),
 
+  voiceTypingStatus: () => invoke<VoiceTypingHealth>("voice_typing_status"),
+  requestAccessibilityPermission: () => invoke<boolean>("request_accessibility_permission"),
+  startVoiceTyping: () => invoke<void>("start_voice_typing"),
+  stopVoiceTyping: () => invoke<void>("stop_voice_typing"),
+
   listModels: () => invoke<ModelInfo[]>("list_models"),
   /** Resolves when installed; `model-progress` events report the rest. */
   downloadModel: (id: ModelId) => invoke<ModelInfo[]>("download_model", { id }),
@@ -922,6 +1009,8 @@ export const api = {
   updateMemory: () => invoke<MemoryStatus>("update_memory"),
   listCommitments: (filter: CommitmentFilter = {}) =>
     invoke<Commitment[]>("list_commitments", { filter }),
+  listCommitmentsHub: (filter: CommitmentHubFilter = {}) =>
+    invoke<CommitmentHubPage>("list_commitments_hub", { filter }),
   createCommitment: (meetingId: string, draft: CommitmentDraft) =>
     invoke<Commitment>("create_commitment", { meetingId, draft }),
   updateCommitment: (id: string, draft: CommitmentDraft) =>
@@ -1054,6 +1143,7 @@ interface EventPayloads {
   "meeting-added": Meeting;
   /** The vault's folders, or what is in them, changed outside the window. */
   "spaces-changed": null;
+  "voice-typing-status": VoiceTypingEvent;
 }
 
 export function on<Name extends keyof EventPayloads>(

@@ -8,7 +8,8 @@ use chrono::{SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
 use crate::contracts::{
-    AppError, AppResult, Commitment, CommitmentDraft, CommitmentFilter, CommitmentStatus,
+    AppError, AppResult, Commitment, CommitmentDraft, CommitmentFilter, CommitmentHubFilter,
+    CommitmentHubPage, CommitmentStatus,
 };
 use crate::memory::{
     ChunkDraft, ChunkEmbeddingWrite, ChunkSource, PendingChunk, StoredPassageRow, VectorHeapItem,
@@ -341,6 +342,14 @@ impl Store {
             .query_map(params_from_iter(args), commitment_from_row)
             .map_err(storage_err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(storage_err)
+    }
+
+    /// Cross-meeting Commitments Hub. Implemented in Phase 6 Cycle 1.
+    pub fn list_commitments_hub(
+        &self,
+        _filter: &CommitmentHubFilter,
+    ) -> AppResult<CommitmentHubPage> {
+        Err(AppError::NotImplemented("list_commitments_hub".into()))
     }
 
     /// One a person wrote. Blank text is `InvalidInput`.

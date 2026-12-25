@@ -9,10 +9,10 @@ use crate::{
     commands::{AppState, blocking},
     contracts::{
         ApiKey, AppError, AppResult, ChatTurn, Commitment, CommitmentDraft, CommitmentFilter,
-        CommitmentStatus, EmbeddingProviderKind, LlmProviderKind, LlmRequest, MeetingDetail,
-        MeetingInsights, MeetingSpeaker, MeetingStatus, MemoryAnswer, MemoryStatus, ModelId,
-        PrivacyMode, RetrievalMode, SecretId, Settings, Speaker, SpeakerMatchState, SpeakerTarget,
-        event,
+        CommitmentHubFilter, CommitmentHubPage, CommitmentStatus, EmbeddingProviderKind,
+        LlmProviderKind, LlmRequest, MeetingDetail, MeetingInsights, MeetingSpeaker, MeetingStatus,
+        MemoryAnswer, MemoryStatus, ModelId, PrivacyMode, RetrievalMode, SecretId, Settings,
+        Speaker, SpeakerMatchState, SpeakerTarget, event,
     },
     llm::{self, Prompt},
     memory::{self, EmbeddingConfig},
@@ -372,6 +372,14 @@ pub fn list_commitments(
     filter: CommitmentFilter,
 ) -> AppResult<Vec<Commitment>> {
     state.store.list_commitments(&filter)
+}
+
+#[tauri::command(async)]
+pub fn list_commitments_hub(
+    state: State<'_, AppState>,
+    filter: CommitmentHubFilter,
+) -> AppResult<CommitmentHubPage> {
+    state.store.list_commitments_hub(&filter)
 }
 
 #[tauri::command(async)]

@@ -153,6 +153,7 @@ impl Session {
             CaptureConfig {
                 recording_path,
                 echo_suppression,
+                mode: crate::contracts::CaptureMode::Meeting,
             },
             CaptureOutputs {
                 mic_frames: mic_tx,
