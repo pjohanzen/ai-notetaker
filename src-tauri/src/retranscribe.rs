@@ -306,7 +306,7 @@ fn open_engine(
             })
         }
         RetranscribeEngine::AppleSpeech => {
-            let status = stt::apple_speech::status(hints.language.as_deref());
+            let status = stt::apple_speech_status_blocking(hints.language.as_deref());
             match status.availability {
                 AppleSpeechAvailability::Ready => Ok(OpenedStt {
                     provider: stt::apple_speech_provider(),

@@ -89,7 +89,7 @@ impl SttEngine {
                 Ok((provider, None, String::new()))
             }
             Self::AppleSpeech { language } => {
-                let status = stt::apple_speech::status(language.as_deref());
+                let status = stt::apple_speech_status_blocking(language.as_deref());
                 match status.availability {
                     crate::contracts::AppleSpeechAvailability::Ready => {
                         Ok((stt::apple_speech_provider(), None, String::new()))

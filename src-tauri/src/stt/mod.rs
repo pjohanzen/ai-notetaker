@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::{
-    contracts::{AppError, AppResult, BoxFuture, PrivacyMode, STT_LANGUAGES, SttProvider},
+    contracts::{
+        AppError, AppResult, AppleSpeechAvailability, AppleSpeechStatus, BoxFuture, PrivacyMode,
+        STT_LANGUAGES, SttProvider,
+    },
     helper::ModelHelper,
     privacy,
 };
@@ -48,6 +51,42 @@ pub fn local_provider(helper: Arc<ModelHelper>, model_path: PathBuf) -> Box<dyn 
 /// Apple Speech on this Mac. Holds no network client.
 pub fn apple_speech_provider() -> Box<dyn SttProvider> {
     Box::new(apple_speech::AppleSpeechProvider)
+}
+
+fn unavailable_apple_speech_status(message: String) -> AppleSpeechStatus {
+    AppleSpeechStatus {
+        availability: AppleSpeechAvailability::Unavailable,
+        message,
+        installed_locales: 0,
+        locale_installed: false,
+    }
+}
+
+/// Checks Apple Speech availability off the async runtime thread. `status` blocks on the Swift
+/// bridge semaphore, so async callers must not run it directly on a runtime worker. Keeps the
+/// synchronous `apple_speech::status` signature for diagnostics and other blocking contexts.
+pub(crate) fn apple_speech_status_blocking(language: Option<&str>) -> AppleSpeechStatus {
+    let language = language.map(str::to_owned);
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| apple_speech::status(language.as_deref()))
+        }
+        // No active runtime (already a blocking context) or a single-threaded test runtime where
+        // `block_in_place` is unavailable: run on a fresh thread and join it.
+        _ => match std::thread::Builder::new()
+            .name("apple-speech-status".into())
+            .spawn(move || apple_speech::status(language.as_deref()))
+        {
+            Ok(worker) => worker.join().unwrap_or_else(|_| {
+                unavailable_apple_speech_status(
+                    "Apple Speech status worker stopped unexpectedly.".into(),
+                )
+            }),
+            Err(error) => unavailable_apple_speech_status(format!(
+                "Could not start the Apple Speech status worker: {error}"
+            )),
+        },
+    }
 }
 
 /// Converts the audio of an MP3, MP4, M4A or WAV file to AAC `.m4a` at `dest` using
