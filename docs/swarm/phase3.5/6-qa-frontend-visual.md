@@ -28,7 +28,7 @@ No new npm packages.
 2. **Screens in a real WKWebView** (the engine the app uses).
    - Build a small screenshot harness in a temporary folder outside the repository; never commit
      it. One is at
-     `/private/tmp/claude-501/-Users-pjohanzen-Documents-stuff-AI-Notetaker/bb9127f2-894d-47ca-b1e9-0341760c9a26/scratchpad/look/look.swift`
+     `/tmp/qa-look/look.swift`
      (a `WKWebView` loading `dist/` with an injected `window.__TAURI_INTERNALS__` mock). Read it
      if you can reach it; otherwise write your own the same way.
    - The mock must only answer the commands the screens call, with plainly invented sample

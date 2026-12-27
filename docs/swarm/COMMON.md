@@ -53,7 +53,7 @@ change in your report.
 APFS this is instant and uses no extra space:
 
 ```sh
-MAIN="/Users/pjohanzen/Documents/stuff/AI Notetaker"
+MAIN="$(git rev-parse --show-toplevel)"
 source scripts/env.sh
 export CARGO_BUILD_JOBS=2     # 8 GB Mac shared by four workers
 [ -d src-tauri/target.nosync ] || cp -Rpc "$MAIN/src-tauri/target.nosync" src-tauri/target.nosync

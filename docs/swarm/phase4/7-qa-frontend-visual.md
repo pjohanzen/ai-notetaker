@@ -14,7 +14,7 @@ npm packages.
    `marked` lexer in any chunk the first screen loads. Every lazy part opens in a test without an error,
    the new dialogs included.
 2. **Screens in a real WKWebView** (the engine the app uses). Use the harness at
-   `/Users/pjohanzen/Documents/stuff/AI Notetaker/.toolchain.nosync/qa-tools/look/` (`look.swift`: a `WKWebView`
+   `<repo>/.toolchain.nosync/qa-tools/look/` (`look.swift`: a `WKWebView`
    loading `dist/` with an injected `window.__TAURI_INTERNALS__` mock; `mock4.js` and `steps4.json`: the mock with
    the Phase 4 commands and the first ten screens at both sizes in light and dark; extend them. Usage:
    `./look <dist> <mock.js> <steps.json> <outdir>`; it prints what overflows and any script error). Copy it to a temporary
