@@ -7,11 +7,25 @@ src-tauri/gen/
 *.tsbuildinfo
 .DS_Store
 
+# Build, test, cache and log output
+.next/
+.turbo/
+build/
+out/
+coverage/
+playwright-report/
+test-results/
+*.log
+.dart_tool/
+
 # Never commit secrets or recordings
 .env
 .env.*
+!.env.example
 *.key
 *.p12
+*.pem
+service-account*.json
 *.m4a
 *.sqlite3
 *.sqlite3-*
